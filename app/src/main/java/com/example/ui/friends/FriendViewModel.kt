@@ -5,13 +5,19 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AdminRepository
 import com.example.data.CallState
+import com.example.data.FriendCallSignal
 import com.example.data.FriendMessage
 import com.example.data.FriendRepository
 import com.example.data.Friendship
 import com.example.data.LocalPrivacyStore
+import com.example.data.SignalType
 import com.example.data.UiState
 import com.example.data.UserPresence
 import com.example.data.UserProfile
+import com.example.media.CallQualityMode
+import com.example.media.IncomingCallSignal
+import com.example.media.WebRtcCallEngine
+import com.example.media.WebRtcTelemetryState
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -21,6 +27,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -28,6 +35,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.webrtc.EglBase
+import org.webrtc.VideoTrack
 
 data class FriendHubUiData(
     val myFriendCode: String,
@@ -43,7 +52,9 @@ data class FriendHubUiData(
 @OptIn(ExperimentalCoroutinesApi::class)
 class FriendViewModel(
     private val repository: FriendRepository,
+    private val adminRepository: AdminRepository,
     private val privacyStore: LocalPrivacyStore,
+    private val webRtcEngine: WebRtcCallEngine,
     private val currentUserId: String,
     private val currentUserName: String,
     private val currentUserEmail: String?,
@@ -70,6 +81,23 @@ class FriendViewModel(
 
     private val _localSpeakerOn = MutableStateFlow(false)
     val localSpeakerOn: StateFlow<Boolean> = _localSpeakerOn.asStateFlow()
+
+    val localVideoTrack: StateFlow<VideoTrack?> = webRtcEngine.localVideoTrack
+    val remoteVideoTrack: StateFlow<VideoTrack?> = webRtcEngine.remoteVideoTrack
+    val callTelemetry: StateFlow<WebRtcTelemetryState> = webRtcEngine.telemetry
+    val eglContext: EglBase.Context get() = webRtcEngine.eglContext
+
+    val screenShieldEnabled: StateFlow<Boolean> = privacyStore.screenShieldEnabled.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = true,
+    )
+
+    val appLockEnabled: StateFlow<Boolean> = privacyStore.appLockEnabled.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = false,
+    )
 
     init {
         viewModelScope.launch {
@@ -177,6 +205,85 @@ class FriendViewModel(
                 initialValue = null,
             )
 
+    private val iceConfigStream = adminRepository.observeWebRtcIceConfig(currentUserId)
+        .catch { emit(null) }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = null,
+        )
+
+    private val activeCallSignalsStream: StateFlow<List<FriendCallSignal>> =
+        combine(friendshipsStream, _selectedPairId) { fState, selectedId ->
+            val list = (fState as? UiState.Success)?.data.orEmpty()
+            list.firstOrNull { f ->
+                f.status == "ACCEPTED" && f.call.callStatus != "IDLE" &&
+                    (f.id == selectedId || f.call.callerUid == currentUserId || f.call.callStatus == "ACTIVE")
+            }?.id ?: selectedId
+        }.flatMapLatest { pairId ->
+            if (pairId.isNullOrBlank()) flowOf(emptyList())
+            else repository.observeFriendCallSignals(pairId, currentUserId)
+                .catch { emit(emptyList()) }
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = emptyList(),
+        )
+
+    init {
+        viewModelScope.launch {
+            combine(
+                friendshipsStream,
+                _selectedPairId,
+                activeCallSignalsStream,
+                iceConfigStream,
+            ) { fState, selectedId, signals, iceConfig ->
+                val list = (fState as? UiState.Success)?.data.orEmpty()
+                val activeFriend = list.firstOrNull { f ->
+                    f.status == "ACCEPTED" && f.call.callStatus != "IDLE" &&
+                        (f.id == selectedId || f.call.callerUid == currentUserId || f.call.callStatus == "ACTIVE")
+                }
+                Triple(activeFriend, signals, iceConfig)
+            }.collectLatest { (activeFriend, signals, iceConfig) ->
+                val call = activeFriend?.call
+                if (activeFriend == null || call == null || call.callStatus == "IDLE") {
+                    webRtcEngine.endSession()
+                } else {
+                    val isCaller = call.callerUid == currentUserId
+                    val shouldRunWebRtc = isCaller || call.callStatus == "ACTIVE"
+                    if (shouldRunWebRtc) {
+                        val sessionEpoch = call.startedEpochMillis.takeIf { it > 0L } ?: 1L
+                        val sessionKey = "friend_${activeFriend.id}_$sessionEpoch"
+                        val myMuted = if (isCaller) call.callerMuted else call.calleeMuted
+                        webRtcEngine.startOrUpdateSession(
+                            sessionKey = sessionKey,
+                            sessionEpoch = sessionEpoch,
+                            isCaller = isCaller,
+                            micMuted = myMuted,
+                            cameraOn = call.cameraOn,
+                            iceConfig = iceConfig,
+                            emitSignal = { sigType, payload ->
+                                repository.sendFriendCallSignal(activeFriend, sigType, payload)
+                            },
+                        )
+                        webRtcEngine.processSignals(
+                            signals.map {
+                                IncomingCallSignal(
+                                    id = it.id,
+                                    senderUid = it.senderUid,
+                                    type = SignalType.fromRaw(it.signalType),
+                                    payload = it.payload,
+                                )
+                            }
+                        )
+                    } else {
+                        webRtcEngine.endSession()
+                    }
+                }
+            }
+        }
+    }
+
     val myProfile: StateFlow<UserProfile?> = myProfileStream
     val isAdmin: Boolean = AdminRepository.isPrimaryAdminEmail(currentUserEmail)
 
@@ -257,6 +364,30 @@ class FriendViewModel(
         _localSpeakerOn.value = !_localSpeakerOn.value
     }
 
+    fun switchCallCamera() {
+        webRtcEngine.switchCamera()
+    }
+
+    fun setCallQualityMode(mode: CallQualityMode) {
+        webRtcEngine.setQualityMode(mode)
+    }
+
+    fun endActiveWebRtcSession() {
+        webRtcEngine.endSession()
+    }
+
+    fun setScreenShieldEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            privacyStore.setScreenShieldEnabled(enabled)
+        }
+    }
+
+    fun setAppLockEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            privacyStore.setAppLockEnabled(enabled)
+        }
+    }
+
     fun sendFriendRequest(query: String) {
         viewModelScope.launch {
             _isBusy.value = true
@@ -335,6 +466,7 @@ class FriendViewModel(
             startedEpochMillis = System.currentTimeMillis(),
         )
         viewModelScope.launch {
+            runCatching { repository.clearFriendCallSignals(friendship.id) }
             repository.updateFriendCall(friendship, nextCall)
                 .onFailure { _actionError.value = it.localizedMessage }
         }
@@ -342,10 +474,11 @@ class FriendViewModel(
 
     fun acceptFriendCall(friendship: Friendship) {
         val isVideo = friendship.call.callType == "VIDEO"
+        val sessionEpoch = friendship.call.startedEpochMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
         val nextCall = friendship.call.copy(
             callStatus = "ACTIVE",
             cameraOn = isVideo,
-            startedEpochMillis = System.currentTimeMillis(),
+            startedEpochMillis = sessionEpoch,
         )
         viewModelScope.launch {
             repository.updateFriendCall(friendship, nextCall)
@@ -354,6 +487,7 @@ class FriendViewModel(
     }
 
     fun endFriendCall(friendship: Friendship) {
+        webRtcEngine.endSession()
         viewModelScope.launch {
             repository.updateFriendCall(friendship, CallState())
                 .onFailure { _actionError.value = it.localizedMessage }
@@ -447,6 +581,11 @@ class FriendViewModel(
                 repository.clearPrivateRoomInvite(friendship)
             }
         }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        webRtcEngine.release()
     }
 
     private companion object {

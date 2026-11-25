@@ -77,6 +77,10 @@ fun RoomExperienceRoot(
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
     val localSpeakerOn by viewModel.localSpeakerOn.collectAsStateWithLifecycle()
     val roomDeletedExitEvent by viewModel.roomDeletedExitEvent.collectAsStateWithLifecycle()
+    val localVideoTrack by viewModel.localVideoTrack.collectAsStateWithLifecycle()
+    val remoteVideoTrack by viewModel.remoteVideoTrack.collectAsStateWithLifecycle()
+    val callTelemetry by viewModel.callTelemetry.collectAsStateWithLifecycle()
+    val appLockEnabled by viewModel.appLockEnabled.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -280,6 +284,10 @@ fun RoomExperienceRoot(
                                             currentUserId = currentUserId,
                                             localSpeakerOn = localSpeakerOn,
                                             callSignals = data.callSignals,
+                                            localVideoTrack = localVideoTrack,
+                                            remoteVideoTrack = remoteVideoTrack,
+                                            eglContext = viewModel.eglContext,
+                                            telemetry = callTelemetry,
                                             onStartVoiceCall = { viewModel.startCall(room, "VOICE") },
                                             onStartVideoCall = { viewModel.startCall(room, "VIDEO") },
                                             onAcceptCall = { viewModel.acceptCall(room) },
@@ -287,6 +295,8 @@ fun RoomExperienceRoot(
                                             onToggleMute = { viewModel.toggleCallMute(room) },
                                             onToggleCamera = { viewModel.toggleCallCamera(room) },
                                             onToggleSpeaker = viewModel::toggleLocalSpeaker,
+                                            onFlipCamera = viewModel::switchCallCamera,
+                                            onSelectQualityMode = viewModel::setCallQualityMode,
                                         )
 
                                         RoomTab.MUSIC -> MusicTab(
@@ -324,12 +334,14 @@ fun RoomExperienceRoot(
                                         RoomTab.ROOM -> RoomSettingsTab(
                                             room = room,
                                             keyFingerprint = data.keyFingerprint,
+                                            appLockEnabled = appLockEnabled,
                                             isBusy = isBusy,
                                             onRenameRoom = { name -> viewModel.renameRoom(room, name) },
                                             onSelectTheme = { themeId -> viewModel.updateTheme(room, themeId) },
                                             onToggleNotificationPreviews = { enabled ->
                                                 viewModel.updateNotificationPreviews(room, enabled)
                                             },
+                                            onToggleAppLock = viewModel::setAppLockEnabled,
                                             onRequestExitPrivate = { showExitConfirmDialog = true },
                                             onInstantReset = {
                                                 viewModel.triggerInstantRoomReset(room, onSignOut)

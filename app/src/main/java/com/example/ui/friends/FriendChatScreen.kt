@@ -80,8 +80,12 @@ import androidx.core.content.ContextCompat
 import com.example.data.FriendMessage
 import com.example.data.Friendship
 import com.example.data.UserPresence
-import com.example.ui.room.CameraPreviewBox
+import com.example.media.CallQualityMode
+import com.example.media.WebRtcTelemetryState
+import com.example.ui.call.LiveCallStage
 import com.example.ui.theme.LocalRoomThemePreset
+import org.webrtc.EglBase
+import org.webrtc.VideoTrack
 
 @Composable
 fun FriendChatScreen(
@@ -90,6 +94,10 @@ fun FriendChatScreen(
     messages: List<FriendMessage>,
     currentUserId: String,
     localSpeakerOn: Boolean,
+    localVideoTrack: VideoTrack?,
+    remoteVideoTrack: VideoTrack?,
+    eglContext: EglBase.Context,
+    telemetry: WebRtcTelemetryState,
     isBusy: Boolean,
     actionError: String?,
     statusBanner: String?,
@@ -105,6 +113,8 @@ fun FriendChatScreen(
     onToggleMute: () -> Unit,
     onToggleCamera: () -> Unit,
     onToggleSpeaker: () -> Unit,
+    onFlipCamera: () -> Unit,
+    onSelectQualityMode: (CallQualityMode) -> Unit,
     onInvitePrivateRoom: () -> Unit,
     onAcceptPrivateRoomInvite: () -> Unit,
     onDeclinePrivateRoomInvite: () -> Unit,
@@ -154,9 +164,9 @@ fun FriendChatScreen(
         }
     }
 
-    LaunchedEffect(localSpeakerOn, call.callStatus) {
+    LaunchedEffect(localSpeakerOn, call.callStatus, call.callType) {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        if (call.callStatus == "ACTIVE") {
+        if (call.callStatus == "ACTIVE" || call.callStatus == "RINGING") {
             am.mode = AudioManager.MODE_IN_COMMUNICATION
             @Suppress("DEPRECATION")
             am.isSpeakerphoneOn = localSpeakerOn || call.callType == "VIDEO"
@@ -386,24 +396,22 @@ fun FriendChatScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            if (call.cameraOn && hasCamPerm) {
-                                CameraPreviewBox(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(210.dp)
-                                        .clip(RoundedCornerShape(16.dp))
-                                )
-                            }
-                            Text(
-                                text = when {
-                                    call.callStatus == "RINGING" && call.callerUid != currentUserId ->
-                                        "Incoming ${call.callType.lowercase()} call from ${call.callerName}"
-                                    call.callStatus == "RINGING" ->
-                                        "Calling $partnerName..."
-                                    else ->
-                                        "${call.callType.lowercase().replaceFirstChar { it.uppercase() }} call active with $partnerName"
-                                },
-                                style = MaterialTheme.typography.titleMedium,
+                            LiveCallStage(
+                                partnerName = partnerName,
+                                callStatus = call.callStatus,
+                                callType = call.callType,
+                                isCaller = isCaller,
+                                callerName = call.callerName,
+                                cameraOn = call.cameraOn,
+                                videoPausedForGame = false,
+                                hasCameraPermission = hasCamPerm,
+                                localTrack = localVideoTrack,
+                                remoteTrack = remoteVideoTrack,
+                                eglContext = eglContext,
+                                telemetry = telemetry,
+                                onFlipCamera = onFlipCamera,
+                                onSelectQualityMode = onSelectQualityMode,
+                                stageHeightDp = if (call.callType == "VIDEO" || remoteVideoTrack != null || call.cameraOn) 270 else 190,
                             )
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),

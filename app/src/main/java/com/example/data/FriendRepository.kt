@@ -439,6 +439,92 @@ class FriendRepository(
         }
     }
 
+    fun observeFriendCallSignals(pairId: String, uid: String): Flow<List<FriendCallSignal>> = flow {
+        if (pairId.isBlank() || uid.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "friendships/$pairId/call_signals"
+        emitAll(
+            db.collection("friendships").document(pairId).collection("call_signals")
+                .whereArrayContains("memberUids", uid)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        FriendCallSignal::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedBy { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val toLog = firestoreError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    emit(emptyList())
+                }
+        )
+    }
+
+    suspend fun sendFriendCallSignal(
+        friendship: Friendship,
+        signalType: SignalType,
+        payload: String,
+    ): Result<Unit> {
+        val path = "friendships/${friendship.id}/call_signals"
+        return try {
+            val uid = requireUserId()
+            require(uid in friendship.memberUids && friendship.status == "ACCEPTED") {
+                "Not authorized to send call signal."
+            }
+            require(payload.isNotBlank()) { "Signal payload cannot be empty." }
+            db.collection("friendships").document(friendship.id)
+                .collection("call_signals").document()
+                .set(
+                    mapOf(
+                        "pairId" to friendship.id,
+                        "senderUid" to uid,
+                        "memberUids" to friendship.memberUids,
+                        "signalType" to signalType.name,
+                        "payload" to payload.take(31_500),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun clearFriendCallSignals(pairId: String): Result<Unit> {
+        val path = "friendships/$pairId/call_signals"
+        return try {
+            val uid = requireUserId()
+            val snaps = db.collection("friendships").document(pairId)
+                .collection("call_signals")
+                .whereArrayContains("memberUids", uid)
+                .get()
+                .await()
+            snaps.documents.chunked(200).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { batch.delete(it.reference) }
+                batch.commit().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun updateFriendCall(friendship: Friendship, call: CallState): Result<Unit> {
         val path = "friendships/${friendship.id}"
         return try {
@@ -452,6 +538,9 @@ class FriendRepository(
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
             ).await()
+            if (call.callStatus == "IDLE") {
+                runCatching { clearFriendCallSignals(friendship.id) }
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

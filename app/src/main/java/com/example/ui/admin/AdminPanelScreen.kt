@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.ManageAccounts
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.SettingsInputAntenna
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
@@ -73,6 +74,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.CatalogGame
 import com.example.data.CatalogTrack
 import com.example.data.UserProfile
+import com.example.data.WebRtcIceConfig
 import com.example.ui.theme.LocalRoomThemePreset
 
 @Composable
@@ -128,6 +130,7 @@ fun AdminPanelScreen(
                         AdminTab.USERS -> Icons.Filled.ManageAccounts
                         AdminTab.MUSIC -> Icons.Filled.LibraryMusic
                         AdminTab.GAMES -> Icons.Filled.SportsEsports
+                        AdminTab.CALL_TURN -> Icons.Filled.SettingsInputAntenna
                     }
                     NavigationBarItem(
                         selected = selectedTab == tab,
@@ -209,6 +212,12 @@ fun AdminPanelScreen(
                             onAddGame = viewModel::addCustomGame,
                             onToggleActive = viewModel::toggleGameActive,
                             onDeleteGame = viewModel::deleteGame,
+                        )
+
+                        AdminTab.CALL_TURN -> AdminCallTurnTab(
+                            config = state.iceConfig,
+                            isBusy = isBusy,
+                            onSaveConfig = viewModel::saveWebRtcIceConfig,
                         )
                     }
                 }
@@ -828,6 +837,119 @@ private fun AdminGamesTab(
                         IconButton(onClick = { onDeleteGame(game.gameId) }) {
                             Icon(Icons.Filled.DeleteOutline, contentDescription = "Delete game", tint = MaterialTheme.colorScheme.error)
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdminCallTurnTab(
+    config: WebRtcIceConfig?,
+    isBusy: Boolean,
+    onSaveConfig: (String, String, String, String, Boolean) -> Unit,
+) {
+    var meteredApiUrl by remember(config) { mutableStateOf(config?.meteredApiUrl.orEmpty()) }
+    var turnUrlsRaw by remember(config) { mutableStateOf(config?.turnUrls?.joinToString("\n").orEmpty()) }
+    var turnUsername by remember(config) { mutableStateOf(config?.turnUsername.orEmpty()) }
+    var turnCredential by remember(config) { mutableStateOf(config?.turnCredential.orEmpty()) }
+    var useOpenRelay by remember(config) { mutableStateOf(config?.usePublicOpenRelay ?: true) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        item {
+            Card(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Text("Free Video Call & TURN Relay Setup", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = "Built-in Cloudflare & Google STUN servers handle 80%+ calls P2P for free. Add a free Metered.ca API URL (20 GB/mo free) or Cloudflare TURN credentials below so calls connect reliably even on strict mobile carrier CGNAT.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    OutlinedTextField(
+                        value = meteredApiUrl,
+                        onValueChange = { meteredApiUrl = it },
+                        label = { Text("Metered.ca Free ICE API URL (https://...)") },
+                        placeholder = { Text("https://yourapp.metered.live/api/v1/turn/credentials?apiKey=...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("admin_metered_url"),
+                    )
+
+                    OutlinedTextField(
+                        value = turnUrlsRaw,
+                        onValueChange = { turnUrlsRaw = it },
+                        label = { Text("Custom TURN URLs (optional, one per line)") },
+                        placeholder = { Text("turn:turn.cloudflare.com:3478?transport=udp") },
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth().testTag("admin_turn_urls"),
+                    )
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = turnUsername,
+                            onValueChange = { turnUsername = it },
+                            label = { Text("TURN Username") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f).testTag("admin_turn_user"),
+                        )
+                        OutlinedTextField(
+                            value = turnCredential,
+                            onValueChange = { turnCredential = it },
+                            label = { Text("TURN Credential") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f).testTag("admin_turn_pass"),
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Built-in OpenRelay Free Fallback", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                text = "Use free public TURN relay automatically if custom URL is blank.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = useOpenRelay,
+                            onCheckedChange = { useOpenRelay = it },
+                            modifier = Modifier.testTag("admin_openrelay_switch"),
+                        )
+                    }
+
+                    Button(
+                        onClick = {
+                            onSaveConfig(
+                                turnUrlsRaw,
+                                turnUsername,
+                                turnCredential,
+                                meteredApiUrl,
+                                useOpenRelay,
+                            )
+                        },
+                        enabled = !isBusy,
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("admin_save_turn_button"),
+                    ) {
+                        Icon(Icons.Filled.CheckCircle, contentDescription = null)
+                        Spacer(Modifier.size(6.dp))
+                        Text("Save WebRTC Call Config")
                     }
                 }
             }

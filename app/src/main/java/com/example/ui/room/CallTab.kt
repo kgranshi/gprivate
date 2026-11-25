@@ -6,10 +6,6 @@ import android.content.pm.PackageManager
 import android.media.AudioManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.camera.core.CameraSelector
-import androidx.camera.core.Preview
-import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -43,11 +39,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,17 +49,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.CallSignal
 import com.example.data.PrivateRoom
+import com.example.media.CallQualityMode
+import com.example.media.WebRtcTelemetryState
+import com.example.ui.call.LiveCallStage
+import org.webrtc.EglBase
+import org.webrtc.VideoTrack
 
 @Composable
 fun CallTab(
@@ -73,6 +69,10 @@ fun CallTab(
     currentUserId: String,
     localSpeakerOn: Boolean,
     callSignals: List<CallSignal>,
+    localVideoTrack: VideoTrack?,
+    remoteVideoTrack: VideoTrack?,
+    eglContext: EglBase.Context,
+    telemetry: WebRtcTelemetryState,
     onStartVoiceCall: () -> Unit,
     onStartVideoCall: () -> Unit,
     onAcceptCall: () -> Unit,
@@ -80,6 +80,8 @@ fun CallTab(
     onToggleMute: () -> Unit,
     onToggleCamera: () -> Unit,
     onToggleSpeaker: () -> Unit,
+    onFlipCamera: () -> Unit,
+    onSelectQualityMode: (CallQualityMode) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -105,9 +107,9 @@ fun CallTab(
         pendingCallAction = null
     }
 
-    LaunchedEffect(localSpeakerOn, call.callStatus) {
+    LaunchedEffect(localSpeakerOn, call.callStatus, call.callType) {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        if (call.callStatus == "ACTIVE") {
+        if (call.callStatus == "ACTIVE" || call.callStatus == "RINGING") {
             am.mode = AudioManager.MODE_IN_COMMUNICATION
             @Suppress("DEPRECATION")
             am.isSpeakerphoneOn = localSpeakerOn || call.callType == "VIDEO"
@@ -196,7 +198,7 @@ fun CallTab(
                         style = MaterialTheme.typography.headlineMedium,
                     )
                     Text(
-                        text = "Start a voice or video call directly inside ${room.roomName}. You can switch to Chat, Music, or Games without disconnecting.",
+                        text = "HD Opus & adaptive WebRTC voice/video inside ${room.roomName} — optimized for weak networks with P2P + TURN encryption.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -240,82 +242,23 @@ fun CallTab(
                 context, Manifest.permission.CAMERA
             ) == PackageManager.PERMISSION_GRANTED
 
-            if (call.cameraOn && hasCameraPermission && !call.videoPausedForGame) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(300.dp)
-                        .clip(RoundedCornerShape(24.dp))
-                        .border(
-                            1.dp,
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
-                            RoundedCornerShape(24.dp),
-                        ),
-                ) {
-                    CameraPreviewBox(modifier = Modifier.fillMaxSize())
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(12.dp),
-                    ) {
-                        Text(
-                            text = "Local Video Preview • ${call.callStatus}",
-                            style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        )
-                    }
-                }
-            } else {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(24.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                    ),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(28.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(78.dp)
-                                .background(MaterialTheme.colorScheme.tertiary.copy(alpha = 0.18f), CircleShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = if (call.videoPausedForGame) Icons.Filled.VideocamOff else Icons.Filled.PhoneInTalk,
-                                contentDescription = "Call active",
-                                tint = MaterialTheme.colorScheme.tertiary,
-                                modifier = Modifier.size(36.dp),
-                            )
-                        }
-                        Text(
-                            text = if (call.callStatus == "RINGING") {
-                                if (call.callerUid == currentUserId) "Calling $partnerName..."
-                                else "Incoming ${call.callType.lowercase()} call from ${call.callerName}"
-                            } else {
-                                "Connected with $partnerName"
-                            },
-                            style = MaterialTheme.typography.titleLarge,
-                            textAlign = TextAlign.Center,
-                        )
-                        if (call.videoPausedForGame) {
-                            Text(
-                                text = "Video paused while playing game — voice continues. Video resumes automatically when the game ends.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                textAlign = TextAlign.Center,
-                            )
-                        }
-                    }
-                }
-            }
+            LiveCallStage(
+                partnerName = partnerName,
+                callStatus = call.callStatus,
+                callType = call.callType,
+                isCaller = isCaller,
+                callerName = call.callerName,
+                cameraOn = call.cameraOn,
+                videoPausedForGame = call.videoPausedForGame,
+                hasCameraPermission = hasCameraPermission,
+                localTrack = localVideoTrack,
+                remoteTrack = remoteVideoTrack,
+                eglContext = eglContext,
+                telemetry = telemetry,
+                onFlipCamera = onFlipCamera,
+                onSelectQualityMode = onSelectQualityMode,
+                stageHeightDp = 340,
+            )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -424,55 +367,15 @@ fun CallTab(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
-                    text = "Authenticated WebRTC Signaling",
+                    text = "Encrypted WebRTC + Smart Network Adaptation",
                     style = MaterialTheme.typography.titleMedium,
                 )
                 Text(
-                    text = "Signaling packets synced in room: ${callSignals.size} • Media transport uses authenticated room signaling (TURN fallback may incur usage costs).",
+                    text = "Signals exchanged: ${callSignals.size} • Hardware echo cancellation + Opus FEC keeps speech clear even on weak mobile data.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
     }
-}
-
-@Composable
-fun CameraPreviewBox(modifier: Modifier = Modifier) {
-    val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val previewView = remember { PreviewView(context) }
-
-    DisposableEffect(lifecycleOwner) {
-        val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
-        val executor = ContextCompat.getMainExecutor(context)
-        cameraProviderFuture.addListener({
-            try {
-                val cameraProvider = cameraProviderFuture.get()
-                val preview = Preview.Builder().build().also {
-                    it.surfaceProvider = previewView.surfaceProvider
-                }
-                val selector = if (cameraProvider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)) {
-                    CameraSelector.DEFAULT_FRONT_CAMERA
-                } else {
-                    CameraSelector.DEFAULT_BACK_CAMERA
-                }
-                cameraProvider.unbindAll()
-                cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview)
-            } catch (_: Exception) {
-            }
-        }, executor)
-
-        onDispose {
-            try {
-                cameraProviderFuture.get().unbindAll()
-            } catch (_: Exception) {
-            }
-        }
-    }
-
-    AndroidView(
-        factory = { previewView },
-        modifier = modifier,
-    )
 }

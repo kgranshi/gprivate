@@ -379,6 +379,73 @@ class AdminRepository(
         }
     }
 
+    fun observeWebRtcIceConfig(uid: String): Flow<WebRtcIceConfig?> = flow {
+        if (uid.isBlank()) {
+            emit(null)
+            return@flow
+        }
+        val path = "app_config/webrtc_ice"
+        emitAll(
+            db.collection("app_config").document("webrtc_ice")
+                .snapshots()
+                .map { snapshot ->
+                    if (snapshot.exists()) {
+                        snapshot.toObject(
+                            WebRtcIceConfig::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    } else null
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val toLog = firestoreError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.GET, path)
+                    }
+                    emit(null)
+                }
+        )
+    }
+
+    suspend fun saveWebRtcIceConfig(
+        turnUrls: List<String>,
+        turnUsername: String,
+        turnCredential: String,
+        meteredApiUrl: String,
+        usePublicOpenRelay: Boolean,
+    ): Result<Unit> {
+        val path = "app_config/webrtc_ice"
+        return try {
+            val uid = requireUserId()
+            val cleanUrls = turnUrls.map { it.trim() }.filter { it.isNotBlank() }.take(6)
+            val cleanMeteredUrl = meteredApiUrl.trim()
+            require(cleanMeteredUrl.isEmpty() || cleanMeteredUrl.startsWith("https://")) {
+                "Metered/Cloudflare ICE URL must start with https://"
+            }
+            db.collection("app_config").document("webrtc_ice").set(
+                mapOf(
+                    "configId" to "webrtc_ice",
+                    "turnUrls" to cleanUrls,
+                    "turnUsername" to turnUsername.trim().take(256),
+                    "turnCredential" to turnCredential.trim().take(256),
+                    "meteredApiUrl" to cleanMeteredUrl.take(500),
+                    "usePublicOpenRelay" to usePublicOpenRelay,
+                    "updatedByUid" to uid,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
     private fun generateCatalogId(prefix: String): String {
         val chars = "abcdefghijklmnopqrstuvwxyz0123456789"
         val suffix = (1..10).map { chars[random.nextInt(chars.length)] }.joinToString("")

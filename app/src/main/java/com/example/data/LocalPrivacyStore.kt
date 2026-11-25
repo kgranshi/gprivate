@@ -1,10 +1,12 @@
 package com.example.data
 
 import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
@@ -14,6 +16,28 @@ class LocalPrivacyStore(private val context: Context) {
 
     private fun passcodeKey(roomId: String) = stringPreferencesKey("room_passcode_${roomId.uppercase()}")
     private fun verifiedEpochKey(roomId: String) = longPreferencesKey("verified_epoch_${roomId.uppercase()}")
+    private val screenShieldKey = booleanPreferencesKey("privacy_screen_shield_enabled")
+    private val appLockKey = booleanPreferencesKey("privacy_app_lock_enabled")
+
+    val screenShieldEnabled: Flow<Boolean> = context.privacyDataStore.data.map { prefs ->
+        prefs[screenShieldKey] ?: true
+    }
+
+    val appLockEnabled: Flow<Boolean> = context.privacyDataStore.data.map { prefs ->
+        prefs[appLockKey] ?: false
+    }
+
+    suspend fun setScreenShieldEnabled(enabled: Boolean) {
+        context.privacyDataStore.edit { prefs ->
+            prefs[screenShieldKey] = enabled
+        }
+    }
+
+    suspend fun setAppLockEnabled(enabled: Boolean) {
+        context.privacyDataStore.edit { prefs ->
+            prefs[appLockKey] = enabled
+        }
+    }
 
     suspend fun saveRoomPasscode(roomId: String, passcode: String) {
         context.privacyDataStore.edit { prefs ->

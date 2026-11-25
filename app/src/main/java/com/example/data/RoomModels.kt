@@ -310,6 +310,32 @@ data class CallSignal(
     @ServerTimestamp val createdAt: Timestamp? = null,
 )
 
+@Keep
+@IgnoreExtraProperties
+data class FriendCallSignal(
+    @DocumentId val id: String = "",
+    val pairId: String = "",
+    val senderUid: String = "",
+    val memberUids: List<String> = emptyList(),
+    val signalType: String = "OFFER",
+    val payload: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class WebRtcIceConfig(
+    @DocumentId val id: String = "",
+    val configId: String = "webrtc_ice",
+    val turnUrls: List<String> = emptyList(),
+    val turnUsername: String = "",
+    val turnCredential: String = "",
+    val meteredApiUrl: String = "",
+    val usePublicOpenRelay: Boolean = true,
+    val updatedByUid: String = "",
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
 data class CuratedTrack(
     val id: String,
     val title: String,

@@ -6,6 +6,7 @@ import com.example.data.AdminRepository
 import com.example.data.CatalogGame
 import com.example.data.CatalogTrack
 import com.example.data.UserProfile
+import com.example.data.WebRtcIceConfig
 import com.example.media.AmbientMusicEngine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -17,15 +18,17 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 enum class AdminTab(val label: String) {
-    USERS("Users & Bans"),
-    MUSIC("MP3 Songs"),
-    GAMES("Custom Games"),
+    USERS("Users"),
+    MUSIC("MP3s"),
+    GAMES("Games"),
+    CALL_TURN("Call / TURN"),
 }
 
 data class AdminDashboardUiState(
     val users: List<UserProfile> = emptyList(),
     val tracks: List<CatalogTrack> = emptyList(),
     val games: List<CatalogGame> = emptyList(),
+    val iceConfig: WebRtcIceConfig? = null,
 )
 
 class AdminViewModel(
@@ -53,11 +56,13 @@ class AdminViewModel(
         repository.observeAllUsers(currentUserId).catch { emit(emptyList()) },
         repository.observeAllCatalogTracks(currentUserId).catch { emit(emptyList()) },
         repository.observeAllCatalogGames(currentUserId).catch { emit(emptyList()) },
-    ) { users, tracks, games ->
+        repository.observeWebRtcIceConfig(currentUserId).catch { emit(null) },
+    ) { users, tracks, games, iceConfig ->
         AdminDashboardUiState(
             users = users,
             tracks = tracks,
             games = games,
+            iceConfig = iceConfig,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -179,6 +184,33 @@ class AdminViewModel(
             repository.deleteCatalogGame(gameId)
                 .onSuccess { _statusBanner.value = "Game removed from catalog." }
                 .onFailure { _actionError.value = it.localizedMessage }
+        }
+    }
+
+    fun saveWebRtcIceConfig(
+        turnUrlsRaw: String,
+        turnUsername: String,
+        turnCredential: String,
+        meteredApiUrl: String,
+        usePublicOpenRelay: Boolean,
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val urls = turnUrlsRaw.split(",", "\n")
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+            repository.saveWebRtcIceConfig(
+                turnUrls = urls,
+                turnUsername = turnUsername,
+                turnCredential = turnCredential,
+                meteredApiUrl = meteredApiUrl,
+                usePublicOpenRelay = usePublicOpenRelay,
+            ).onSuccess {
+                _statusBanner.value = "WebRTC TURN / ICE servers saved for all calls."
+            }.onFailure {
+                _actionError.value = it.localizedMessage ?: "Failed to save TURN config."
+            }
+            _isBusy.value = false
         }
     }
 

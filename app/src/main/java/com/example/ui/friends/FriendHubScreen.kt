@@ -35,7 +35,9 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.ScreenshotMonitor
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -50,6 +52,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -81,11 +84,15 @@ fun FriendHubScreen(
     uiState: UiState<FriendHubUiData>,
     currentUserId: String,
     currentUserName: String,
+    screenShieldEnabled: Boolean,
+    appLockEnabled: Boolean,
     isBusy: Boolean,
     actionError: String?,
     statusBanner: String?,
     onClearError: () -> Unit,
     onClearBanner: () -> Unit,
+    onToggleScreenShield: (Boolean) -> Unit,
+    onToggleAppLock: (Boolean) -> Unit,
     onSendFriendRequest: (String) -> Unit,
     onAcceptFriendRequest: (Friendship) -> Unit,
     onDeclineOrRemoveFriend: (Friendship) -> Unit,
@@ -102,6 +109,7 @@ fun FriendHubScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     var searchInput by remember { mutableStateOf("") }
+    var showPrivacyDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(statusBanner) {
         statusBanner?.let {
@@ -249,6 +257,22 @@ fun FriendHubScreen(
                                 }
 
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    IconButton(
+                                        onClick = { showPrivacyDialog = true },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("privacy_shield_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Shield,
+                                            contentDescription = "Privacy settings",
+                                            tint = if (screenShieldEnabled || appLockEnabled) {
+                                                MaterialTheme.colorScheme.tertiary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                        )
+                                    }
                                     if (data.isAdmin) {
                                         OutlinedButton(
                                             onClick = onOpenAdminPanel,
@@ -725,6 +749,90 @@ fun FriendHubScreen(
                     }
                 }
             }
+        }
+
+        if (showPrivacyDialog) {
+            AlertDialog(
+                onDismissRequest = { showPrivacyDialog = false },
+                icon = {
+                    Icon(
+                        imageVector = Icons.Filled.Shield,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                },
+                title = { Text("Device Privacy Shield") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.ScreenshotMonitor,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.tertiary,
+                                )
+                                Column {
+                                    Text("Block Screenshots & Recording", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        "Enables Android FLAG_SECURE across chats & calls (always forced ON inside Private Room).",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = screenShieldEnabled,
+                                onCheckedChange = onToggleScreenShield,
+                                modifier = Modifier.testTag("hub_screen_shield_switch"),
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Lock,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                                Column {
+                                    Text("Biometric / PIN App Lock", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        "Require fingerprint, face, or device PIN whenever reopening the app.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = appLockEnabled,
+                                onCheckedChange = onToggleAppLock,
+                                modifier = Modifier.testTag("hub_app_lock_switch"),
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showPrivacyDialog = false }) {
+                        Text("Done")
+                    }
+                },
+            )
         }
     }
 }

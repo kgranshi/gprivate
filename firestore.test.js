@@ -330,3 +330,102 @@ test("Admin RBAC, banning enforcement, MP3 catalog, and custom games security", 
     })
   );
 });
+
+test("Normal friend call_signals and Admin WebRTC TURN/ICE config security", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const eveDb = testEnv.authenticatedContext(EVE_UID).firestore();
+  const adminDb = testEnv
+    .authenticatedContext("admin_uid_001", {
+      email: "koiralagopalpd@gmail.com",
+      email_verified: true,
+    })
+    .firestore();
+  const now = new Date(Date.now() - 2000);
+
+  // Pending friendship cannot exchange call_signals
+  await assertSucceeds(
+    aliceDb.collection("friendships").doc(PAIR_ID).set({
+      memberUids: [ALICE_UID, BOB_UID],
+      requesterUid: ALICE_UID,
+      requesterName: "Alice",
+      recipientUid: BOB_UID,
+      recipientName: "Bob",
+      status: "PENDING",
+      call: baseCall(),
+      privateInviteStatus: "NONE",
+      privateInviteByUid: "",
+      privateInviteByName: "",
+      privateRoomId: "",
+      privateAutoKey: "",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("friendships").doc(PAIR_ID).collection("call_signals").doc("s1").set({
+      pairId: PAIR_ID,
+      senderUid: ALICE_UID,
+      memberUids: [ALICE_UID, BOB_UID],
+      signalType: "OFFER",
+      payload: '{"sdp":"v=0"}',
+      createdAt: new Date(Date.now() - 1500),
+    })
+  );
+
+  // Accept friendship -> Alice & Bob can exchange and clean call_signals; Eve cannot
+  await assertSucceeds(
+    bobDb.collection("friendships").doc(PAIR_ID).update({
+      status: "ACCEPTED",
+      updatedAt: new Date(Date.now() - 1200),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("friendships").doc(PAIR_ID).collection("call_signals").doc("s1").set({
+      pairId: PAIR_ID,
+      senderUid: ALICE_UID,
+      memberUids: [ALICE_UID, BOB_UID],
+      signalType: "OFFER",
+      payload: '{"sdp":"v=0"}',
+      createdAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("friendships").doc(PAIR_ID).collection("call_signals")
+      .where("memberUids", "array-contains", BOB_UID)
+      .get()
+  );
+  await assertFails(
+    eveDb.collection("friendships").doc(PAIR_ID).collection("call_signals").doc("s1").get()
+  );
+  await assertSucceeds(
+    bobDb.collection("friendships").doc(PAIR_ID).collection("call_signals").doc("s1").delete()
+  );
+
+  // Admin can configure app_config/webrtc_ice; regular user can get but cannot write
+  await assertSucceeds(
+    adminDb.collection("app_config").doc("webrtc_ice").set({
+      configId: "webrtc_ice",
+      turnUrls: ["turn:global.relay.metered.ca:80"],
+      turnUsername: "u1",
+      turnCredential: "p1",
+      meteredApiUrl: "https://example.metered.live/api/v1/turn/credentials?apiKey=test",
+      usePublicOpenRelay: true,
+      updatedByUid: "admin_uid_001",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertSucceeds(aliceDb.collection("app_config").doc("webrtc_ice").get());
+  await assertFails(
+    aliceDb.collection("app_config").doc("webrtc_ice").set({
+      configId: "webrtc_ice",
+      turnUrls: [],
+      turnUsername: "",
+      turnCredential: "",
+      meteredApiUrl: "",
+      usePublicOpenRelay: false,
+      updatedByUid: ALICE_UID,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+});

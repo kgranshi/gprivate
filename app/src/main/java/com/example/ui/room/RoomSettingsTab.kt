@@ -22,9 +22,11 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.ScreenshotMonitor
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -59,10 +61,12 @@ import com.example.ui.theme.RoomThemePreset
 fun RoomSettingsTab(
     room: PrivateRoom,
     keyFingerprint: String,
+    appLockEnabled: Boolean,
     isBusy: Boolean,
     onRenameRoom: (String) -> Unit,
     onSelectTheme: (String) -> Unit,
     onToggleNotificationPreviews: (Boolean) -> Unit,
+    onToggleAppLock: (Boolean) -> Unit,
     onRequestExitPrivate: () -> Unit,
     onInstantReset: () -> Unit,
     onSignOut: () -> Unit,
@@ -275,6 +279,57 @@ fun RoomSettingsTab(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.ScreenshotMonitor,
+                        contentDescription = "Screenshot protection",
+                        tint = MaterialTheme.colorScheme.tertiary,
+                    )
+                    Column {
+                        Text("Screenshot & Recording Block: ACTIVE", style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            "Always enforced inside Private Room via Android FLAG_SECURE so screens cannot be captured or recorded.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Lock,
+                            contentDescription = "Biometric app lock",
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Column {
+                            Text("Biometric / PIN App Lock", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                "Require fingerprint, face, or device PIN whenever reopening G Private Room.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = appLockEnabled,
+                        onCheckedChange = onToggleAppLock,
+                        modifier = Modifier.testTag("room_app_lock_switch"),
+                    )
                 }
             }
         }

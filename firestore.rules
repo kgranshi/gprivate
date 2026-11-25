@@ -294,8 +294,35 @@ service cloud.firestore {
              data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 2 &&
              request.auth.uid in data.memberUids &&
              data.signalType in ['OFFER', 'ANSWER', 'ICE', 'HANGUP'] &&
-             data.payload is string && data.payload.size() >= 1 && data.payload.size() <= 16000 &&
+             data.payload is string && data.payload.size() >= 1 && data.payload.size() <= 32000 &&
              data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidFriendCallSignal(data, pairId) {
+      return data.keys().hasAll(['pairId', 'senderUid', 'memberUids', 'signalType', 'payload', 'createdAt']) &&
+             data.keys().hasOnly(['pairId', 'senderUid', 'memberUids', 'signalType', 'payload', 'createdAt']) &&
+             data.pairId == pairId &&
+             data.senderUid is string && data.senderUid == request.auth.uid &&
+             data.memberUids is list && data.memberUids.size() == 2 &&
+             request.auth.uid in data.memberUids &&
+             data.signalType in ['OFFER', 'ANSWER', 'ICE', 'HANGUP'] &&
+             data.payload is string && data.payload.size() >= 1 && data.payload.size() <= 32000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidWebRtcIceConfig(data) {
+      return data.keys().hasAll(['configId', 'turnUrls', 'turnUsername', 'turnCredential', 'meteredApiUrl', 'usePublicOpenRelay', 'updatedByUid', 'updatedAt']) &&
+             data.keys().hasOnly(['configId', 'turnUrls', 'turnUsername', 'turnCredential', 'meteredApiUrl', 'usePublicOpenRelay', 'updatedByUid', 'updatedAt']) &&
+             data.configId == 'webrtc_ice' &&
+             data.turnUrls is list && data.turnUrls.size() <= 6 &&
+             (data.turnUrls.size() == 0 || data.turnUrls[0] is string) &&
+             data.turnUsername is string && data.turnUsername.size() <= 256 &&
+             data.turnCredential is string && data.turnCredential.size() <= 256 &&
+             data.meteredApiUrl is string && data.meteredApiUrl.size() <= 500 &&
+             (data.meteredApiUrl == '' || data.meteredApiUrl.matches('^https://.*$')) &&
+             data.usePublicOpenRelay is bool &&
+             data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
     // --- COLLECTION RULES ---
@@ -366,6 +393,17 @@ service cloud.firestore {
                        incoming().gameId == existing().gameId &&
                        incoming().createdAt == existing().createdAt;
       allow delete: if isAdmin() && isValidId(gameId);
+    }
+
+    // Admin-configured Free TURN / ICE server settings for authenticated users
+    match /app_config/{docId} {
+      allow get: if isSignedIn() && docId == 'webrtc_ice' && isNotBanned();
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() &&
+                               docId == 'webrtc_ice' &&
+                               incoming().updatedByUid == request.auth.uid &&
+                               isValidWebRtcIceConfig(incoming());
+      allow delete: if isAdmin() && docId == 'webrtc_ice';
     }
 
     // Exact-match hashed email lookup (non-enumerable, zero plaintext email exposure)
@@ -453,6 +491,22 @@ service cloud.firestore {
                          isValidId(messageId) &&
                          request.auth.uid in existing().memberUids &&
                          existing().senderUid == request.auth.uid;
+      }
+
+      match /call_signals/{signalId} {
+        allow get: if isSignedIn() && isValidId(pairId) && isValidId(signalId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+        allow create: if isSignedIn() &&
+                         isValidId(pairId) &&
+                         isValidId(signalId) &&
+                         isNotBanned() &&
+                         isValidFriendCallSignal(incoming(), pairId) &&
+                         exists(/databases/$(database)/documents/friendships/$(pairId)) &&
+                         request.auth.uid in get(/databases/$(database)/documents/friendships/$(pairId)).data.memberUids &&
+                         get(/databases/$(database)/documents/friendships/$(pairId)).data.status == 'ACCEPTED' &&
+                         incoming().memberUids == get(/databases/$(database)/documents/friendships/$(pairId)).data.memberUids;
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidId(pairId) && isValidId(signalId) && request.auth.uid in existing().memberUids;
       }
     }
 

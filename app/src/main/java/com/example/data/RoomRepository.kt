@@ -122,7 +122,7 @@ class RoomRepository(
                     snapshot.toObjects(
                         CallSignal::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
-                    ).sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                    ).sortedBy { it.createdAt ?: Timestamp(0, 0) }
                 }
                 .catch { error ->
                     val firestoreError = generateSequence(error) { it.cause }
@@ -253,6 +253,60 @@ class RoomRepository(
         }
     }
 
+    suspend fun sendRoomCallSignal(
+        room: PrivateRoom,
+        signalType: SignalType,
+        payload: String,
+    ): Result<Unit> {
+        val path = "rooms/${room.roomCode}/call_signals"
+        return try {
+            val uid = requireUserId()
+            require(uid in room.memberUids) { "Not an authorized room member." }
+            require(payload.isNotBlank()) { "Signal payload cannot be empty." }
+            db.collection("rooms").document(room.roomCode)
+                .collection("call_signals").document()
+                .set(
+                    mapOf(
+                        "roomId" to room.roomCode,
+                        "senderUid" to uid,
+                        "memberUids" to room.memberUids,
+                        "signalType" to signalType.name,
+                        "payload" to payload.take(31_500),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun clearRoomCallSignals(roomId: String): Result<Unit> {
+        val path = "rooms/$roomId/call_signals"
+        return try {
+            val uid = requireUserId()
+            val snaps = db.collection("rooms").document(roomId)
+                .collection("call_signals")
+                .whereArrayContains("memberUids", uid)
+                .get()
+                .await()
+            snaps.documents.chunked(200).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { batch.delete(it.reference) }
+                batch.commit().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun updateCallState(
         room: PrivateRoom,
         call: CallState,
@@ -279,10 +333,12 @@ class RoomRepository(
                         "senderUid" to uid,
                         "memberUids" to room.memberUids,
                         "signalType" to signalType.name,
-                        "payload" to signalPayload.take(15_000),
+                        "payload" to signalPayload.take(31_500),
                         "createdAt" to FieldValue.serverTimestamp(),
                     )
                 ).await()
+            } else if (call.callStatus == "IDLE") {
+                runCatching { clearRoomCallSignals(room.roomCode) }
             }
             Result.success(Unit)
         } catch (e: CancellationException) {

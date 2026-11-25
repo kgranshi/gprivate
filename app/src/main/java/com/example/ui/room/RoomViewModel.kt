@@ -22,6 +22,10 @@ import com.example.data.RoomSnapshotPayload
 import com.example.data.SignalType
 import com.example.data.UiState
 import com.example.media.AmbientMusicEngine
+import com.example.media.CallQualityMode
+import com.example.media.IncomingCallSignal
+import com.example.media.WebRtcCallEngine
+import com.example.media.WebRtcTelemetryState
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -30,12 +34,15 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import org.webrtc.EglBase
+import org.webrtc.VideoTrack
 import javax.crypto.spec.SecretKeySpec
 
 enum class RoomTab(val label: String) {
@@ -66,6 +73,7 @@ class RoomViewModel(
     private val adminRepository: AdminRepository,
     private val privacyStore: LocalPrivacyStore,
     private val musicEngine: AmbientMusicEngine,
+    private val webRtcEngine: WebRtcCallEngine,
     private val currentUserId: String,
     private val currentUserName: String,
 ) : ViewModel() {
@@ -94,6 +102,17 @@ class RoomViewModel(
     private val _roomDeletedExitEvent = MutableStateFlow<String?>(null)
     val roomDeletedExitEvent: StateFlow<String?> = _roomDeletedExitEvent.asStateFlow()
 
+    val localVideoTrack: StateFlow<VideoTrack?> = webRtcEngine.localVideoTrack
+    val remoteVideoTrack: StateFlow<VideoTrack?> = webRtcEngine.remoteVideoTrack
+    val callTelemetry: StateFlow<WebRtcTelemetryState> = webRtcEngine.telemetry
+    val eglContext: EglBase.Context get() = webRtcEngine.eglContext
+
+    val appLockEnabled: StateFlow<Boolean> = privacyStore.appLockEnabled.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = false,
+    )
+
     private var _loadedRoomIdInSession: String? = null
     private var _exitingSelfRoomId: String? = null
     private var _cachedCatalogTracks: List<CatalogTrack> = emptyList()
@@ -107,6 +126,7 @@ class RoomViewModel(
             _resetNotice.value = null
             if (normalized == null) {
                 musicEngine.syncPlayback("midnight_lofi", false)
+                webRtcEngine.endSession()
             }
         }
     }
@@ -216,6 +236,64 @@ class RoomViewModel(
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
             initialValue = emptyList(),
         )
+
+    private val iceConfigStream = adminRepository.observeWebRtcIceConfig(currentUserId)
+        .catch { emit(null) }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = null,
+        )
+
+    init {
+        viewModelScope.launch {
+            combine(
+                roomStream,
+                signalsStream,
+                iceConfigStream,
+            ) { rState, signals, iceConfig ->
+                Triple(rState, signals, iceConfig)
+            }.collectLatest { (rState, signals, iceConfig) ->
+                val room = (rState as? UiState.Success)?.data?.room
+                val call = room?.call
+                if (room == null || call == null || call.callStatus == "IDLE") {
+                    webRtcEngine.endSession()
+                } else {
+                    val isCaller = call.callerUid == currentUserId
+                    val shouldRunWebRtc = isCaller || call.callStatus == "ACTIVE"
+                    if (shouldRunWebRtc) {
+                        val sessionEpoch = call.startedEpochMillis.takeIf { it > 0L } ?: 1L
+                        val sessionKey = "room_${room.roomCode}_$sessionEpoch"
+                        val myMuted = if (isCaller) call.callerMuted else call.calleeMuted
+                        val camOn = call.cameraOn && !call.videoPausedForGame
+                        webRtcEngine.startOrUpdateSession(
+                            sessionKey = sessionKey,
+                            sessionEpoch = sessionEpoch,
+                            isCaller = isCaller,
+                            micMuted = myMuted,
+                            cameraOn = camOn,
+                            iceConfig = iceConfig,
+                            emitSignal = { sigType, payload ->
+                                repository.sendRoomCallSignal(room, sigType, payload)
+                            },
+                        )
+                        webRtcEngine.processSignals(
+                            signals.map {
+                                IncomingCallSignal(
+                                    id = it.id,
+                                    senderUid = it.senderUid,
+                                    type = SignalType.fromRaw(it.signalType),
+                                    payload = it.payload,
+                                )
+                            }
+                        )
+                    } else {
+                        webRtcEngine.endSession()
+                    }
+                }
+            }
+        }
+    }
 
     val uiState: StateFlow<UiState<RoomShellUiData>> = combine(
         roomStream,
@@ -425,6 +503,20 @@ class RoomViewModel(
         _localSpeakerOn.value = !_localSpeakerOn.value
     }
 
+    fun switchCallCamera() {
+        webRtcEngine.switchCamera()
+    }
+
+    fun setCallQualityMode(mode: CallQualityMode) {
+        webRtcEngine.setQualityMode(mode)
+    }
+
+    fun setAppLockEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            privacyStore.setAppLockEnabled(enabled)
+        }
+    }
+
     fun sendTextMessage(room: PrivateRoom, key: SecretKeySpec, text: String) {
         if (text.isBlank()) return
         viewModelScope.launch {
@@ -544,8 +636,8 @@ class RoomViewModel(
             startedEpochMillis = System.currentTimeMillis(),
         )
         viewModelScope.launch {
-            val sdpOfferStub = """{"type":"offer","room":"${room.roomCode}","media":"$callType","epoch":${room.epoch}}"""
-            repository.updateCallState(room, nextCall, SignalType.OFFER, sdpOfferStub)
+            runCatching { repository.clearRoomCallSignals(room.roomCode) }
+            repository.updateCallState(room, nextCall)
                 .onFailure { _actionError.value = it.localizedMessage }
         }
     }
@@ -553,25 +645,25 @@ class RoomViewModel(
     fun acceptCall(room: PrivateRoom) {
         val isVideo = room.call.callType == "VIDEO"
         val shouldPauseForActiveGame = isVideo && room.game.gameStatus == "ACTIVE"
+        val sessionEpoch = room.call.startedEpochMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
         val nextCall = room.call.copy(
             callStatus = "ACTIVE",
             cameraOn = isVideo && !shouldPauseForActiveGame,
             videoPausedForGame = shouldPauseForActiveGame,
             wasVideoBeforeGame = isVideo && shouldPauseForActiveGame,
-            startedEpochMillis = System.currentTimeMillis(),
+            startedEpochMillis = sessionEpoch,
         )
         viewModelScope.launch {
-            val sdpAnswerStub = """{"type":"answer","room":"${room.roomCode}","acceptedBy":"$currentUserId"}"""
-            repository.updateCallState(room, nextCall, SignalType.ANSWER, sdpAnswerStub)
+            repository.updateCallState(room, nextCall)
                 .onFailure { _actionError.value = it.localizedMessage }
         }
     }
 
     fun endCall(room: PrivateRoom) {
+        webRtcEngine.endSession()
         val nextCall = CallState()
         viewModelScope.launch {
-            val hangup = """{"type":"hangup","by":"$currentUserId"}"""
-            repository.updateCallState(room, nextCall, SignalType.HANGUP, hangup)
+            repository.updateCallState(room, nextCall)
                 .onFailure { _actionError.value = it.localizedMessage }
         }
     }
@@ -1026,6 +1118,7 @@ class RoomViewModel(
             _isActionBusy.value = true
             _actionError.value = null
             musicEngine.syncPlayback("midnight_lofi", false)
+            webRtcEngine.endSession()
             val res = repository.instantRoomReset(room, currentUserName)
             if (res.isSuccess) {
                 privacyStore.clearRoomSecrets(room.roomCode)
@@ -1045,6 +1138,7 @@ class RoomViewModel(
             _actionError.value = null
             _exitingSelfRoomId = room.roomCode
             musicEngine.syncPlayback("midnight_lofi", false)
+            webRtcEngine.endSession()
             val res = repository.exitAndClearPrivateRoom(room)
             if (res.isSuccess) {
                 privacyStore.clearRoomSecrets(room.roomCode)
@@ -1095,6 +1189,7 @@ class RoomViewModel(
     override fun onCleared() {
         super.onCleared()
         musicEngine.release()
+        webRtcEngine.release()
     }
 
     private companion object {
