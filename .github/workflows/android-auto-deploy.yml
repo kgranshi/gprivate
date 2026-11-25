@@ -27,16 +27,13 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Setup Android SDK 36.1 & Licenses
-        uses: android-actions/setup-android@v3
-        with:
-          packages: |
-            platforms;android-36.1
-            platforms;android-36
-            build-tools;36.0.0
-
-      - name: Accept Remaining Android SDK Licenses
-        run: yes | sdkmanager --licenses >/dev/null 2>&1 || true
+      - name: Accept Android SDK Licenses & Install SDK 36.1
+        run: |
+          SDKMANAGER=$(command -v sdkmanager || find "${ANDROID_HOME:-/usr/local/lib/android/sdk}" -name sdkmanager -type f 2>/dev/null | head -n 1)
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            "$SDKMANAGER" "platforms;android-36.1" "platforms;android-36" "build-tools;36.0.0" || true
+          fi
 
       - name: Prepare debug keystore and environment
         env:
@@ -68,9 +65,6 @@ jobs:
           path: app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
-      - name: Run Unit Tests
-        run: gradle :app:testDebugUnitTest --no-daemon --stacktrace
-
       - name: Publish Direct Mobile APK to GitHub Releases
         if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch'
         continue-on-error: true
@@ -86,6 +80,9 @@ jobs:
               --notes "Download G-Private-Room.apk directly on your Android phone to install without a PC or USB cable." \
               --prerelease
           fi
+
+      - name: Run Unit Tests
+        run: gradle :app:testDebugUnitTest --no-daemon --stacktrace
 
       - name: Check Release Signing Secrets
         id: release_check
