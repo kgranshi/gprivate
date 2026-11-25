@@ -43,12 +43,12 @@ jobs:
           APP_ENV_FILE: ${{ secrets.APP_ENV_FILE }}
         run: |
           if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
-            echo "$DEBUG_KEYSTORE_BASE64" | base64 -d > debug.keystore || rm -f debug.keystore
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > debug.keystore || rm -f debug.keystore
           elif [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
-            base64 -d debug.keystore.base64 > debug.keystore || rm -f debug.keystore
+            tr -d '[:space:]' < debug.keystore.base64 | base64 -d > debug.keystore || rm -f debug.keystore
           fi
           if [ ! -s debug.keystore ]; then
-            echo "Generating fallback debug.keystore via keytool..."
+            echo "::warning::DEBUG_KEYSTORE_BASE64 secret is not set! Generating a temporary debug.keystore — Google Sign-In will fail until DEBUG_KEYSTORE_BASE64 is added to GitHub Secrets."
             keytool -genkeypair -noprompt \
               -keystore debug.keystore \
               -storepass android \
@@ -63,7 +63,7 @@ jobs:
           if [ -n "$GOOGLE_SERVICES_JSON" ]; then
             printf '%s\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
           elif [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
-            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > app/google-services.json
+            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '[:space:]' | base64 -d > app/google-services.json
           fi
           if [ -n "$APP_ENV_FILE" ]; then
             printf '%s\n' "$APP_ENV_FILE" > .env
