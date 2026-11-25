@@ -6,6 +6,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -546,6 +548,7 @@ private fun AdminMusicTab(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AdminGamesTab(
     games: List<CatalogGame>,
@@ -560,6 +563,8 @@ private fun AdminGamesTab(
     val prompts = remember { mutableStateListOf<String>() }
 
     // Builder fields per template
+    var htmlGameUrl by remember { mutableStateOf("") }
+
     var tdKind by remember { mutableStateOf("TRUTH") }
     var tdPrompt by remember { mutableStateOf("") }
 
@@ -589,16 +594,20 @@ private fun AdminGamesTab(
                 ) {
                     Text("Custom Game Builder", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        text = "Design custom games synced instantly to every Private Room.",
+                        text = "Publish custom card games or your own HTML5 / Cloudflare Pages web-app games directly inside every Private Room.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         listOf(
                             "TRUTH_OR_DARE" to "Truth/Dare",
                             "COUPLE_QUIZ" to "Quiz",
                             "WORD_SCRAMBLE" to "Word Game",
+                            "HTML_WEB_GAME" to "HTML5 / Cloudflare",
                         ).forEach { (type, label) ->
                             FilterChip(
                                 selected = templateType == type,
@@ -629,6 +638,29 @@ private fun AdminGamesTab(
                     )
 
                     when (templateType) {
+                        "HTML_WEB_GAME" -> {
+                            OutlinedTextField(
+                                value = htmlGameUrl,
+                                onValueChange = { htmlGameUrl = it },
+                                label = { Text("Cloudflare / HTML5 Web-App URL (https://...)") },
+                                placeholder = { Text("https://my-games.pages.dev/chess") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth().testTag("admin_html_game_url"),
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = "Runs strictly inside the Private Room WebView (external links & downloads blocked). Your web game can sync turns via window.GPrivateRoomBridge.sendState(json, nextTurn), win via reportWin('P1'|'P2'|'DRAW'), and listen on window.onRoomGameState(boardJson, ctx).",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(10.dp),
+                                )
+                            }
+                        }
+
                         "TRUTH_OR_DARE" -> {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 FilterChip(
@@ -788,14 +820,25 @@ private fun AdminGamesTab(
                         }
                     }
 
+                    val canPublish = if (templateType == "HTML_WEB_GAME") {
+                        !isBusy && title.isNotBlank() && htmlGameUrl.trim().startsWith("https://")
+                    } else {
+                        !isBusy && title.isNotBlank() && prompts.isNotEmpty()
+                    }
                     Button(
                         onClick = {
-                            onAddGame(title, description, templateType, prompts.toList())
+                            val finalList = if (templateType == "HTML_WEB_GAME") {
+                                listOf(htmlGameUrl.trim())
+                            } else {
+                                prompts.toList()
+                            }
+                            onAddGame(title, description, templateType, finalList)
                             title = ""
                             description = ""
+                            htmlGameUrl = ""
                             prompts.clear()
                         },
-                        enabled = !isBusy && title.isNotBlank() && prompts.isNotEmpty(),
+                        enabled = canPublish,
                         modifier = Modifier.fillMaxWidth().height(48.dp).testTag("admin_publish_game_button"),
                     ) {
                         Icon(Icons.Filled.Add, contentDescription = null)
@@ -823,10 +866,17 @@ private fun AdminGamesTab(
                 ) {
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(game.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val metaLabel = if (game.templateType == "HTML_WEB_GAME") {
+                            "HTML5 Web-App • ${game.prompts.firstOrNull().orEmpty()}"
+                        } else {
+                            "${game.templateType.replace('_', ' ')} • ${game.prompts.size} items"
+                        }
                         Text(
-                            text = "${game.templateType.replace('_', ' ')} • ${game.prompts.size} items",
+                            text = metaLabel,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {

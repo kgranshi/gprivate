@@ -329,6 +329,13 @@ fun RoomExperienceRoot(
                                             onSubmitWordScrambleGuess = { guess ->
                                                 viewModel.submitWordScrambleGuess(room, data.catalogGames, guess)
                                             },
+                                            onHtmlGameState = { stateJson, nextTurn ->
+                                                viewModel.updateHtmlGameState(room, stateJson, nextTurn)
+                                            },
+                                            onHtmlGameWin = { result ->
+                                                viewModel.reportHtmlGameResult(room, result)
+                                            },
+                                            onShowGameNotice = viewModel::showGameNotice,
                                         )
 
                                         RoomTab.ROOM -> RoomSettingsTab(

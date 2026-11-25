@@ -92,9 +92,15 @@ service cloud.firestore {
              data.gameId == gameId &&
              data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
              data.description is string && data.description.size() >= 1 && data.description.size() <= 240 &&
-             data.templateType in ['COUPLE_QUIZ', 'TRUTH_OR_DARE', 'WORD_SCRAMBLE'] &&
+             data.templateType in ['COUPLE_QUIZ', 'TRUTH_OR_DARE', 'WORD_SCRAMBLE', 'HTML_WEB_GAME'] &&
              data.prompts is list && data.prompts.size() >= 1 && data.prompts.size() <= 30 &&
              data.prompts[0] is string &&
+             (data.templateType != 'HTML_WEB_GAME' || (
+               data.prompts.size() == 1 &&
+               data.prompts[0].size() >= 10 &&
+               data.prompts[0].size() <= 500 &&
+               data.prompts[0].matches('^https://.*$')
+             )) &&
              data.active is bool &&
              data.addedByUid is string && data.addedByUid.size() >= 1 && data.addedByUid.size() <= 128 &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
@@ -223,12 +229,12 @@ service cloud.firestore {
                'gameType', 'gameStatus', 'proposedByUid', 'proposedByName',
                'turnUid', 'board', 'winnerUid', 'playerOneScore', 'playerTwoScore'
              ]) &&
-             g.gameType in ['NONE', 'TIC_TAC_TOE', 'CONNECT_FOUR', 'RPS_DUEL', 'COUPLE_QUIZ', 'TRUTH_OR_DARE', 'WORD_SCRAMBLE'] &&
+             g.gameType in ['NONE', 'TIC_TAC_TOE', 'CONNECT_FOUR', 'RPS_DUEL', 'COUPLE_QUIZ', 'TRUTH_OR_DARE', 'WORD_SCRAMBLE', 'LUDO', 'CHESS', 'CARROM', 'POOL', 'HTML_WEB_GAME'] &&
              g.gameStatus in ['IDLE', 'CHALLENGE', 'ACTIVE', 'FINISHED'] &&
              g.proposedByUid is string && g.proposedByUid.size() <= 128 &&
              g.proposedByName is string && g.proposedByName.size() <= 60 &&
              g.turnUid is string && g.turnUid.size() <= 128 &&
-             g.board is string && g.board.size() <= 1024 &&
+             g.board is string && g.board.size() <= 16384 &&
              g.winnerUid is string && g.winnerUid.size() <= 128 &&
              g.playerOneScore is int && g.playerOneScore >= 0 && g.playerOneScore <= 1000 &&
              g.playerTwoScore is int && g.playerTwoScore >= 0 && g.playerTwoScore <= 1000;

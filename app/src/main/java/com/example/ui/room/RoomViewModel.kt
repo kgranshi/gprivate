@@ -696,12 +696,13 @@ class RoomViewModel(
         }
     }
 
-    // --- IN-ROOM GAMES (BUILT-IN + ADMIN CUSTOM GAMES) ---
+    // --- IN-ROOM GAMES (BUILT-IN + HTML5 + ADMIN CUSTOM GAMES) ---
     fun proposeGame(room: PrivateRoom, gameType: String) {
         val initialBoard = when (gameType) {
             "TIC_TAC_TOE" -> "........."
             "CONNECT_FOUR" -> ".".repeat(42)
             "RPS_DUEL" -> "1|0|0|-|-"
+            "LUDO", "CHESS", "CARROM", "POOL" -> "{}"
             else -> ""
         }
         val nextGame = room.game.copy(
@@ -742,6 +743,11 @@ class RoomViewModel(
             "TIC_TAC_TOE" -> "........."
             "CONNECT_FOUR" -> ".".repeat(42)
             "RPS_DUEL" -> "1|0|0|-|-"
+            "LUDO", "CHESS", "CARROM", "POOL" -> "{}"
+            "HTML_WEB_GAME" -> {
+                val gameId = g.board.substringBefore("|")
+                "$gameId|{}"
+            }
             "COUPLE_QUIZ", "TRUTH_OR_DARE", "WORD_SCRAMBLE" -> {
                 val gameId = g.board.substringBefore("|")
                 val cg = catalogGamesStream.value.firstOrNull { it.gameId == gameId }
@@ -923,6 +929,7 @@ class RoomViewModel(
 
     private fun buildInitialCustomBoard(game: CatalogGame, idx: Int): String {
         return when (game.templateType) {
+            "HTML_WEB_GAME" -> "${game.gameId}|{}"
             "WORD_SCRAMBLE" -> {
                 val word = game.prompts.getOrNull(idx)?.substringBefore("||")?.trim().orEmpty()
                 val chars = word.toCharArray().toList().shuffled()
@@ -931,6 +938,77 @@ class RoomViewModel(
             }
             else -> "${game.gameId}|$idx|READY"
         }
+    }
+
+    fun updateHtmlGameState(room: PrivateRoom, stateJson: String, nextTurnToken: String? = null) {
+        val g = room.game
+        if (g.gameStatus != "ACTIVE") return
+        if (g.gameType !in HTML_GAME_TYPES) return
+
+        val partnerUid = room.partnerUidFor(currentUserId)
+        val resolvedNextTurn = when (nextTurnToken?.trim()) {
+            null, "" -> g.turnUid.ifBlank { currentUserId }
+            "PARTNER" -> partnerUid ?: currentUserId
+            "ME" -> currentUserId
+            else -> if (nextTurnToken in room.memberUids) nextTurnToken else g.turnUid.ifBlank { currentUserId }
+        }
+
+        val cleanJson = stateJson.ifBlank { "{}" }
+        val encodedBoard = if (g.gameType == "HTML_WEB_GAME") {
+            val gameId = g.board.substringBefore("|")
+            "$gameId|$cleanJson"
+        } else {
+            cleanJson
+        }
+        if (encodedBoard.length > 16_384) {
+            _actionError.value = "Game state exceeded 16 KB sync limit."
+            return
+        }
+
+        val nextGame = g.copy(
+            board = encodedBoard,
+            turnUid = resolvedNextTurn,
+        )
+        viewModelScope.launch {
+            repository.updateGameAndOptionalCall(room, nextGame)
+                .onFailure { _actionError.value = it.localizedMessage }
+        }
+    }
+
+    fun reportHtmlGameResult(room: PrivateRoom, result: String) {
+        val g = room.game
+        if (g.gameStatus != "ACTIVE") return
+        if (g.gameType !in HTML_GAME_TYPES) return
+
+        val partnerUid = room.partnerUidFor(currentUserId)
+        val winnerUid = when (result.trim()) {
+            "DRAW" -> "DRAW"
+            "P1" -> room.memberOneUid
+            "P2" -> room.memberTwoUid ?: currentUserId
+            "ME" -> currentUserId
+            "PARTNER" -> partnerUid ?: currentUserId
+            else -> if (result in room.memberUids) result else currentUserId
+        }
+
+        val p1Score = if (winnerUid == room.memberOneUid) g.playerOneScore + 1L else g.playerOneScore
+        val p2Score = if (winnerUid != "DRAW" && winnerUid == room.memberTwoUid) g.playerTwoScore + 1L else g.playerTwoScore
+
+        val nextGame = g.copy(
+            gameStatus = "FINISHED",
+            turnUid = "",
+            winnerUid = winnerUid,
+            playerOneScore = p1Score,
+            playerTwoScore = p2Score,
+        )
+        val resumeCall = maybeResumeVideoAfterGame(room.call)
+        viewModelScope.launch {
+            repository.updateGameAndOptionalCall(room, nextGame, resumeCall)
+                .onFailure { _actionError.value = it.localizedMessage }
+        }
+    }
+
+    fun showGameNotice(message: String) {
+        _statusBanner.value = message
     }
 
     fun makeTicTacToeMove(room: PrivateRoom, index: Int) {
@@ -1195,5 +1273,6 @@ class RoomViewModel(
     private companion object {
         const val TAG = "RoomViewModel"
         const val STOP_TIMEOUT_MILLIS = 5000L
+        val HTML_GAME_TYPES = setOf("LUDO", "CHESS", "CARROM", "POOL", "HTML_WEB_GAME")
     }
 }

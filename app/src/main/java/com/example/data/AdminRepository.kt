@@ -313,10 +313,19 @@ class AdminRepository(
         return try {
             val uid = requireUserId()
             require(cleanTitle.isNotBlank()) { "Game title is required." }
-            require(templateType in listOf("COUPLE_QUIZ", "TRUTH_OR_DARE", "WORD_SCRAMBLE")) {
+            require(templateType in listOf("COUPLE_QUIZ", "TRUTH_OR_DARE", "WORD_SCRAMBLE", "HTML_WEB_GAME")) {
                 "Unsupported game template."
             }
-            require(cleanPrompts.isNotEmpty()) { "Add at least one prompt/question/word." }
+            val finalPrompts = if (templateType == "HTML_WEB_GAME") {
+                val url = cleanPrompts.firstOrNull().orEmpty().take(500)
+                require(url.startsWith("https://") && url.length >= 10) {
+                    "HTML5 / Cloudflare Web Game URL must start with https://"
+                }
+                listOf(url)
+            } else {
+                require(cleanPrompts.isNotEmpty()) { "Add at least one prompt/question/word." }
+                cleanPrompts
+            }
 
             val ref = db.collection("catalog_games").document(id)
             if (existingGameId.isNullOrBlank()) {
@@ -326,7 +335,7 @@ class AdminRepository(
                         "title" to cleanTitle,
                         "description" to cleanDesc,
                         "templateType" to templateType,
-                        "prompts" to cleanPrompts,
+                        "prompts" to finalPrompts,
                         "active" to active,
                         "addedByUid" to uid,
                         "createdAt" to FieldValue.serverTimestamp(),
@@ -339,7 +348,7 @@ class AdminRepository(
                         "title" to cleanTitle,
                         "description" to cleanDesc,
                         "templateType" to templateType,
-                        "prompts" to cleanPrompts,
+                        "prompts" to finalPrompts,
                         "active" to active,
                         "updatedAt" to FieldValue.serverTimestamp(),
                     )

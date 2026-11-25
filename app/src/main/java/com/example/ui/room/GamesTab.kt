@@ -19,12 +19,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.QuestionAnswer
 import androidx.compose.material.icons.filled.Quiz
+import androidx.compose.material.icons.filled.RadioButtonChecked
 import androidx.compose.material.icons.filled.Spellcheck
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.ViewModule
@@ -72,6 +75,9 @@ fun GamesTab(
     onAdvanceTruthOrDare: (Boolean) -> Unit,
     onSubmitQuizOption: (Int) -> Unit,
     onSubmitWordScrambleGuess: (String) -> Unit,
+    onHtmlGameState: (String, String?) -> Unit,
+    onHtmlGameWin: (String) -> Unit,
+    onShowGameNotice: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val game = room.game
@@ -79,13 +85,23 @@ fun GamesTab(
     val videoActive = room.call.callStatus == "ACTIVE" && (room.call.callType == "VIDEO" || room.call.cameraOn)
     val resolvedTitle = gameTitle(game.gameType, game.board, catalogGames)
     val isMyTurnOrSolo = room.partnerUidFor(currentUserId) == null || game.turnUid == currentUserId
+    val isHtmlGameActive = (game.gameStatus == "ACTIVE" || game.gameStatus == "FINISHED") &&
+        game.gameType in setOf("LUDO", "CHESS", "CARROM", "POOL", "HTML_WEB_GAME")
 
-    Column(
-        modifier = modifier
+    val rootModifier = if (isHtmlGameActive) {
+        modifier
+            .fillMaxSize()
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    } else {
+        modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+            .padding(20.dp)
+    }
+
+    Column(
+        modifier = rootModifier,
+        verticalArrangement = Arrangement.spacedBy(if (isHtmlGameActive) 8.dp else 16.dp),
     ) {
         when (game.gameStatus) {
             "IDLE" -> {
@@ -114,6 +130,40 @@ fun GamesTab(
                     }
                 }
 
+                Text(
+                    text = "Board & Table Arena",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                GameChoiceCard(
+                    title = "Ludo Duel",
+                    subtitle = "1v1 board race with dice, captures & home stretch",
+                    icon = Icons.Filled.Casino,
+                    onClick = { onProposeGame("LUDO") },
+                    testTag = "propose_ludo_button",
+                )
+                GameChoiceCard(
+                    title = "Chess",
+                    subtitle = "Full legal-move 1v1 chess with castling & promotion",
+                    icon = Icons.Filled.GridOn,
+                    onClick = { onProposeGame("CHESS") },
+                    testTag = "propose_chess_button",
+                )
+                GameChoiceCard(
+                    title = "Carrom Board",
+                    subtitle = "Touch physics striker, 18 coins & Queen cover",
+                    icon = Icons.Filled.RadioButtonChecked,
+                    onClick = { onProposeGame("CARROM") },
+                    testTag = "propose_carrom_button",
+                )
+                GameChoiceCard(
+                    title = "8-Ball Pool",
+                    subtitle = "6-pocket physics billiards with solids & stripes",
+                    icon = Icons.Filled.SportsEsports,
+                    onClick = { onProposeGame("POOL") },
+                    testTag = "propose_pool_button",
+                )
+
                 if (catalogGames.isNotEmpty()) {
                     Text(
                         text = "From Admin Studio (${catalogGames.size})",
@@ -124,10 +174,15 @@ fun GamesTab(
                         val icon = when (cg.templateType) {
                             "COUPLE_QUIZ" -> Icons.Filled.Quiz
                             "WORD_SCRAMBLE" -> Icons.Filled.Spellcheck
+                            "HTML_WEB_GAME" -> Icons.Filled.Language
                             else -> Icons.Filled.QuestionAnswer
                         }
                         val subtitle = cg.description.ifBlank {
-                            "${cg.templateType.replace('_', ' ')} • ${cg.prompts.size} rounds"
+                            if (cg.templateType == "HTML_WEB_GAME") {
+                                "Cloudflare HTML5 Web-App • Plays inside room"
+                            } else {
+                                "${cg.templateType.replace('_', ' ')} • ${cg.prompts.size} rounds"
+                            }
                         }
                         GameChoiceCard(
                             title = cg.title,
@@ -137,13 +192,13 @@ fun GamesTab(
                             testTag = "propose_custom_game_${cg.gameId}",
                         )
                     }
-                    Text(
-                        text = "Classic Room Games",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
                 }
 
+                Text(
+                    text = "Quick Classics",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
                 GameChoiceCard(
                     title = "Tic-Tac-Toe",
                     subtitle = "Fast 3x3 synced duel inside your room",
@@ -314,6 +369,17 @@ fun GamesTab(
                         catalogGames = catalogGames,
                         enabled = game.gameStatus == "ACTIVE" && isMyTurnOrSolo,
                         onSubmitGuess = onSubmitWordScrambleGuess,
+                    )
+                    "LUDO", "CHESS", "CARROM", "POOL", "HTML_WEB_GAME" -> InRoomGameWebView(
+                        room = room,
+                        currentUserId = currentUserId,
+                        catalogGames = catalogGames,
+                        onSendState = onHtmlGameState,
+                        onReportWin = onHtmlGameWin,
+                        onShowNotice = onShowGameNotice,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
                     )
                 }
 
@@ -833,12 +899,17 @@ private fun ScoreCard(room: PrivateRoom, currentUserId: String) {
 }
 
 private fun gameTitle(type: String, board: String, catalogGames: List<CatalogGame>): String {
-    if (type in listOf("COUPLE_QUIZ", "TRUTH_OR_DARE", "WORD_SCRAMBLE")) {
+    if (type in listOf("COUPLE_QUIZ", "TRUTH_OR_DARE", "WORD_SCRAMBLE", "HTML_WEB_GAME")) {
         val gameId = board.substringBefore("|")
         val found = catalogGames.firstOrNull { it.gameId == gameId }?.title
         if (!found.isNullOrBlank()) return found
     }
     return when (type) {
+        "LUDO" -> "Ludo Duel"
+        "CHESS" -> "Chess"
+        "CARROM" -> "Carrom Board"
+        "POOL" -> "8-Ball Pool"
+        "HTML_WEB_GAME" -> "Custom Web-App Game"
         "TIC_TAC_TOE" -> "Tic-Tac-Toe"
         "CONNECT_FOUR" -> "Connect Four"
         "RPS_DUEL" -> "Rock • Paper • Scissors"

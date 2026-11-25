@@ -429,3 +429,114 @@ test("Normal friend call_signals and Admin WebRTC TURN/ICE config security", asy
     })
   );
 });
+
+test("Admin Cloudflare HTML_WEB_GAME catalog and in-room LUDO/CHESS/CARROM/POOL board sync", async () => {
+  const adminDb = testEnv
+    .authenticatedContext("admin_uid_001", {
+      email: "koiralagopalpd@gmail.com",
+      email_verified: true,
+    })
+    .firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 3000);
+
+  // Admin cannot publish HTTP (non-HTTPS) web game URL
+  await assertFails(
+    adminDb.collection("catalog_games").doc("gm_bad_http").set({
+      gameId: "gm_bad_http",
+      title: "Insecure Game",
+      description: "HTTP blocked",
+      templateType: "HTML_WEB_GAME",
+      prompts: ["http://insecure.pages.dev/game.html"],
+      active: true,
+      addedByUid: "admin_uid_001",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Admin publishes valid Cloudflare Pages HTTPS HTML5 game
+  await assertSucceeds(
+    adminDb.collection("catalog_games").doc("gm_cf_ludo").set({
+      gameId: "gm_cf_ludo",
+      title: "Cloudflare Ludo Royale",
+      description: "Custom web game hosted on Cloudflare Pages",
+      templateType: "HTML_WEB_GAME",
+      prompts: ["https://gprivate-games.pages.dev/ludo"],
+      active: true,
+      addedByUid: "admin_uid_001",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Create room and sync large JSON board state (>1KB) for CARROM / HTML_WEB_GAME
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc(ROOM_ID).set({
+      roomCode: ROOM_ID,
+      roomName: "Game Arena",
+      ownerUid: ALICE_UID,
+      memberOneUid: ALICE_UID,
+      memberOneName: "Alice",
+      memberTwoUid: BOB_UID,
+      memberTwoName: "Bob",
+      memberUids: [ALICE_UID, BOB_UID],
+      passcodeHash: PASSCODE_HASH,
+      epoch: 1,
+      themeId: "MIDNIGHT_OBSIDIAN",
+      notificationPreviewsEnabled: false,
+      music: baseMusic(),
+      call: baseCall(),
+      game: baseGame(),
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  const largeBoard = JSON.stringify({
+    pieces: Array.from({ length: 19 }, (_, i) => ({
+      id: i,
+      x: 150 + i * 2.5,
+      y: 200 + i * 3.1,
+      pocketed: false,
+      color: i === 0 ? "red" : i % 2 === 0 ? "white" : "black",
+    })),
+    notes: "x".repeat(1200),
+  });
+
+  await assertSucceeds(
+    bobDb.collection("rooms").doc(ROOM_ID).update({
+      game: {
+        gameType: "CARROM",
+        gameStatus: "ACTIVE",
+        proposedByUid: ALICE_UID,
+        proposedByName: "Alice",
+        turnUid: BOB_UID,
+        board: largeBoard,
+        winnerUid: "",
+        playerOneScore: 1,
+        playerTwoScore: 0,
+      },
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc(ROOM_ID).update({
+      game: {
+        gameType: "HTML_WEB_GAME",
+        gameStatus: "ACTIVE",
+        proposedByUid: ALICE_UID,
+        proposedByName: "Alice",
+        turnUid: BOB_UID,
+        board: "gm_cf_ludo|{\"round\":2}",
+        winnerUid: "",
+        playerOneScore: 1,
+        playerTwoScore: 1,
+      },
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+});
+

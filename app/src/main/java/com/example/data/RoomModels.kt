@@ -42,7 +42,7 @@ data class CatalogGame(
     val gameId: String = "",
     val title: String = "",
     val description: String = "",
-    val templateType: String = "TRUTH_OR_DARE", // COUPLE_QUIZ, TRUTH_OR_DARE, WORD_SCRAMBLE
+    val templateType: String = "TRUTH_OR_DARE", // COUPLE_QUIZ, TRUTH_OR_DARE, WORD_SCRAMBLE, HTML_WEB_GAME
     val prompts: List<String> = emptyList(),
     val active: Boolean = true,
     val addedByUid: String = "",
@@ -182,7 +182,7 @@ data class FriendMessage(
 @Keep
 @IgnoreExtraProperties
 data class GameState(
-    val gameType: String = "NONE",   // NONE, TIC_TAC_TOE, CONNECT_FOUR, RPS_DUEL, COUPLE_QUIZ, TRUTH_OR_DARE, WORD_SCRAMBLE
+    val gameType: String = "NONE",   // NONE, TIC_TAC_TOE, CONNECT_FOUR, RPS_DUEL, COUPLE_QUIZ, TRUTH_OR_DARE, WORD_SCRAMBLE, LUDO, CHESS, CARROM, POOL, HTML_WEB_GAME
     val gameStatus: String = "IDLE", // IDLE, CHALLENGE, ACTIVE, FINISHED
     val proposedByUid: String = "",
     val proposedByName: String = "",
