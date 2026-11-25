@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">G Private Room</string>
+    <string name="auth_tagline">Connect permanently as friends, chat &amp; call freely, and enter your encrypted Private Room with a single tap.</string>
+    <string name="auth_google_button">Sign in with Google</string>
+    <string name="auth_privacy_note">End-to-end encrypted inside your shared Private Room. No public gallery auto-save. No notification previews by default.</string>
+    <string name="tab_chat">Chat</string>
+    <string name="tab_call">Call</string>
+    <string name="tab_music">Music</string>
+    <string name="tab_games">Games</string>
+    <string name="tab_room">Room</string>
+    <string name="reset_title">Instant Room Reset</string>
+    <string name="reset_description">Clears all shared Private Room history, resets active music/call/games, rotates room encryption to the next epoch for both devices, and signs you out immediately while your partner remains signed in.</string>
+</resources>

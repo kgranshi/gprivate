@@ -1,0 +1,616 @@
+package com.example.data
+
+import android.content.Context
+import android.util.Base64
+import com.example.R
+import com.example.crypto.RoomCrypto
+import com.google.firebase.Firebase
+import com.google.firebase.Timestamp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+import java.security.SecureRandom
+
+data class PrivateInviteBootstrap(
+    val roomId: String,
+    val autoSecret: String,
+)
+
+class FriendRepository(
+    private val db: FirebaseFirestore,
+    private val auth: FirebaseAuth = Firebase.auth,
+) {
+    constructor(context: Context) : this(
+        FirebaseFirestore.getInstance(
+            context.applicationContext.getString(R.string.firestore_database_id)
+        )
+    )
+
+    private val random = SecureRandom()
+
+    private fun requireUserId(): String {
+        return auth.currentUser?.uid
+            ?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("User must be signed in with Google.")
+    }
+
+    suspend fun registerDirectory(
+        displayName: String,
+        email: String?,
+    ): Result<String> {
+        val uid = auth.currentUser?.uid
+        val path = "users/${uid ?: "unauthenticated"}"
+        return try {
+            val resolvedUid = requireUserId()
+            val safeName = displayName.trim().ifBlank { "Member" }.take(60)
+            val userRef = db.collection("users").document(resolvedUid)
+            val existingUser = userRef.get().await()
+            val friendCode = existingUser.getString("friendCode")
+                ?.takeIf { it.matches(Regex("^[A-Z0-9_-]{6,32}$")) }
+                ?: friendCodeForUid(resolvedUid)
+
+            val batch = db.batch()
+            if (!existingUser.exists()) {
+                batch.set(
+                    userRef,
+                    mapOf(
+                        "userId" to resolvedUid,
+                        "displayName" to safeName,
+                        "friendCode" to friendCode,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                )
+            } else {
+                batch.update(
+                    userRef,
+                    mapOf(
+                        "displayName" to safeName,
+                        "friendCode" to friendCode,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                )
+            }
+
+            batch.set(
+                db.collection("friend_codes").document(friendCode),
+                mapOf(
+                    "friendCode" to friendCode,
+                    "userId" to resolvedUid,
+                    "displayName" to safeName,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            )
+
+            val normalizedEmail = email?.trim()?.lowercase().orEmpty()
+            if (normalizedEmail.isNotBlank()) {
+                val emailHash = RoomCrypto.sha256Hex(normalizedEmail)
+                batch.set(
+                    db.collection("email_lookup").document(emailHash),
+                    mapOf(
+                        "emailHash" to emailHash,
+                        "userId" to resolvedUid,
+                        "displayName" to safeName,
+                        "friendCode" to friendCode,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                )
+            }
+
+            batch.commit().await()
+            Result.success(friendCode)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeMyUserProfile(uid: String): Flow<UserProfile?> = flow {
+        if (uid.isBlank()) {
+            emit(null)
+            return@flow
+        }
+        val path = "users/$uid"
+        emitAll(
+            db.collection("users")
+                .document(uid)
+                .snapshots()
+                .map { snapshot ->
+                    if (snapshot.exists()) {
+                        snapshot.toObject(
+                            UserProfile::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    } else null
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val toLog = firestoreError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.GET, path)
+                    }
+                    emit(null)
+                }
+        )
+    }
+
+    suspend fun updatePresence(
+        displayName: String,
+        online: Boolean,
+        friendUids: List<String>,
+    ): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.success(Unit)
+        val path = "presence/$uid"
+        return try {
+            val safeName = displayName.trim().ifBlank { "Member" }.take(60)
+            db.collection("presence").document(uid).set(
+                mapOf(
+                    "userId" to uid,
+                    "displayName" to safeName,
+                    "online" to online,
+                    "lastSeenMs" to System.currentTimeMillis(),
+                    "friendUids" to friendUids.distinct().take(50),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeFriendships(uid: String): Flow<List<Friendship>> = flow {
+        if (uid.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "friendships"
+        emitAll(
+            db.collection(path)
+                .whereArrayContains("memberUids", uid)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        Friendship::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val toLog = firestoreError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeFriendsPresence(uid: String): Flow<Map<String, UserPresence>> = flow {
+        if (uid.isBlank()) {
+            emit(emptyMap())
+            return@flow
+        }
+        val path = "presence"
+        emitAll(
+            db.collection(path)
+                .whereArrayContains("friendUids", uid)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        UserPresence::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).associateBy { it.userId }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val toLog = firestoreError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeFriendMessages(pairId: String, uid: String): Flow<List<FriendMessage>> = flow {
+        if (pairId.isBlank() || uid.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "friendships/$pairId/messages"
+        emitAll(
+            db.collection("friendships").document(pairId).collection("messages")
+                .whereArrayContains("memberUids", uid)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        FriendMessage::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedBy { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val toLog = firestoreError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    suspend fun sendFriendRequest(rawQuery: String, myDisplayName: String): Result<String> {
+        val query = rawQuery.trim()
+        return try {
+            val myUid = requireUserId()
+            require(query.isNotBlank()) { "Enter your friend's Gmail or Friend Code." }
+
+            val targetUid: String
+            val targetName: String
+            if (query.contains("@")) {
+                val hash = RoomCrypto.sha256Hex(query.lowercase())
+                val snap = db.collection("email_lookup").document(hash).get().await()
+                if (!snap.exists()) {
+                    return Result.failure(IllegalArgumentException("No account found with that Gmail. Make sure they signed in first."))
+                }
+                targetUid = snap.getString("userId").orEmpty()
+                targetName = snap.getString("displayName").orEmpty().ifBlank { "Friend" }
+            } else {
+                val code = query.uppercase()
+                require(code.matches(Regex("^[A-Z0-9_-]{6,32}$"))) {
+                    "Enter a valid Gmail or Friend Code (e.g. G-XXXXXX)."
+                }
+                val snap = db.collection("friend_codes").document(code).get().await()
+                if (!snap.exists()) {
+                    return Result.failure(IllegalArgumentException("No user found with Friend Code $code."))
+                }
+                targetUid = snap.getString("userId").orEmpty()
+                targetName = snap.getString("displayName").orEmpty().ifBlank { "Friend" }
+            }
+
+            if (targetUid.isBlank()) {
+                return Result.failure(IllegalStateException("Invalid friend lookup record."))
+            }
+            if (targetUid == myUid) {
+                return Result.failure(IllegalArgumentException("You cannot send a friend request to yourself."))
+            }
+
+            val pairId = Friendship.pairIdFor(myUid, targetUid)
+            val pairRef = db.collection("friendships").document(pairId)
+            val existing = try {
+                pairRef.get().await()
+            } catch (_: Exception) {
+                null
+            }
+            if (existing != null && existing.exists()) {
+                val status = existing.getString("status")
+                return if (status == "ACCEPTED") {
+                    Result.failure(IllegalStateException("You are already friends with $targetName."))
+                } else {
+                    Result.failure(IllegalStateException("A friend request already exists with $targetName."))
+                }
+            }
+
+            val safeMyName = myDisplayName.trim().ifBlank { "Member" }.take(60)
+            val safeTargetName = targetName.trim().ifBlank { "Friend" }.take(60)
+            val payload = mapOf(
+                "memberUids" to listOf(myUid, targetUid).sorted(),
+                "requesterUid" to myUid,
+                "requesterName" to safeMyName,
+                "recipientUid" to targetUid,
+                "recipientName" to safeTargetName,
+                "status" to "PENDING",
+                "call" to CallState().toMap(),
+                "privateInviteStatus" to "NONE",
+                "privateInviteByUid" to "",
+                "privateInviteByName" to "",
+                "privateRoomId" to "",
+                "privateAutoKey" to "",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            pairRef.set(payload).await()
+            Result.success(safeTargetName)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, "friendships")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun acceptFriendRequest(friendship: Friendship): Result<Unit> {
+        val path = "friendships/${friendship.id}"
+        return try {
+            val myUid = requireUserId()
+            require(friendship.recipientUid == myUid && friendship.status == "PENDING") {
+                "Cannot accept this friend request."
+            }
+            db.collection("friendships").document(friendship.id).update(
+                mapOf(
+                    "status" to "ACCEPTED",
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun declineOrRemoveFriend(pairId: String): Result<Unit> {
+        val path = "friendships/$pairId"
+        return try {
+            requireUserId()
+            db.collection("friendships").document(pairId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun sendFriendMessage(
+        friendship: Friendship,
+        text: String,
+        myDisplayName: String,
+    ): Result<Unit> {
+        val path = "friendships/${friendship.id}/messages"
+        return try {
+            val uid = requireUserId()
+            require(uid in friendship.memberUids && friendship.status == "ACCEPTED") {
+                "You must be friends to send messages."
+            }
+            val cleanText = text.trim()
+            require(cleanText.isNotEmpty()) { "Message cannot be empty." }
+            val msgRef = db.collection("friendships")
+                .document(friendship.id)
+                .collection("messages")
+                .document()
+            msgRef.set(
+                mapOf(
+                    "pairId" to friendship.id,
+                    "senderUid" to uid,
+                    "senderName" to myDisplayName.trim().ifBlank { "Member" }.take(60),
+                    "memberUids" to friendship.memberUids,
+                    "text" to cleanText.take(4000),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteOwnFriendMessage(pairId: String, messageId: String): Result<Unit> {
+        val path = "friendships/$pairId/messages/$messageId"
+        return try {
+            requireUserId()
+            db.collection("friendships")
+                .document(pairId)
+                .collection("messages")
+                .document(messageId)
+                .delete()
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateFriendCall(friendship: Friendship, call: CallState): Result<Unit> {
+        val path = "friendships/${friendship.id}"
+        return try {
+            val uid = requireUserId()
+            require(uid in friendship.memberUids && friendship.status == "ACCEPTED") {
+                "Not authorized to update call."
+            }
+            db.collection("friendships").document(friendship.id).update(
+                mapOf(
+                    "call" to call.toMap(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun sendPrivateRoomInvite(
+        friendship: Friendship,
+        myDisplayName: String,
+    ): Result<PrivateInviteBootstrap> {
+        val path = "friendships/${friendship.id}"
+        return try {
+            val uid = requireUserId()
+            require(uid in friendship.memberUids && friendship.status == "ACCEPTED") {
+                "Only accepted friends can start a Private Room."
+            }
+            val partnerUid = friendship.partnerUidFor(uid)
+            val partnerName = friendship.partnerNameFor(uid).ifBlank { "Partner" }.take(60)
+            val safeMyName = myDisplayName.trim().ifBlank { "Member" }.take(60)
+
+            val roomId = generateRoomCode()
+            val autoSecret = generateAutoSecret()
+            val verifierHash = RoomCrypto.passcodeVerifierHash(roomId, autoSecret)
+            val defaultTrack = BuiltInTracks.all.first()
+            val initialMusic = MusicState(
+                trackId = defaultTrack.id,
+                trackTitle = defaultTrack.title,
+                artist = defaultTrack.artist,
+                playing = false,
+                positionSec = 0L,
+                updatedByUid = uid,
+                updatedByName = safeMyName,
+            )
+
+            val batch = db.batch()
+            val roomRef = db.collection("rooms").document(roomId)
+            batch.set(
+                roomRef,
+                mapOf(
+                    "roomCode" to roomId,
+                    "roomName" to "$safeMyName & $partnerName".take(50),
+                    "ownerUid" to uid,
+                    "memberOneUid" to uid,
+                    "memberOneName" to safeMyName,
+                    "memberTwoUid" to partnerUid,
+                    "memberTwoName" to partnerName,
+                    "memberUids" to listOf(uid, partnerUid),
+                    "passcodeHash" to verifierHash,
+                    "epoch" to 1L,
+                    "themeId" to "MIDNIGHT_OBSIDIAN",
+                    "notificationPreviewsEnabled" to false,
+                    "music" to initialMusic.toMap(),
+                    "call" to CallState().toMap(),
+                    "game" to GameState().toMap(),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            )
+            val pairRef = db.collection("friendships").document(friendship.id)
+            batch.update(
+                pairRef,
+                mapOf(
+                    "privateInviteStatus" to "PENDING",
+                    "privateInviteByUid" to uid,
+                    "privateInviteByName" to safeMyName,
+                    "privateRoomId" to roomId,
+                    "privateAutoKey" to autoSecret,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            )
+            batch.commit().await()
+            Result.success(PrivateInviteBootstrap(roomId = roomId, autoSecret = autoSecret))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun acceptPrivateRoomInvite(friendship: Friendship): Result<PrivateInviteBootstrap> {
+        val path = "friendships/${friendship.id}"
+        return try {
+            val uid = requireUserId()
+            require(uid in friendship.memberUids && friendship.status == "ACCEPTED") {
+                "Not authorized to join this Private Room."
+            }
+            val roomId = friendship.privateRoomId
+            val autoSecret = friendship.privateAutoKey
+            require(roomId.isNotBlank() && autoSecret.isNotBlank()) {
+                "Private room invite has expired."
+            }
+            db.collection("friendships").document(friendship.id).update(
+                mapOf(
+                    "privateInviteStatus" to "ACTIVE",
+                    "privateInviteByUid" to friendship.privateInviteByUid,
+                    "privateInviteByName" to friendship.privateInviteByName,
+                    "privateRoomId" to roomId,
+                    "privateAutoKey" to "",
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(PrivateInviteBootstrap(roomId = roomId, autoSecret = autoSecret))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun clearPrivateRoomInvite(friendship: Friendship): Result<Unit> {
+        val path = "friendships/${friendship.id}"
+        return try {
+            val uid = requireUserId()
+            require(uid in friendship.memberUids) { "Not authorized." }
+            db.collection("friendships").document(friendship.id).update(
+                mapOf(
+                    "privateInviteStatus" to "NONE",
+                    "privateInviteByUid" to "",
+                    "privateInviteByName" to "",
+                    "privateRoomId" to "",
+                    "privateAutoKey" to "",
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    private fun generateRoomCode(): String {
+        val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        val suffix = (1..6).map { chars[random.nextInt(chars.length)] }.joinToString("")
+        return "GPR$suffix"
+    }
+
+    private fun generateAutoSecret(): String {
+        val bytes = ByteArray(32)
+        random.nextBytes(bytes)
+        return Base64.encodeToString(bytes, Base64.NO_WRAP or Base64.URL_SAFE or Base64.NO_PADDING)
+    }
+
+    companion object {
+        fun friendCodeForUid(uid: String): String {
+            val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+            val hash = RoomCrypto.sha256Hex("FC|$uid")
+            val code = (0 until 6).map { idx ->
+                val hexByte = hash.substring(idx * 2, idx * 2 + 2).toInt(16)
+                chars[hexByte % chars.length]
+            }.joinToString("")
+            return "G-$code"
+        }
+    }
+}

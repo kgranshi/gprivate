@@ -1,0 +1,1104 @@
+package com.example.ui.room
+
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.crypto.RoomCrypto
+import com.example.data.AdminRepository
+import com.example.data.BuiltInTracks
+import com.example.data.CallSignal
+import com.example.data.CallState
+import com.example.data.CatalogGame
+import com.example.data.CatalogTrack
+import com.example.data.CuratedTrack
+import com.example.data.DecryptedMessage
+import com.example.data.GameState
+import com.example.data.LocalPrivacyStore
+import com.example.data.MessageType
+import com.example.data.PrivateRoom
+import com.example.data.RoomMessage
+import com.example.data.RoomRepository
+import com.example.data.RoomSnapshotPayload
+import com.example.data.SignalType
+import com.example.data.UiState
+import com.example.media.AmbientMusicEngine
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import javax.crypto.spec.SecretKeySpec
+
+enum class RoomTab(val label: String) {
+    CHAT("Chat"),
+    CALL("Call"),
+    MUSIC("Music"),
+    GAMES("Games"),
+    ROOM("Room"),
+}
+
+data class RoomShellUiData(
+    val room: PrivateRoom?,
+    val isFromCache: Boolean,
+    val offlineEpochLocked: Boolean,
+    val unlockedPasscode: String?,
+    val epochKey: SecretKeySpec?,
+    val keyFingerprint: String,
+    val messages: List<DecryptedMessage>,
+    val callSignals: List<CallSignal>,
+    val catalogTracks: List<CatalogTrack>,
+    val catalogGames: List<CatalogGame>,
+    val resetNotice: String?,
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class RoomViewModel(
+    private val repository: RoomRepository,
+    private val adminRepository: AdminRepository,
+    private val privacyStore: LocalPrivacyStore,
+    private val musicEngine: AmbientMusicEngine,
+    private val currentUserId: String,
+    private val currentUserName: String,
+) : ViewModel() {
+
+    private val _activeRoomId = MutableStateFlow<String?>(null)
+    private val _unlockedPasscodes = MutableStateFlow<Map<String, String>>(emptyMap())
+    private val _serverVerifiedEpochs = MutableStateFlow<Map<String, Long>>(emptyMap())
+    private val _lastSeenEpochs = MutableStateFlow<Map<String, Long>>(emptyMap())
+    private val _resetNotice = MutableStateFlow<String?>(null)
+
+    private val _isActionBusy = MutableStateFlow(false)
+    val isActionBusy: StateFlow<Boolean> = _isActionBusy.asStateFlow()
+
+    private val _actionError = MutableStateFlow<String?>(null)
+    val actionError: StateFlow<String?> = _actionError.asStateFlow()
+
+    private val _statusBanner = MutableStateFlow<String?>(null)
+    val statusBanner: StateFlow<String?> = _statusBanner.asStateFlow()
+
+    private val _selectedTab = MutableStateFlow(RoomTab.CHAT)
+    val selectedTab: StateFlow<RoomTab> = _selectedTab.asStateFlow()
+
+    private val _localSpeakerOn = MutableStateFlow(false)
+    val localSpeakerOn: StateFlow<Boolean> = _localSpeakerOn.asStateFlow()
+
+    private val _roomDeletedExitEvent = MutableStateFlow<String?>(null)
+    val roomDeletedExitEvent: StateFlow<String?> = _roomDeletedExitEvent.asStateFlow()
+
+    private var _loadedRoomIdInSession: String? = null
+    private var _exitingSelfRoomId: String? = null
+    private var _cachedCatalogTracks: List<CatalogTrack> = emptyList()
+
+    fun setActiveRoomId(roomId: String?) {
+        val normalized = roomId?.trim()?.takeIf { it.isNotBlank() }
+        if (_activeRoomId.value != normalized) {
+            _activeRoomId.value = normalized
+            _loadedRoomIdInSession = null
+            _selectedTab.value = RoomTab.CHAT
+            _resetNotice.value = null
+            if (normalized == null) {
+                musicEngine.syncPlayback("midnight_lofi", false)
+            }
+        }
+    }
+
+    fun consumeRoomDeletedExitEvent() {
+        _roomDeletedExitEvent.value = null
+    }
+
+    private val catalogTracksStream: StateFlow<List<CatalogTrack>> =
+        adminRepository.observeActiveCatalogTracks(currentUserId)
+            .map { list ->
+                _cachedCatalogTracks = list
+                list
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = emptyList(),
+            )
+
+    private val catalogGamesStream: StateFlow<List<CatalogGame>> =
+        adminRepository.observeActiveCatalogGames(currentUserId)
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = emptyList(),
+            )
+
+    private val roomStream: StateFlow<UiState<RoomSnapshotPayload>> = _activeRoomId
+        .flatMapLatest { roomId ->
+            if (roomId == null) {
+                musicEngine.syncPlayback("midnight_lofi", false)
+                flowOf<UiState<RoomSnapshotPayload>>(UiState.Success(RoomSnapshotPayload(null, false)))
+            } else {
+                repository.observeRoomById(roomId, currentUserId)
+                    .map<RoomSnapshotPayload, UiState<RoomSnapshotPayload>> { payload ->
+                        val room = payload.room
+                        if (room != null) {
+                            _loadedRoomIdInSession = room.roomCode
+                            handleRoomSideEffects(room, payload.isFromCache, _cachedCatalogTracks)
+                        } else {
+                            musicEngine.syncPlayback("midnight_lofi", false)
+                            if (_loadedRoomIdInSession == roomId && _exitingSelfRoomId != roomId) {
+                                viewModelScope.launch {
+                                    privacyStore.clearRoomSecrets(roomId)
+                                }
+                                _unlockedPasscodes.value = _unlockedPasscodes.value - roomId
+                                _loadedRoomIdInSession = null
+                                _roomDeletedExitEvent.value = roomId
+                            }
+                        }
+                        UiState.Success(payload)
+                    }
+                    .catch { error ->
+                        val firestoreError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (firestoreError == null && error is CancellationException) throw error
+                        val rootError = firestoreError ?: error
+                        Log.w(TAG, "Error observing private room", rootError)
+                        emit(UiState.Error(rootError.message ?: "Failed to sync private room"))
+                    }
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = UiState.Loading,
+        )
+
+    private val messagesStream: StateFlow<List<RoomMessage>> = roomStream
+        .flatMapLatest { state ->
+            val room = (state as? UiState.Success)?.data?.room
+            if (room == null) flowOf(emptyList())
+            else repository.observeMessages(room.roomCode, currentUserId)
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    Log.w(TAG, "Error observing messages", firestoreError ?: error)
+                    emit(emptyList())
+                }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = emptyList(),
+        )
+
+    private val signalsStream: StateFlow<List<CallSignal>> = roomStream
+        .flatMapLatest { state ->
+            val room = (state as? UiState.Success)?.data?.room
+            if (room == null) flowOf(emptyList())
+            else repository.observeCallSignals(room.roomCode, currentUserId)
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    Log.w(TAG, "Error observing call signals", firestoreError ?: error)
+                    emit(emptyList())
+                }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = emptyList(),
+        )
+
+    val uiState: StateFlow<UiState<RoomShellUiData>> = combine(
+        roomStream,
+        messagesStream,
+        signalsStream,
+        _unlockedPasscodes,
+        _serverVerifiedEpochs,
+        _resetNotice,
+        catalogTracksStream,
+        catalogGamesStream,
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        val rState = values[0] as UiState<RoomSnapshotPayload>
+        @Suppress("UNCHECKED_CAST")
+        val rawMessages = values[1] as List<RoomMessage>
+        @Suppress("UNCHECKED_CAST")
+        val signals = values[2] as List<CallSignal>
+        @Suppress("UNCHECKED_CAST")
+        val passcodes = values[3] as Map<String, String>
+        @Suppress("UNCHECKED_CAST")
+        val verifiedEpochs = values[4] as Map<String, Long>
+        val resetNote = values[5] as String?
+        @Suppress("UNCHECKED_CAST")
+        val catalogTracks = values[6] as List<CatalogTrack>
+        @Suppress("UNCHECKED_CAST")
+        val catalogGames = values[7] as List<CatalogGame>
+
+        when (rState) {
+            is UiState.Loading -> UiState.Loading
+            is UiState.Error -> UiState.Error(rState.message)
+            is UiState.Success -> {
+                val payload = rState.data
+                val room = payload.room
+                if (room == null) {
+                    UiState.Success(
+                        RoomShellUiData(
+                            room = null,
+                            isFromCache = payload.isFromCache,
+                            offlineEpochLocked = false,
+                            unlockedPasscode = null,
+                            epochKey = null,
+                            keyFingerprint = "",
+                            messages = emptyList(),
+                            callSignals = emptyList(),
+                            catalogTracks = catalogTracks,
+                            catalogGames = catalogGames,
+                            resetNotice = resetNote,
+                        )
+                    )
+                } else {
+                    val mp3Url = catalogTracks.firstOrNull { it.trackId == room.music.trackId }?.mp3Url
+                    musicEngine.syncPlayback(room.music.trackId, room.music.playing, mp3Url)
+
+                    val passcode = passcodes[room.roomCode]
+                    val verifiedInSession = verifiedEpochs[room.roomCode] == room.epoch
+                    val offlineEpochLocked = payload.isFromCache && !verifiedInSession
+                    val key = if (passcode != null && !offlineEpochLocked) {
+                        RoomCrypto.deriveEpochKey(room.roomCode, passcode, room.epoch)
+                    } else null
+                    val fingerprint = if (passcode != null) {
+                        RoomCrypto.keyFingerprint(room.roomCode, passcode, room.epoch)
+                    } else ""
+
+                    val decrypted = if (key != null && !offlineEpochLocked) {
+                        decryptMessages(rawMessages, room, key)
+                    } else {
+                        emptyList()
+                    }
+
+                    UiState.Success(
+                        RoomShellUiData(
+                            room = room,
+                            isFromCache = payload.isFromCache,
+                            offlineEpochLocked = offlineEpochLocked,
+                            unlockedPasscode = passcode,
+                            epochKey = key,
+                            keyFingerprint = fingerprint,
+                            messages = decrypted,
+                            callSignals = signals,
+                            catalogTracks = catalogTracks,
+                            catalogGames = catalogGames,
+                            resetNotice = resetNote,
+                        )
+                    )
+                }
+            }
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = UiState.Loading,
+    )
+
+    private fun handleRoomSideEffects(
+        room: PrivateRoom,
+        isFromCache: Boolean,
+        catalogTracks: List<CatalogTrack>,
+    ) {
+        viewModelScope.launch {
+            val savedPass = privacyStore.getRoomPasscode(room.roomCode)
+            if (savedPass != null &&
+                RoomCrypto.passcodeVerifierHash(room.roomCode, savedPass) == room.passcodeHash &&
+                _unlockedPasscodes.value[room.roomCode] != savedPass
+            ) {
+                _unlockedPasscodes.value = _unlockedPasscodes.value + (room.roomCode to savedPass)
+            }
+
+            if (!isFromCache) {
+                val prevVerified = _serverVerifiedEpochs.value[room.roomCode]
+                if (prevVerified != room.epoch) {
+                    _serverVerifiedEpochs.value = _serverVerifiedEpochs.value + (room.roomCode to room.epoch)
+                    privacyStore.saveVerifiedEpoch(room.roomCode, room.epoch)
+                }
+            }
+
+            val lastEpoch = _lastSeenEpochs.value[room.roomCode]
+            if (lastEpoch != null && room.epoch > lastEpoch) {
+                _resetNotice.value =
+                    "Room was reset to Epoch #${room.epoch}. Previous history and keys were wiped."
+            }
+            _lastSeenEpochs.value = _lastSeenEpochs.value + (room.roomCode to room.epoch)
+        }
+
+        val mp3Url = catalogTracks.firstOrNull { it.trackId == room.music.trackId }?.mp3Url
+        musicEngine.syncPlayback(room.music.trackId, room.music.playing, mp3Url)
+    }
+
+    private fun decryptMessages(
+        rawMessages: List<RoomMessage>,
+        room: PrivateRoom,
+        key: SecretKeySpec,
+    ): List<DecryptedMessage> {
+        return rawMessages
+            .filter { it.epoch == room.epoch }
+            .map { msg ->
+                val type = MessageType.fromRaw(msg.messageType)
+                try {
+                    if (type == MessageType.IMAGE) {
+                        val bytes = RoomCrypto.decryptBytes(
+                            msg.ciphertext,
+                            msg.iv,
+                            key,
+                            room.roomCode,
+                            msg.epoch
+                        )
+                        DecryptedMessage(
+                            id = msg.id,
+                            senderUid = msg.senderUid,
+                            senderName = msg.senderName,
+                            epoch = msg.epoch,
+                            type = type,
+                            textContent = "Private Photo",
+                            imageBytes = bytes,
+                            createdAt = msg.createdAt,
+                            decryptionOk = true,
+                        )
+                    } else {
+                        val text = RoomCrypto.decryptText(
+                            msg.ciphertext,
+                            msg.iv,
+                            key,
+                            room.roomCode,
+                            msg.epoch
+                        )
+                        DecryptedMessage(
+                            id = msg.id,
+                            senderUid = msg.senderUid,
+                            senderName = msg.senderName,
+                            epoch = msg.epoch,
+                            type = type,
+                            textContent = text,
+                            imageBytes = null,
+                            createdAt = msg.createdAt,
+                            decryptionOk = true,
+                        )
+                    }
+                } catch (_: Exception) {
+                    DecryptedMessage(
+                        id = msg.id,
+                        senderUid = msg.senderUid,
+                        senderName = msg.senderName,
+                        epoch = msg.epoch,
+                        type = type,
+                        textContent = "Encrypted with another key or epoch",
+                        imageBytes = null,
+                        createdAt = msg.createdAt,
+                        decryptionOk = false,
+                    )
+                }
+            }
+    }
+
+    fun selectTab(tab: RoomTab) {
+        _selectedTab.value = tab
+    }
+
+    fun clearError() {
+        _actionError.value = null
+    }
+
+    fun clearBanner() {
+        _statusBanner.value = null
+        _resetNotice.value = null
+    }
+
+    fun toggleLocalSpeaker() {
+        _localSpeakerOn.value = !_localSpeakerOn.value
+    }
+
+    fun sendTextMessage(room: PrivateRoom, key: SecretKeySpec, text: String) {
+        if (text.isBlank()) return
+        viewModelScope.launch {
+            val res = repository.sendEncryptedMessage(room, text.trim(), key, currentUserName, MessageType.TEXT)
+            res.onFailure { _actionError.value = it.localizedMessage ?: "Failed to send message." }
+        }
+    }
+
+    fun sendPrivateImage(room: PrivateRoom, key: SecretKeySpec, bytes: ByteArray) {
+        viewModelScope.launch {
+            _isActionBusy.value = true
+            val res = repository.sendEncryptedImage(room, bytes, key, currentUserName)
+            res.onFailure { _actionError.value = it.localizedMessage ?: "Failed to send private photo." }
+            _isActionBusy.value = false
+        }
+    }
+
+    fun syncPreJoinMessagesIfNeeded(room: PrivateRoom) {
+        val raw = messagesStream.value
+        if (room.memberUids.size == 2 && raw.any { it.memberUids != room.memberUids }) {
+            viewModelScope.launch {
+                repository.backfillPreJoinMessages(room, raw)
+            }
+        }
+    }
+
+    // --- SHARED MUSIC CONTROLS (BUILTIN + ADMIN MP3 CATALOG) ---
+    fun toggleMusicPlayPause(room: PrivateRoom) {
+        val next = room.music.copy(
+            playing = !room.music.playing,
+            updatedByUid = currentUserId,
+            updatedByName = currentUserName,
+        )
+        viewModelScope.launch {
+            repository.updateMusicState(room, next)
+                .onFailure { _actionError.value = it.localizedMessage }
+        }
+    }
+
+    fun stopMusic(room: PrivateRoom) {
+        val next = room.music.copy(
+            playing = false,
+            positionSec = 0L,
+            updatedByUid = currentUserId,
+            updatedByName = currentUserName,
+        )
+        viewModelScope.launch {
+            repository.updateMusicState(room, next)
+                .onFailure { _actionError.value = it.localizedMessage }
+        }
+    }
+
+    fun selectMusicTrack(room: PrivateRoom, track: CuratedTrack, autoPlay: Boolean = true) {
+        val next = room.music.copy(
+            trackId = track.id,
+            trackTitle = track.title.take(80),
+            artist = track.artist.take(80),
+            playing = autoPlay,
+            positionSec = 0L,
+            updatedByUid = currentUserId,
+            updatedByName = currentUserName,
+        )
+        viewModelScope.launch {
+            repository.updateMusicState(room, next)
+                .onFailure { _actionError.value = it.localizedMessage }
+        }
+    }
+
+    fun selectCatalogTrack(room: PrivateRoom, track: CatalogTrack) {
+        selectMusicTrack(
+            room = room,
+            track = CuratedTrack(
+                id = track.trackId,
+                title = track.title,
+                artist = track.artist,
+                mood = track.mood,
+                bpmLabel = "Admin MP3",
+                baseFreqHz = 220.0,
+                chordHz = listOf(220.0),
+                mp3Url = track.mp3Url,
+            ),
+            autoPlay = true,
+        )
+    }
+
+    fun nextMusicTrack(room: PrivateRoom) {
+        val combined = BuiltInTracks.all + catalogTracksStream.value.map {
+            CuratedTrack(
+                id = it.trackId,
+                title = it.title,
+                artist = it.artist,
+                mood = it.mood,
+                bpmLabel = "Admin MP3",
+                baseFreqHz = 220.0,
+                chordHz = listOf(220.0),
+                mp3Url = it.mp3Url,
+            )
+        }
+        val idx = combined.indexOfFirst { it.id == room.music.trackId }
+        val nextTrack = combined[(idx + 1) % combined.size]
+        selectMusicTrack(room, nextTrack, autoPlay = true)
+    }
+
+    // --- IN-ROOM VOICE & VIDEO CALL CONTROLS ---
+    fun startCall(room: PrivateRoom, callType: String) {
+        val isVideo = callType == "VIDEO"
+        val nextCall = CallState(
+            callStatus = "RINGING",
+            callType = callType,
+            callerUid = currentUserId,
+            callerName = currentUserName,
+            callerMuted = false,
+            calleeMuted = false,
+            cameraOn = isVideo,
+            videoPausedForGame = false,
+            wasVideoBeforeGame = false,
+            startedEpochMillis = System.currentTimeMillis(),
+        )
+        viewModelScope.launch {
+            val sdpOfferStub = """{"type":"offer","room":"${room.roomCode}","media":"$callType","epoch":${room.epoch}}"""
+            repository.updateCallState(room, nextCall, SignalType.OFFER, sdpOfferStub)
+                .onFailure { _actionError.value = it.localizedMessage }
+        }
+    }
+
+    fun acceptCall(room: PrivateRoom) {
+        val isVideo = room.call.callType == "VIDEO"
+        val shouldPauseForActiveGame = isVideo && room.game.gameStatus == "ACTIVE"
+        val nextCall = room.call.copy(
+            callStatus = "ACTIVE",
+            cameraOn = isVideo && !shouldPauseForActiveGame,
+            videoPausedForGame = shouldPauseForActiveGame,
+            wasVideoBeforeGame = isVideo && shouldPauseForActiveGame,
+            startedEpochMillis = System.currentTimeMillis(),
+        )
+        viewModelScope.launch {
+            val sdpAnswerStub = """{"type":"answer","room":"${room.roomCode}","acceptedBy":"$currentUserId"}"""
+            repository.updateCallState(room, nextCall, SignalType.ANSWER, sdpAnswerStub)
+                .onFailure { _actionError.value = it.localizedMessage }
+        }
+    }
+
+    fun endCall(room: PrivateRoom) {
+        val nextCall = CallState()
+        viewModelScope.launch {
+            val hangup = """{"type":"hangup","by":"$currentUserId"}"""
+            repository.updateCallState(room, nextCall, SignalType.HANGUP, hangup)
+                .onFailure { _actionError.value = it.localizedMessage }
+        }
+    }
+
+    fun toggleCallMute(room: PrivateRoom) {
+        val isCaller = room.call.callerUid == currentUserId
+        val nextCall = if (isCaller) {
+            room.call.copy(callerMuted = !room.call.callerMuted)
+        } else {
+            room.call.copy(calleeMuted = !room.call.calleeMuted)
+        }
+        viewModelScope.launch {
+            repository.updateCallState(room, nextCall)
+                .onFailure { _actionError.value = it.localizedMessage }
+        }
+    }
+
+    fun toggleCallCamera(room: PrivateRoom) {
+        if (room.call.callStatus == "IDLE") return
+        val nextOn = !room.call.cameraOn
+        val nextCall = room.call.copy(
+            callType = if (nextOn) "VIDEO" else room.call.callType,
+            cameraOn = nextOn,
+            videoPausedForGame = false,
+            wasVideoBeforeGame = false,
+        )
+        viewModelScope.launch {
+            repository.updateCallState(room, nextCall)
+                .onFailure { _actionError.value = it.localizedMessage }
+        }
+    }
+
+    // --- IN-ROOM GAMES (BUILT-IN + ADMIN CUSTOM GAMES) ---
+    fun proposeGame(room: PrivateRoom, gameType: String) {
+        val initialBoard = when (gameType) {
+            "TIC_TAC_TOE" -> "........."
+            "CONNECT_FOUR" -> ".".repeat(42)
+            "RPS_DUEL" -> "1|0|0|-|-"
+            else -> ""
+        }
+        val nextGame = room.game.copy(
+            gameType = gameType,
+            gameStatus = "CHALLENGE",
+            proposedByUid = currentUserId,
+            proposedByName = currentUserName,
+            turnUid = currentUserId,
+            board = initialBoard,
+            winnerUid = "",
+        )
+        viewModelScope.launch {
+            repository.updateGameAndOptionalCall(room, nextGame)
+                .onFailure { _actionError.value = it.localizedMessage }
+        }
+    }
+
+    fun proposeCustomGame(room: PrivateRoom, customGame: CatalogGame) {
+        val board = buildInitialCustomBoard(customGame, 0)
+        val nextGame = room.game.copy(
+            gameType = customGame.templateType,
+            gameStatus = "CHALLENGE",
+            proposedByUid = currentUserId,
+            proposedByName = currentUserName,
+            turnUid = currentUserId,
+            board = board,
+            winnerUid = "",
+        )
+        viewModelScope.launch {
+            repository.updateGameAndOptionalCall(room, nextGame)
+                .onFailure { _actionError.value = it.localizedMessage }
+        }
+    }
+
+    fun acceptOrStartGame(room: PrivateRoom) {
+        val g = room.game
+        val initialBoard = when (g.gameType) {
+            "TIC_TAC_TOE" -> "........."
+            "CONNECT_FOUR" -> ".".repeat(42)
+            "RPS_DUEL" -> "1|0|0|-|-"
+            "COUPLE_QUIZ", "TRUTH_OR_DARE", "WORD_SCRAMBLE" -> {
+                val gameId = g.board.substringBefore("|")
+                val cg = catalogGamesStream.value.firstOrNull { it.gameId == gameId }
+                if (cg != null) buildInitialCustomBoard(cg, 0) else "$gameId|0|READY"
+            }
+            else -> ""
+        }
+        val nextGame = g.copy(
+            gameStatus = "ACTIVE",
+            turnUid = g.proposedByUid.ifBlank { currentUserId },
+            board = initialBoard,
+            winnerUid = "",
+        )
+        val activeVideo = room.call.callStatus == "ACTIVE" &&
+            (room.call.callType == "VIDEO" || room.call.cameraOn)
+        val updatedCall = if (activeVideo) {
+            _statusBanner.value = "Video paused for game — voice continues. Video will resume when the game ends."
+            room.call.copy(
+                cameraOn = false,
+                videoPausedForGame = true,
+                wasVideoBeforeGame = true,
+            )
+        } else null
+
+        viewModelScope.launch {
+            repository.updateGameAndOptionalCall(room, nextGame, updatedCall)
+                .onFailure { _actionError.value = it.localizedMessage }
+        }
+    }
+
+    fun closeOrDeclineGame(room: PrivateRoom) {
+        val nextGame = room.game.copy(
+            gameType = "NONE",
+            gameStatus = "IDLE",
+            proposedByUid = "",
+            proposedByName = "",
+            turnUid = "",
+            board = "",
+            winnerUid = "",
+        )
+        val resumeCall = maybeResumeVideoAfterGame(room.call)
+        viewModelScope.launch {
+            repository.updateGameAndOptionalCall(room, nextGame, resumeCall)
+                .onFailure { _actionError.value = it.localizedMessage }
+        }
+    }
+
+    fun advanceTruthOrDare(room: PrivateRoom, catalogGames: List<CatalogGame>, completed: Boolean) {
+        val g = room.game
+        if (g.gameStatus != "ACTIVE" || g.gameType != "TRUTH_OR_DARE") return
+        val partnerUid = room.partnerUidFor(currentUserId)
+        if (partnerUid != null && g.turnUid != currentUserId) return
+
+        val parts = g.board.split("|")
+        val gameId = parts.getOrNull(0).orEmpty()
+        val idx = parts.getOrNull(1)?.toIntOrNull() ?: 0
+        val cg = catalogGames.firstOrNull { it.gameId == gameId } ?: return
+
+        val p1Bonus = if (completed && currentUserId == room.memberOneUid) 1L else 0L
+        val p2Bonus = if (completed && currentUserId != room.memberOneUid) 1L else 0L
+        val nextIdx = idx + 1
+        val isFinished = nextIdx >= cg.prompts.size
+        val nextP1 = g.playerOneScore + p1Bonus
+        val nextP2 = g.playerTwoScore + p2Bonus
+        val winner = if (isFinished) {
+            when {
+                nextP1 > nextP2 -> room.memberOneUid
+                nextP2 > nextP1 -> (room.memberTwoUid ?: currentUserId)
+                else -> "DRAW"
+            }
+        } else ""
+
+        val nextGame = g.copy(
+            board = if (isFinished) "$gameId|$idx|DONE" else "$gameId|$nextIdx|READY",
+            gameStatus = if (isFinished) "FINISHED" else "ACTIVE",
+            turnUid = if (isFinished) "" else (partnerUid ?: currentUserId),
+            winnerUid = winner,
+            playerOneScore = nextP1,
+            playerTwoScore = nextP2,
+        )
+        val resumeCall = if (isFinished) maybeResumeVideoAfterGame(room.call) else null
+        viewModelScope.launch {
+            repository.updateGameAndOptionalCall(room, nextGame, resumeCall)
+                .onFailure { _actionError.value = it.localizedMessage }
+        }
+    }
+
+    fun submitQuizOption(room: PrivateRoom, catalogGames: List<CatalogGame>, optionIdx: Int) {
+        val g = room.game
+        if (g.gameStatus != "ACTIVE" || g.gameType != "COUPLE_QUIZ") return
+        val partnerUid = room.partnerUidFor(currentUserId)
+        if (partnerUid != null && g.turnUid != currentUserId) return
+
+        val parts = g.board.split("|")
+        val gameId = parts.getOrNull(0).orEmpty()
+        val idx = parts.getOrNull(1)?.toIntOrNull() ?: 0
+        val cg = catalogGames.firstOrNull { it.gameId == gameId } ?: return
+        val rawItem = cg.prompts.getOrNull(idx) ?: return
+        val fields = rawItem.split("||")
+        val correctIdx = fields.getOrNull(4)?.toIntOrNull() ?: 0
+        val isCorrect = optionIdx == correctIdx
+
+        val p1Bonus = if (isCorrect && currentUserId == room.memberOneUid) 1L else 0L
+        val p2Bonus = if (isCorrect && currentUserId != room.memberOneUid) 1L else 0L
+        val nextP1 = g.playerOneScore + p1Bonus
+        val nextP2 = g.playerTwoScore + p2Bonus
+        val nextIdx = idx + 1
+        val isFinished = nextIdx >= cg.prompts.size
+        val winner = if (isFinished) {
+            when {
+                nextP1 > nextP2 -> room.memberOneUid
+                nextP2 > nextP1 -> (room.memberTwoUid ?: currentUserId)
+                else -> "DRAW"
+            }
+        } else ""
+
+        val nextGame = g.copy(
+            board = if (isFinished) "$gameId|$idx|DONE" else "$gameId|$nextIdx|${if (isCorrect) "CORRECT" else "MISSED"}",
+            gameStatus = if (isFinished) "FINISHED" else "ACTIVE",
+            turnUid = if (isFinished) "" else (partnerUid ?: currentUserId),
+            winnerUid = winner,
+            playerOneScore = nextP1,
+            playerTwoScore = nextP2,
+        )
+        val resumeCall = if (isFinished) maybeResumeVideoAfterGame(room.call) else null
+        viewModelScope.launch {
+            repository.updateGameAndOptionalCall(room, nextGame, resumeCall)
+                .onFailure { _actionError.value = it.localizedMessage }
+        }
+    }
+
+    fun submitWordScrambleGuess(room: PrivateRoom, catalogGames: List<CatalogGame>, rawGuess: String) {
+        val g = room.game
+        if (g.gameStatus != "ACTIVE" || g.gameType != "WORD_SCRAMBLE") return
+        val partnerUid = room.partnerUidFor(currentUserId)
+        if (partnerUid != null && g.turnUid != currentUserId) return
+
+        val parts = g.board.split("|")
+        val gameId = parts.getOrNull(0).orEmpty()
+        val idx = parts.getOrNull(1)?.toIntOrNull() ?: 0
+        val cg = catalogGames.firstOrNull { it.gameId == gameId } ?: return
+        val rawItem = cg.prompts.getOrNull(idx) ?: return
+        val answer = rawItem.substringBefore("||").trim()
+        val solved = rawGuess.trim().equals(answer, ignoreCase = true)
+        if (!solved) {
+            _actionError.value = "Not quite — try again!"
+            return
+        }
+
+        val p1Bonus = if (currentUserId == room.memberOneUid) 1L else 0L
+        val p2Bonus = if (currentUserId != room.memberOneUid) 1L else 0L
+        val nextP1 = g.playerOneScore + p1Bonus
+        val nextP2 = g.playerTwoScore + p2Bonus
+        val nextIdx = idx + 1
+        val isFinished = nextIdx >= cg.prompts.size
+        val winner = if (isFinished) {
+            when {
+                nextP1 > nextP2 -> room.memberOneUid
+                nextP2 > nextP1 -> (room.memberTwoUid ?: currentUserId)
+                else -> "DRAW"
+            }
+        } else ""
+
+        val nextBoard = if (isFinished) "$gameId|$idx|SOLVED" else buildInitialCustomBoard(cg, nextIdx)
+        val nextGame = g.copy(
+            board = nextBoard,
+            gameStatus = if (isFinished) "FINISHED" else "ACTIVE",
+            turnUid = if (isFinished) "" else (partnerUid ?: currentUserId),
+            winnerUid = winner,
+            playerOneScore = nextP1,
+            playerTwoScore = nextP2,
+        )
+        val resumeCall = if (isFinished) maybeResumeVideoAfterGame(room.call) else null
+        viewModelScope.launch {
+            repository.updateGameAndOptionalCall(room, nextGame, resumeCall)
+                .onFailure { _actionError.value = it.localizedMessage }
+        }
+    }
+
+    private fun buildInitialCustomBoard(game: CatalogGame, idx: Int): String {
+        return when (game.templateType) {
+            "WORD_SCRAMBLE" -> {
+                val word = game.prompts.getOrNull(idx)?.substringBefore("||")?.trim().orEmpty()
+                val chars = word.toCharArray().toList().shuffled()
+                val scrambled = chars.joinToString("")
+                "${game.gameId}|$idx|$scrambled"
+            }
+            else -> "${game.gameId}|$idx|READY"
+        }
+    }
+
+    fun makeTicTacToeMove(room: PrivateRoom, index: Int) {
+        val g = room.game
+        if (g.gameStatus != "ACTIVE" || g.gameType != "TIC_TAC_TOE") return
+        val partnerUid = room.partnerUidFor(currentUserId)
+        val soloLocal = partnerUid == null
+        if (!soloLocal && g.turnUid != currentUserId) return
+
+        val chars = g.board.padEnd(9, '.').toCharArray()
+        if (index !in 0..8 || chars[index] != '.') return
+
+        val symbol = if (currentUserId == room.memberOneUid) 'X' else 'O'
+        chars[index] = symbol
+        val newBoard = String(chars)
+
+        val winnerChar = checkTicTacToeWinner(chars)
+        val isDraw = winnerChar == null && !chars.contains('.')
+        val isFinished = winnerChar != null || isDraw
+
+        val winnerUid = when {
+            winnerChar == 'X' -> room.memberOneUid
+            winnerChar == 'O' -> (room.memberTwoUid ?: currentUserId)
+            isDraw -> "DRAW"
+            else -> ""
+        }
+        val nextTurn = if (isFinished) "" else (partnerUid ?: currentUserId)
+
+        val p1Score = if (winnerChar == 'X') g.playerOneScore + 1L else g.playerOneScore
+        val p2Score = if (winnerChar == 'O') g.playerTwoScore + 1L else g.playerTwoScore
+
+        val nextGame = g.copy(
+            board = newBoard,
+            gameStatus = if (isFinished) "FINISHED" else "ACTIVE",
+            turnUid = nextTurn,
+            winnerUid = winnerUid,
+            playerOneScore = p1Score,
+            playerTwoScore = p2Score,
+        )
+        val resumeCall = if (isFinished) maybeResumeVideoAfterGame(room.call) else null
+        viewModelScope.launch {
+            repository.updateGameAndOptionalCall(room, nextGame, resumeCall)
+                .onFailure { _actionError.value = it.localizedMessage }
+        }
+    }
+
+    fun makeConnectFourMove(room: PrivateRoom, col: Int) {
+        val g = room.game
+        if (g.gameStatus != "ACTIVE" || g.gameType != "CONNECT_FOUR") return
+        val partnerUid = room.partnerUidFor(currentUserId)
+        if (partnerUid != null && g.turnUid != currentUserId) return
+        if (col !in 0..6) return
+
+        val chars = g.board.padEnd(42, '.').toCharArray()
+        var targetRow = -1
+        for (r in 5 downTo 0) {
+            if (chars[r * 7 + col] == '.') {
+                targetRow = r
+                break
+            }
+        }
+        if (targetRow == -1) return
+
+        val symbol = if (currentUserId == room.memberOneUid) 'R' else 'Y'
+        chars[targetRow * 7 + col] = symbol
+        val newBoard = String(chars)
+
+        val won = checkConnectFourWin(chars, symbol)
+        val isDraw = !won && !chars.contains('.')
+        val isFinished = won || isDraw
+        val winnerUid = when {
+            won && symbol == 'R' -> room.memberOneUid
+            won && symbol == 'Y' -> (room.memberTwoUid ?: currentUserId)
+            isDraw -> "DRAW"
+            else -> ""
+        }
+
+        val nextGame = g.copy(
+            board = newBoard,
+            gameStatus = if (isFinished) "FINISHED" else "ACTIVE",
+            turnUid = if (isFinished) "" else (partnerUid ?: currentUserId),
+            winnerUid = winnerUid,
+            playerOneScore = if (won && symbol == 'R') g.playerOneScore + 1 else g.playerOneScore,
+            playerTwoScore = if (won && symbol == 'Y') g.playerTwoScore + 1 else g.playerTwoScore,
+        )
+        val resumeCall = if (isFinished) maybeResumeVideoAfterGame(room.call) else null
+        viewModelScope.launch {
+            repository.updateGameAndOptionalCall(room, nextGame, resumeCall)
+                .onFailure { _actionError.value = it.localizedMessage }
+        }
+    }
+
+    fun submitRpsChoice(room: PrivateRoom, choice: String) {
+        val g = room.game
+        if (g.gameStatus != "ACTIVE" || g.gameType != "RPS_DUEL") return
+        if (choice !in listOf("R", "P", "S")) return
+
+        val parts = g.board.split("|").toMutableList()
+        while (parts.size < 5) parts.add("-")
+        var round = parts[0].toIntOrNull() ?: 1
+        var s1 = parts[1].toIntOrNull() ?: 0
+        var s2 = parts[2].toIntOrNull() ?: 0
+        var c1 = parts[3]
+        var c2 = parts[4]
+
+        val isPlayerOne = currentUserId == room.memberOneUid
+        if (isPlayerOne) c1 = choice else c2 = choice
+
+        if (room.memberTwoUid == null) {
+            c2 = listOf("R", "P", "S").random()
+        }
+
+        var isFinished = false
+        var winnerUid = ""
+        if (c1 != "-" && c2 != "-") {
+            when {
+                c1 == c2 -> Unit
+                (c1 == "R" && c2 == "S") || (c1 == "P" && c2 == "R") || (c1 == "S" && c2 == "P") -> s1++
+                else -> s2++
+            }
+            if (s1 >= 3 || s2 >= 3 || round >= 5) {
+                isFinished = true
+                winnerUid = when {
+                    s1 > s2 -> room.memberOneUid
+                    s2 > s1 -> room.memberTwoUid ?: currentUserId
+                    else -> "DRAW"
+                }
+            } else {
+                round++
+                c1 = "-"
+                c2 = "-"
+            }
+        }
+
+        val nextGame = g.copy(
+            board = "$round|$s1|$s2|$c1|$c2",
+            gameStatus = if (isFinished) "FINISHED" else "ACTIVE",
+            winnerUid = winnerUid,
+            playerOneScore = if (winnerUid == room.memberOneUid) g.playerOneScore + 1 else g.playerOneScore,
+            playerTwoScore = if (winnerUid == room.memberTwoUid && winnerUid.isNotBlank()) g.playerTwoScore + 1 else g.playerTwoScore,
+        )
+        val resumeCall = if (isFinished) maybeResumeVideoAfterGame(room.call) else null
+        viewModelScope.launch {
+            repository.updateGameAndOptionalCall(room, nextGame, resumeCall)
+                .onFailure { _actionError.value = it.localizedMessage }
+        }
+    }
+
+    private fun maybeResumeVideoAfterGame(call: CallState): CallState? {
+        if (call.callStatus == "ACTIVE" && (call.videoPausedForGame || call.wasVideoBeforeGame)) {
+            _statusBanner.value = "Game ended — resuming video call."
+            return call.copy(
+                cameraOn = true,
+                videoPausedForGame = false,
+                wasVideoBeforeGame = false,
+            )
+        }
+        return null
+    }
+
+    // --- SHARED THEME, SETTINGS & INSTANT ROOM RESET / EXIT ---
+    fun updateTheme(room: PrivateRoom, themeId: String) {
+        viewModelScope.launch {
+            repository.updateRoomSettings(room, room.roomName, themeId, room.notificationPreviewsEnabled)
+                .onFailure { _actionError.value = it.localizedMessage }
+        }
+    }
+
+    fun updateNotificationPreviews(room: PrivateRoom, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateRoomSettings(room, room.roomName, room.themeId, enabled)
+                .onFailure { _actionError.value = it.localizedMessage }
+        }
+    }
+
+    fun renameRoom(room: PrivateRoom, newName: String) {
+        viewModelScope.launch {
+            repository.updateRoomSettings(room, newName, room.themeId, room.notificationPreviewsEnabled)
+                .onFailure { _actionError.value = it.localizedMessage }
+        }
+    }
+
+    fun triggerInstantRoomReset(room: PrivateRoom, onResetCompleteSignOut: () -> Unit) {
+        viewModelScope.launch {
+            _isActionBusy.value = true
+            _actionError.value = null
+            musicEngine.syncPlayback("midnight_lofi", false)
+            val res = repository.instantRoomReset(room, currentUserName)
+            if (res.isSuccess) {
+                privacyStore.clearRoomSecrets(room.roomCode)
+                _unlockedPasscodes.value = _unlockedPasscodes.value - room.roomCode
+                _isActionBusy.value = false
+                onResetCompleteSignOut()
+            } else {
+                _actionError.value = res.exceptionOrNull()?.localizedMessage ?: "Reset failed."
+                _isActionBusy.value = false
+            }
+        }
+    }
+
+    fun exitAndClearPrivateRoom(room: PrivateRoom, onExitedToNormalChat: () -> Unit) {
+        viewModelScope.launch {
+            _isActionBusy.value = true
+            _actionError.value = null
+            _exitingSelfRoomId = room.roomCode
+            musicEngine.syncPlayback("midnight_lofi", false)
+            val res = repository.exitAndClearPrivateRoom(room)
+            if (res.isSuccess) {
+                privacyStore.clearRoomSecrets(room.roomCode)
+                _unlockedPasscodes.value = _unlockedPasscodes.value - room.roomCode
+                _lastSeenEpochs.value = _lastSeenEpochs.value - room.roomCode
+                _serverVerifiedEpochs.value = _serverVerifiedEpochs.value - room.roomCode
+                _loadedRoomIdInSession = null
+                _activeRoomId.value = null
+                _exitingSelfRoomId = null
+                _isActionBusy.value = false
+                onExitedToNormalChat()
+            } else {
+                _exitingSelfRoomId = null
+                _actionError.value = res.exceptionOrNull()?.localizedMessage ?: "Failed to exit private room."
+                _isActionBusy.value = false
+            }
+        }
+    }
+
+    private fun checkTicTacToeWinner(b: CharArray): Char? {
+        val lines = arrayOf(
+            intArrayOf(0, 1, 2), intArrayOf(3, 4, 5), intArrayOf(6, 7, 8),
+            intArrayOf(0, 3, 6), intArrayOf(1, 4, 7), intArrayOf(2, 5, 8),
+            intArrayOf(0, 4, 8), intArrayOf(2, 4, 6),
+        )
+        for (l in lines) {
+            val c = b[l[0]]
+            if (c != '.' && c == b[l[1]] && c == b[l[2]]) return c
+        }
+        return null
+    }
+
+    private fun checkConnectFourWin(b: CharArray, sym: Char): Boolean {
+        val rows = 6
+        val cols = 7
+        for (r in 0 until rows) {
+            for (c in 0 until cols) {
+                if (b[r * cols + c] != sym) continue
+                if (c + 3 < cols && (0..3).all { b[r * cols + c + it] == sym }) return true
+                if (r + 3 < rows && (0..3).all { b[(r + it) * cols + c] == sym }) return true
+                if (r + 3 < rows && c + 3 < cols && (0..3).all { b[(r + it) * cols + c + it] == sym }) return true
+                if (r + 3 < rows && c - 3 >= 0 && (0..3).all { b[(r + it) * cols + c - it] == sym }) return true
+            }
+        }
+        return false
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        musicEngine.release()
+    }
+
+    private companion object {
+        const val TAG = "RoomViewModel"
+        const val STOP_TIMEOUT_MILLIS = 5000L
+    }
+}

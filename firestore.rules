@@ -1,0 +1,543 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- GLOBAL HARDENED PRIMITIVES ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isTokenAdmin() {
+      return isSignedIn() &&
+             request.auth.token.email_verified == true &&
+             request.auth.token.email == 'koiralagopalpd@gmail.com';
+    }
+
+    function isAdmin() {
+      return isTokenAdmin() ||
+             (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isNotBanned() {
+      return !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+             !('banned' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) ||
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.banned != true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidHash(h) {
+      return h is string && h.size() == 64 && h.matches('^[a-f0-9]+$');
+    }
+
+    function isValidRoomId(id) {
+      return id is string && id.size() >= 6 && id.size() <= 32 && id.matches('^[A-Z0-9_\\-]+$');
+    }
+
+    // --- ENTITY VALIDATION HELPERS ---
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['userId', 'addedByUid', 'createdAt']) &&
+             data.keys().hasOnly(['userId', 'addedByUid', 'createdAt']) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.addedByUid is string && data.addedByUid == request.auth.uid &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['userId', 'displayName', 'friendCode', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['userId', 'displayName', 'friendCode', 'activeRoomId', 'banned', 'banReason', 'createdAt', 'updatedAt']) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             data.friendCode is string && data.friendCode.size() >= 6 && data.friendCode.size() <= 32 &&
+             (!('activeRoomId' in data) || (data.activeRoomId is string && data.activeRoomId.size() <= 32)) &&
+             (!('banned' in data) || data.banned is bool) &&
+             (!('banReason' in data) || (data.banReason is string && data.banReason.size() <= 240)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCatalogTrack(data, trackId) {
+      return data.keys().hasAll(['trackId', 'title', 'artist', 'mood', 'mp3Url', 'active', 'addedByUid', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['trackId', 'title', 'artist', 'mood', 'mp3Url', 'active', 'addedByUid', 'createdAt', 'updatedAt']) &&
+             data.trackId == trackId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
+             data.artist is string && data.artist.size() >= 1 && data.artist.size() <= 80 &&
+             data.mood is string && data.mood.size() >= 1 && data.mood.size() <= 40 &&
+             data.mp3Url is string && data.mp3Url.size() >= 10 && data.mp3Url.size() <= 500 &&
+             data.mp3Url.matches('^https://.*$') &&
+             data.active is bool &&
+             data.addedByUid is string && data.addedByUid.size() >= 1 && data.addedByUid.size() <= 128 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCatalogGame(data, gameId) {
+      return data.keys().hasAll(['gameId', 'title', 'description', 'templateType', 'prompts', 'active', 'addedByUid', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['gameId', 'title', 'description', 'templateType', 'prompts', 'active', 'addedByUid', 'createdAt', 'updatedAt']) &&
+             data.gameId == gameId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
+             data.description is string && data.description.size() >= 1 && data.description.size() <= 240 &&
+             data.templateType in ['COUPLE_QUIZ', 'TRUTH_OR_DARE', 'WORD_SCRAMBLE'] &&
+             data.prompts is list && data.prompts.size() >= 1 && data.prompts.size() <= 30 &&
+             data.prompts[0] is string &&
+             data.active is bool &&
+             data.addedByUid is string && data.addedByUid.size() >= 1 && data.addedByUid.size() <= 128 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidEmailLookup(data, emailHash) {
+      return data.keys().hasAll(['emailHash', 'userId', 'displayName', 'friendCode', 'updatedAt']) &&
+             data.keys().hasOnly(['emailHash', 'userId', 'displayName', 'friendCode', 'updatedAt']) &&
+             data.emailHash == emailHash &&
+             data.userId is string && data.userId == request.auth.uid &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             data.friendCode is string && data.friendCode.size() >= 6 && data.friendCode.size() <= 32 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidFriendCodeLookup(data, friendCode) {
+      return data.keys().hasAll(['friendCode', 'userId', 'displayName', 'updatedAt']) &&
+             data.keys().hasOnly(['friendCode', 'userId', 'displayName', 'updatedAt']) &&
+             data.friendCode == friendCode &&
+             data.userId is string && data.userId == request.auth.uid &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidPresence(data) {
+      return data.keys().hasAll(['userId', 'displayName', 'online', 'lastSeenMs', 'friendUids', 'updatedAt']) &&
+             data.keys().hasOnly(['userId', 'displayName', 'online', 'lastSeenMs', 'friendUids', 'updatedAt']) &&
+             data.userId is string && data.userId == request.auth.uid &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             data.online is bool &&
+             data.lastSeenMs is int && data.lastSeenMs >= 0 &&
+             data.friendUids is list && data.friendUids.size() <= 50 &&
+             (data.friendUids.size() == 0 || data.friendUids[0] is string) &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCallState(c) {
+      return c is map &&
+             c.keys().hasAll([
+               'callStatus', 'callType', 'callerUid', 'callerName',
+               'callerMuted', 'calleeMuted', 'cameraOn',
+               'videoPausedForGame', 'wasVideoBeforeGame', 'startedEpochMillis'
+             ]) &&
+             c.keys().hasOnly([
+               'callStatus', 'callType', 'callerUid', 'callerName',
+               'callerMuted', 'calleeMuted', 'cameraOn',
+               'videoPausedForGame', 'wasVideoBeforeGame', 'startedEpochMillis'
+             ]) &&
+             c.callStatus in ['IDLE', 'RINGING', 'ACTIVE'] &&
+             c.callType in ['VOICE', 'VIDEO'] &&
+             c.callerUid is string && c.callerUid.size() <= 128 &&
+             c.callerName is string && c.callerName.size() <= 60 &&
+             c.callerMuted is bool &&
+             c.calleeMuted is bool &&
+             c.cameraOn is bool &&
+             c.videoPausedForGame is bool &&
+             c.wasVideoBeforeGame is bool &&
+             c.startedEpochMillis is int && c.startedEpochMillis >= 0;
+    }
+
+    function isValidFriendship(data) {
+      return data.keys().hasAll([
+               'memberUids', 'requesterUid', 'requesterName', 'recipientUid', 'recipientName',
+               'status', 'call', 'privateInviteStatus', 'privateInviteByUid',
+               'privateInviteByName', 'privateRoomId', 'privateAutoKey',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'memberUids', 'requesterUid', 'requesterName', 'recipientUid', 'recipientName',
+               'status', 'call', 'privateInviteStatus', 'privateInviteByUid',
+               'privateInviteByName', 'privateRoomId', 'privateAutoKey',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.memberUids is list && data.memberUids.size() == 2 &&
+             data.memberUids[0] is string && data.memberUids[1] is string &&
+             data.memberUids[0] != data.memberUids[1] &&
+             data.requesterUid in data.memberUids &&
+             data.recipientUid in data.memberUids &&
+             data.requesterUid != data.recipientUid &&
+             data.requesterName is string && data.requesterName.size() >= 1 && data.requesterName.size() <= 60 &&
+             data.recipientName is string && data.recipientName.size() >= 1 && data.recipientName.size() <= 60 &&
+             data.status in ['PENDING', 'ACCEPTED'] &&
+             isValidCallState(data.call) &&
+             data.privateInviteStatus in ['NONE', 'PENDING', 'ACTIVE'] &&
+             data.privateInviteByUid is string && data.privateInviteByUid.size() <= 128 &&
+             data.privateInviteByName is string && data.privateInviteByName.size() <= 60 &&
+             data.privateRoomId is string && data.privateRoomId.size() <= 32 &&
+             data.privateAutoKey is string && data.privateAutoKey.size() <= 128 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidFriendMessage(data, pairId) {
+      return data.keys().hasAll(['pairId', 'senderUid', 'senderName', 'memberUids', 'text', 'createdAt']) &&
+             data.keys().hasOnly(['pairId', 'senderUid', 'senderName', 'memberUids', 'text', 'createdAt']) &&
+             data.pairId == pairId &&
+             data.senderUid is string && data.senderUid == request.auth.uid &&
+             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60 &&
+             data.memberUids is list && data.memberUids.size() == 2 &&
+             request.auth.uid in data.memberUids &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 4000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidMusicState(m) {
+      return m is map &&
+             m.keys().hasAll(['trackId', 'trackTitle', 'artist', 'playing', 'positionSec', 'updatedByUid', 'updatedByName']) &&
+             m.keys().hasOnly(['trackId', 'trackTitle', 'artist', 'playing', 'positionSec', 'updatedByUid', 'updatedByName']) &&
+             m.trackId is string && m.trackId.size() >= 1 && m.trackId.size() <= 64 &&
+             m.trackTitle is string && m.trackTitle.size() >= 1 && m.trackTitle.size() <= 80 &&
+             m.artist is string && m.artist.size() >= 1 && m.artist.size() <= 80 &&
+             m.playing is bool &&
+             m.positionSec is int && m.positionSec >= 0 && m.positionSec <= 3600 &&
+             m.updatedByUid is string && m.updatedByUid.size() <= 128 &&
+             m.updatedByName is string && m.updatedByName.size() <= 60;
+    }
+
+    function isValidGameState(g) {
+      return g is map &&
+             g.keys().hasAll([
+               'gameType', 'gameStatus', 'proposedByUid', 'proposedByName',
+               'turnUid', 'board', 'winnerUid', 'playerOneScore', 'playerTwoScore'
+             ]) &&
+             g.keys().hasOnly([
+               'gameType', 'gameStatus', 'proposedByUid', 'proposedByName',
+               'turnUid', 'board', 'winnerUid', 'playerOneScore', 'playerTwoScore'
+             ]) &&
+             g.gameType in ['NONE', 'TIC_TAC_TOE', 'CONNECT_FOUR', 'RPS_DUEL', 'COUPLE_QUIZ', 'TRUTH_OR_DARE', 'WORD_SCRAMBLE'] &&
+             g.gameStatus in ['IDLE', 'CHALLENGE', 'ACTIVE', 'FINISHED'] &&
+             g.proposedByUid is string && g.proposedByUid.size() <= 128 &&
+             g.proposedByName is string && g.proposedByName.size() <= 60 &&
+             g.turnUid is string && g.turnUid.size() <= 128 &&
+             g.board is string && g.board.size() <= 1024 &&
+             g.winnerUid is string && g.winnerUid.size() <= 128 &&
+             g.playerOneScore is int && g.playerOneScore >= 0 && g.playerOneScore <= 1000 &&
+             g.playerTwoScore is int && g.playerTwoScore >= 0 && g.playerTwoScore <= 1000;
+    }
+
+    function isValidPrivateRoom(data) {
+      return data.keys().hasAll([
+               'roomCode', 'roomName', 'ownerUid', 'memberOneUid', 'memberOneName',
+               'memberUids', 'passcodeHash', 'epoch', 'themeId',
+               'notificationPreviewsEnabled', 'music', 'call', 'game',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'roomCode', 'roomName', 'ownerUid', 'memberOneUid', 'memberOneName',
+               'memberTwoUid', 'memberTwoName', 'memberUids', 'passcodeHash',
+               'lastJoinVerifier', 'epoch', 'lastResetByUid', 'themeId',
+               'notificationPreviewsEnabled', 'music', 'call', 'game',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.roomCode is string && data.roomCode.size() >= 6 && data.roomCode.size() <= 32 &&
+             data.roomName is string && data.roomName.size() >= 1 && data.roomName.size() <= 50 &&
+             data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             data.memberOneUid is string && data.memberOneUid == data.ownerUid &&
+             data.memberOneName is string && data.memberOneName.size() >= 1 && data.memberOneName.size() <= 60 &&
+             (!('memberTwoUid' in data) || (data.memberTwoUid is string && data.memberTwoUid.size() >= 1 && data.memberTwoUid.size() <= 128)) &&
+             (!('memberTwoName' in data) || (data.memberTwoName is string && data.memberTwoName.size() >= 1 && data.memberTwoName.size() <= 60)) &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 2 &&
+             data.memberUids[0] == data.memberOneUid &&
+             (data.memberUids.size() == 1 || (data.memberUids[1] is string && data.memberUids[1] != data.memberOneUid)) &&
+             data.passcodeHash is string && data.passcodeHash.size() == 64 &&
+             (!('lastJoinVerifier' in data) || (data.lastJoinVerifier is string && data.lastJoinVerifier.size() == 64)) &&
+             data.epoch is int && data.epoch >= 1 &&
+             (!('lastResetByUid' in data) || (data.lastResetByUid is string && data.lastResetByUid.size() <= 128)) &&
+             data.themeId in ['MIDNIGHT_OBSIDIAN', 'VELVET_ROSE', 'EMERALD_SANCTUARY', 'SUNSET_EMBER', 'ARCTIC_SLATE'] &&
+             data.notificationPreviewsEnabled is bool &&
+             isValidMusicState(data.music) &&
+             isValidCallState(data.call) &&
+             isValidGameState(data.game) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidRoomMessage(data, roomId) {
+      return data.keys().hasAll(['roomId', 'senderUid', 'senderName', 'memberUids', 'epoch', 'messageType', 'ciphertext', 'iv', 'createdAt']) &&
+             data.keys().hasOnly(['roomId', 'senderUid', 'senderName', 'memberUids', 'epoch', 'messageType', 'ciphertext', 'iv', 'createdAt']) &&
+             data.roomId == roomId &&
+             data.senderUid is string && data.senderUid == request.auth.uid &&
+             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60 &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 2 &&
+             request.auth.uid in data.memberUids &&
+             data.epoch is int && data.epoch >= 1 &&
+             data.messageType in ['TEXT', 'IMAGE', 'SYSTEM'] &&
+             data.ciphertext is string && data.ciphertext.size() >= 1 && data.ciphertext.size() <= 400000 &&
+             data.iv is string && data.iv.size() >= 1 && data.iv.size() <= 64 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidCallSignal(data, roomId) {
+      return data.keys().hasAll(['roomId', 'senderUid', 'memberUids', 'signalType', 'payload', 'createdAt']) &&
+             data.keys().hasOnly(['roomId', 'senderUid', 'memberUids', 'signalType', 'payload', 'createdAt']) &&
+             data.roomId == roomId &&
+             data.senderUid is string && data.senderUid == request.auth.uid &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 2 &&
+             request.auth.uid in data.memberUids &&
+             data.signalType in ['OFFER', 'ANSWER', 'ICE', 'HANGUP'] &&
+             data.payload is string && data.payload.size() >= 1 && data.payload.size() <= 16000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    // --- COLLECTION RULES ---
+
+    match /admins/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isTokenAdmin();
+      allow create: if isAdmin() && isValidId(userId) && incoming().userId == userId && isValidAdminUser(incoming());
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isTokenAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == request.auth.uid &&
+                       (!('banned' in incoming()) || incoming().banned == false) &&
+                       (!('banReason' in incoming()) || incoming().banReason == '') &&
+                       isValidUserProfile(incoming());
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         (
+                           request.auth.uid == userId &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'friendCode', 'activeRoomId', 'updatedAt'])
+                         ) ||
+                         (
+                           isAdmin() &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['banned', 'banReason', 'updatedAt'])
+                         )
+                       );
+      allow delete: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+    }
+
+    // Admin-published MP3 songs
+    match /catalog_tracks/{trackId} {
+      allow get: if isSignedIn() && isValidId(trackId) && (existing().active == true || isAdmin());
+      allow list: if isSignedIn() && (resource.data.active == true || isTokenAdmin());
+      allow create: if isAdmin() &&
+                       isValidId(trackId) &&
+                       incoming().addedByUid == request.auth.uid &&
+                       isValidCatalogTrack(incoming(), trackId);
+      allow update: if isAdmin() &&
+                       isValidId(trackId) &&
+                       isValidCatalogTrack(incoming(), trackId) &&
+                       incoming().trackId == existing().trackId &&
+                       incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(trackId);
+    }
+
+    // Admin-built custom games (data-driven, zero dynamic executable code)
+    match /catalog_games/{gameId} {
+      allow get: if isSignedIn() && isValidId(gameId) && (existing().active == true || isAdmin());
+      allow list: if isSignedIn() && (resource.data.active == true || isTokenAdmin());
+      allow create: if isAdmin() &&
+                       isValidId(gameId) &&
+                       incoming().addedByUid == request.auth.uid &&
+                       isValidCatalogGame(incoming(), gameId);
+      allow update: if isAdmin() &&
+                       isValidId(gameId) &&
+                       isValidCatalogGame(incoming(), gameId) &&
+                       incoming().gameId == existing().gameId &&
+                       incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(gameId);
+    }
+
+    // Exact-match hashed email lookup (non-enumerable, zero plaintext email exposure)
+    match /email_lookup/{emailHash} {
+      allow get: if isSignedIn() && isValidHash(emailHash);
+      allow list: if false;
+      allow create: if isSignedIn() && isValidHash(emailHash) && isValidEmailLookup(incoming(), emailHash);
+      allow update: if isSignedIn() && isValidHash(emailHash) && existing().userId == request.auth.uid && isValidEmailLookup(incoming(), emailHash);
+      allow delete: if isSignedIn() && isValidHash(emailHash) && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    // Exact-match friend code lookup (non-enumerable)
+    match /friend_codes/{friendCode} {
+      allow get: if isSignedIn() && isValidRoomId(friendCode);
+      allow list: if false;
+      allow create: if isSignedIn() && isValidRoomId(friendCode) && isValidFriendCodeLookup(incoming(), friendCode);
+      allow update: if isSignedIn() && isValidRoomId(friendCode) && existing().userId == request.auth.uid && isValidFriendCodeLookup(incoming(), friendCode);
+      allow delete: if isSignedIn() && isValidRoomId(friendCode) && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    // Friend-only presence status
+    match /presence/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || request.auth.uid in existing().friendUids || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || request.auth.uid in resource.data.friendUids);
+      allow create, update: if isSignedIn() && isValidId(userId) && request.auth.uid == userId && isNotBanned() && isValidPresence(incoming());
+      allow delete: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+    }
+
+    // Permanent Friendship, Normal Call, and Auto-Connect Private Room Invite
+    match /friendships/{pairId} {
+      allow get: if isSignedIn() && isValidId(pairId) && (request.auth.uid in existing().memberUids || isAdmin());
+      allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+      allow create: if isSignedIn() &&
+                       isValidId(pairId) &&
+                       isNotBanned() &&
+                       isValidFriendship(incoming()) &&
+                       incoming().requesterUid == request.auth.uid &&
+                       incoming().status == 'PENDING' &&
+                       incoming().privateInviteStatus == 'NONE';
+      allow update: if isSignedIn() &&
+                       isValidId(pairId) &&
+                       request.auth.uid in existing().memberUids &&
+                       isNotBanned() &&
+                       isValidFriendship(incoming()) &&
+                       incoming().memberUids == existing().memberUids &&
+                       incoming().requesterUid == existing().requesterUid &&
+                       incoming().recipientUid == existing().recipientUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         (
+                           existing().status == 'PENDING' &&
+                           request.auth.uid == existing().recipientUid &&
+                           incoming().status == 'ACCEPTED' &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+                         ) ||
+                         (
+                           existing().status == 'ACCEPTED' &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['call', 'updatedAt'])
+                         ) ||
+                         (
+                           existing().status == 'ACCEPTED' &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'privateInviteStatus', 'privateInviteByUid', 'privateInviteByName',
+                             'privateRoomId', 'privateAutoKey', 'updatedAt'
+                           ])
+                         )
+                       );
+      allow delete: if isSignedIn() && isValidId(pairId) && (request.auth.uid in existing().memberUids || isAdmin());
+
+      match /messages/{messageId} {
+        allow get: if isSignedIn() && isValidId(pairId) && isValidId(messageId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+        allow create: if isSignedIn() &&
+                         isValidId(pairId) &&
+                         isValidId(messageId) &&
+                         isNotBanned() &&
+                         isValidFriendMessage(incoming(), pairId) &&
+                         exists(/databases/$(database)/documents/friendships/$(pairId)) &&
+                         request.auth.uid in get(/databases/$(database)/documents/friendships/$(pairId)).data.memberUids &&
+                         get(/databases/$(database)/documents/friendships/$(pairId)).data.status == 'ACCEPTED' &&
+                         incoming().memberUids == get(/databases/$(database)/documents/friendships/$(pairId)).data.memberUids;
+        allow update: if false;
+        allow delete: if isSignedIn() &&
+                         isValidId(pairId) &&
+                         isValidId(messageId) &&
+                         request.auth.uid in existing().memberUids &&
+                         existing().senderUid == request.auth.uid;
+      }
+    }
+
+    match /rooms/{roomId} {
+      allow get: if isSignedIn() && isValidRoomId(roomId) && request.auth.uid in existing().memberUids;
+      allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+      allow create: if isSignedIn() &&
+                       isValidRoomId(roomId) &&
+                       isNotBanned() &&
+                       incoming().roomCode == roomId &&
+                       incoming().ownerUid == request.auth.uid &&
+                       incoming().memberOneUid == request.auth.uid &&
+                       incoming().memberUids.size() >= 1 &&
+                       incoming().memberUids.size() <= 2 &&
+                       incoming().epoch == 1 &&
+                       isValidPrivateRoom(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidRoomId(roomId) &&
+                       isNotBanned() &&
+                       isValidPrivateRoom(incoming()) &&
+                       incoming().roomCode == existing().roomCode &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().memberOneUid == existing().memberOneUid &&
+                       incoming().passcodeHash == existing().passcodeHash &&
+                       incoming().createdAt == existing().createdAt &&
+                       request.auth.uid in existing().memberUids &&
+                       incoming().memberUids == existing().memberUids &&
+                       (
+                         (
+                           incoming().epoch == existing().epoch &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'roomName', 'themeId', 'notificationPreviewsEnabled',
+                             'music', 'call', 'game', 'updatedAt'
+                           ])
+                         ) ||
+                         (
+                           incoming().epoch == existing().epoch + 1 &&
+                           incoming().lastResetByUid == request.auth.uid &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'epoch', 'lastResetByUid', 'music', 'call', 'game', 'updatedAt'
+                           ])
+                         )
+                       );
+
+      allow delete: if isSignedIn() && isValidRoomId(roomId) && request.auth.uid in existing().memberUids;
+
+      match /messages/{messageId} {
+        allow get: if isSignedIn() && isValidRoomId(roomId) && isValidId(messageId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+        allow create: if isSignedIn() &&
+                         isValidRoomId(roomId) &&
+                         isValidId(messageId) &&
+                         isNotBanned() &&
+                         isValidRoomMessage(incoming(), roomId) &&
+                         exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+                         request.auth.uid in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids &&
+                         incoming().memberUids == get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids;
+        allow update: if isSignedIn() &&
+                         isValidRoomId(roomId) &&
+                         isValidId(messageId) &&
+                         request.auth.uid in existing().memberUids &&
+                         isValidRoomMessage(incoming(), roomId) &&
+                         incoming().roomId == existing().roomId &&
+                         incoming().senderUid == existing().senderUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['memberUids']);
+        allow delete: if isSignedIn() && isValidRoomId(roomId) && isValidId(messageId) && request.auth.uid in existing().memberUids;
+      }
+
+      match /call_signals/{signalId} {
+        allow get: if isSignedIn() && isValidRoomId(roomId) && isValidId(signalId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+        allow create: if isSignedIn() &&
+                         isValidRoomId(roomId) &&
+                         isValidId(signalId) &&
+                         isNotBanned() &&
+                         isValidCallSignal(incoming(), roomId) &&
+                         exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+                         request.auth.uid in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids &&
+                         incoming().memberUids == get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids;
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidRoomId(roomId) && isValidId(signalId) && request.auth.uid in existing().memberUids;
+      }
+    }
+  }
+}

@@ -1,0 +1,857 @@
+package com.example.ui.room
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.EmojiEvents
+import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.QuestionAnswer
+import androidx.compose.material.icons.filled.Quiz
+import androidx.compose.material.icons.filled.Spellcheck
+import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.filled.ViewModule
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.data.CatalogGame
+import com.example.data.PrivateRoom
+
+@Composable
+fun GamesTab(
+    room: PrivateRoom,
+    currentUserId: String,
+    catalogGames: List<CatalogGame>,
+    onProposeGame: (String) -> Unit,
+    onProposeCustomGame: (CatalogGame) -> Unit,
+    onAcceptOrStartGame: () -> Unit,
+    onCloseOrDeclineGame: () -> Unit,
+    onTicTacToeMove: (Int) -> Unit,
+    onConnectFourMove: (Int) -> Unit,
+    onRpsChoice: (String) -> Unit,
+    onAdvanceTruthOrDare: (Boolean) -> Unit,
+    onSubmitQuizOption: (Int) -> Unit,
+    onSubmitWordScrambleGuess: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val game = room.game
+    val partnerName = room.partnerNameFor(currentUserId) ?: "Partner"
+    val videoActive = room.call.callStatus == "ACTIVE" && (room.call.callType == "VIDEO" || room.call.cameraOn)
+    val resolvedTitle = gameTitle(game.gameType, game.board, catalogGames)
+    val isMyTurnOrSolo = room.partnerUidFor(currentUserId) == null || game.turnUid == currentUserId
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        when (game.gameStatus) {
+            "IDLE" -> {
+                Text(
+                    text = "Play Inside Your Room",
+                    style = MaterialTheme.typography.headlineMedium,
+                )
+                Text(
+                    text = "Games open right here in your shared room while compact music and call controls stay available above.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                if (videoActive) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "Video call active: accepting a game pauses video while keeping voice running, and automatically resumes video after the game ends.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
+                }
+
+                if (catalogGames.isNotEmpty()) {
+                    Text(
+                        text = "From Admin Studio (${catalogGames.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    catalogGames.forEach { cg ->
+                        val icon = when (cg.templateType) {
+                            "COUPLE_QUIZ" -> Icons.Filled.Quiz
+                            "WORD_SCRAMBLE" -> Icons.Filled.Spellcheck
+                            else -> Icons.Filled.QuestionAnswer
+                        }
+                        val subtitle = cg.description.ifBlank {
+                            "${cg.templateType.replace('_', ' ')} • ${cg.prompts.size} rounds"
+                        }
+                        GameChoiceCard(
+                            title = cg.title,
+                            subtitle = subtitle,
+                            icon = icon,
+                            onClick = { onProposeCustomGame(cg) },
+                            testTag = "propose_custom_game_${cg.gameId}",
+                        )
+                    }
+                    Text(
+                        text = "Classic Room Games",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onBackground,
+                    )
+                }
+
+                GameChoiceCard(
+                    title = "Tic-Tac-Toe",
+                    subtitle = "Fast 3x3 synced duel inside your room",
+                    icon = Icons.Filled.GridOn,
+                    onClick = { onProposeGame("TIC_TAC_TOE") },
+                    testTag = "propose_ttt_button",
+                )
+                GameChoiceCard(
+                    title = "Connect Four",
+                    subtitle = "6x7 strategic disc drop for two",
+                    icon = Icons.Filled.ViewModule,
+                    onClick = { onProposeGame("CONNECT_FOUR") },
+                    testTag = "propose_c4_button",
+                )
+                GameChoiceCard(
+                    title = "Rock • Paper • Scissors",
+                    subtitle = "Best-of-5 quick simultaneous showdown",
+                    icon = Icons.Filled.SportsEsports,
+                    onClick = { onProposeGame("RPS_DUEL") },
+                    testTag = "propose_rps_button",
+                )
+
+                if (game.playerOneScore > 0 || game.playerTwoScore > 0) {
+                    ScoreCard(room = room, currentUserId = currentUserId)
+                }
+            }
+
+            "CHALLENGE" -> {
+                val iProposed = game.proposedByUid == currentUserId
+                Card(
+                    shape = RoundedCornerShape(24.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainer
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SportsEsports,
+                            contentDescription = "Game challenge",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(44.dp),
+                        )
+                        Text(
+                            text = resolvedTitle,
+                            style = MaterialTheme.typography.headlineMedium,
+                            textAlign = TextAlign.Center,
+                        )
+                        Text(
+                            text = if (iProposed) {
+                                "Challenge sent to $partnerName. You can also start right away if you're testing solo."
+                            } else {
+                                "${game.proposedByName} invited you to play $resolvedTitle!"
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                        )
+                        if (videoActive) {
+                            Text(
+                                text = "Starting pauses video while keeping your voice call active.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = onCloseOrDeclineGame,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("decline_game_button"),
+                            ) {
+                                Text("Cancel")
+                            }
+                            Button(
+                                onClick = onAcceptOrStartGame,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("accept_game_button"),
+                            ) {
+                                Text(if (iProposed) "Start Now" else "Accept")
+                            }
+                        }
+                    }
+                }
+            }
+
+            "ACTIVE", "FINISHED" -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = resolvedTitle,
+                            style = MaterialTheme.typography.titleLarge,
+                        )
+                        val turnLabel = when {
+                            game.gameStatus == "FINISHED" -> when (game.winnerUid) {
+                                "DRAW" -> "Match ended in a draw!"
+                                currentUserId -> "You won this round!"
+                                else -> "$partnerName won this round!"
+                            }
+                            room.partnerUidFor(currentUserId) == null -> "Your move (Solo test mode)"
+                            game.turnUid == currentUserId -> "Your turn"
+                            else -> "Waiting for $partnerName..."
+                        }
+                        Text(
+                            text = turnLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    IconButton(
+                        onClick = onCloseOrDeclineGame,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("close_active_game_button"),
+                    ) {
+                        Icon(Icons.Filled.Close, contentDescription = "Exit game")
+                    }
+                }
+
+                when (game.gameType) {
+                    "TIC_TAC_TOE" -> TicTacToeBoard(
+                        board = game.board,
+                        enabled = game.gameStatus == "ACTIVE" && isMyTurnOrSolo,
+                        onCellClick = onTicTacToeMove,
+                    )
+                    "CONNECT_FOUR" -> ConnectFourBoard(
+                        board = game.board,
+                        enabled = game.gameStatus == "ACTIVE" && isMyTurnOrSolo,
+                        onColumnClick = onConnectFourMove,
+                    )
+                    "RPS_DUEL" -> RpsDuelBoard(
+                        board = game.board,
+                        isPlayerOne = currentUserId == room.memberOneUid,
+                        isActive = game.gameStatus == "ACTIVE",
+                        onChoice = onRpsChoice,
+                    )
+                    "TRUTH_OR_DARE" -> TruthOrDareBoard(
+                        board = game.board,
+                        catalogGames = catalogGames,
+                        enabled = game.gameStatus == "ACTIVE" && isMyTurnOrSolo,
+                        onAdvance = onAdvanceTruthOrDare,
+                    )
+                    "COUPLE_QUIZ" -> CoupleQuizBoard(
+                        board = game.board,
+                        catalogGames = catalogGames,
+                        enabled = game.gameStatus == "ACTIVE" && isMyTurnOrSolo,
+                        onSelectOption = onSubmitQuizOption,
+                    )
+                    "WORD_SCRAMBLE" -> WordScrambleBoard(
+                        board = game.board,
+                        catalogGames = catalogGames,
+                        enabled = game.gameStatus == "ACTIVE" && isMyTurnOrSolo,
+                        onSubmitGuess = onSubmitWordScrambleGuess,
+                    )
+                }
+
+                ScoreCard(room = room, currentUserId = currentUserId)
+
+                if (game.gameStatus == "FINISHED") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = onCloseOrDeclineGame,
+                            modifier = Modifier.weight(1f).height(48.dp),
+                        ) {
+                            Text("Back to Games")
+                        }
+                        Button(
+                            onClick = onAcceptOrStartGame,
+                            modifier = Modifier.weight(1f).height(48.dp).testTag("play_again_button"),
+                        ) {
+                            Text("Play Again")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GameChoiceCard(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    testTag: String,
+) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(
+                1.dp,
+                MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
+                RoundedCornerShape(20.dp),
+            )
+            .clip(RoundedCornerShape(20.dp))
+            .clickable { onClick() }
+            .minimumInteractiveComponentSize()
+            .testTag(testTag),
+    ) {
+        Row(
+            modifier = Modifier.padding(18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(14.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = title,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleMedium)
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Text(
+                text = "Play",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TicTacToeBoard(
+    board: String,
+    enabled: Boolean,
+    onCellClick: (Int) -> Unit,
+) {
+    val cells = board.padEnd(9, '.')
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        for (r in 0..2) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                for (c in 0..2) {
+                    val idx = r * 3 + c
+                    val ch = cells[idx]
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .weight(1f)
+                            .aspectRatio(1f)
+                            .clip(RoundedCornerShape(18.dp))
+                            .clickable(enabled = enabled && ch == '.') { onCellClick(idx) }
+                            .testTag("ttt_cell_$idx"),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = if (ch == '.') "" else ch.toString(),
+                                fontSize = 34.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (ch == 'X') MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.secondary,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ConnectFourBoard(
+    board: String,
+    enabled: Boolean,
+    onColumnClick: (Int) -> Unit,
+) {
+    val cells = board.padEnd(42, '.')
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(20.dp))
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        for (r in 0 until 6) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for (c in 0 until 7) {
+                    val ch = cells[r * 7 + c]
+                    val discColor = when (ch) {
+                        'R' -> MaterialTheme.colorScheme.secondary
+                        'Y' -> MaterialTheme.colorScheme.primary
+                        else -> MaterialTheme.colorScheme.background.copy(alpha = 0.7f)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .aspectRatio(1f)
+                            .clip(CircleShape)
+                            .background(discColor)
+                            .clickable(enabled = enabled) { onColumnClick(c) }
+                            .testTag("c4_col_$c"),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RpsDuelBoard(
+    board: String,
+    isPlayerOne: Boolean,
+    isActive: Boolean,
+    onChoice: (String) -> Unit,
+) {
+    val parts = board.split("|")
+    val round = parts.getOrNull(0) ?: "1"
+    val s1 = parts.getOrNull(1) ?: "0"
+    val s2 = parts.getOrNull(2) ?: "0"
+    val c1 = parts.getOrNull(3) ?: "-"
+    val c2 = parts.getOrNull(4) ?: "-"
+    val myChoice = if (isPlayerOne) c1 else c2
+
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Text("Round $round of 5 (First to 3)", style = MaterialTheme.typography.titleMedium)
+            Text(
+                text = "Round Score: $s1 — $s2",
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            if (myChoice != "-" && isActive) {
+                Text(
+                    text = "You locked in ${rpsLabel(myChoice)}. Waiting for partner...",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                listOf("R" to "Rock", "P" to "Paper", "S" to "Scissors").forEach { (code, label) ->
+                    Button(
+                        onClick = { onChoice(code) },
+                        enabled = isActive && myChoice == "-",
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(50.dp)
+                            .testTag("rps_$code"),
+                    ) {
+                        Text(label)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TruthOrDareBoard(
+    board: String,
+    catalogGames: List<CatalogGame>,
+    enabled: Boolean,
+    onAdvance: (Boolean) -> Unit,
+) {
+    val parts = board.split("|")
+    val gameId = parts.getOrNull(0).orEmpty()
+    val idx = parts.getOrNull(1)?.toIntOrNull() ?: 0
+    val cg = catalogGames.firstOrNull { it.gameId == gameId }
+    val rawItem = cg?.prompts?.getOrNull(idx)
+    val fields = rawItem?.split("||").orEmpty()
+    val kind = fields.getOrNull(0)?.uppercase() ?: "CARD"
+    val promptText = fields.getOrNull(1) ?: "Waiting for game card..."
+
+    Card(
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (kind == "DARE") MaterialTheme.colorScheme.secondaryContainer
+                    else MaterialTheme.colorScheme.primaryContainer,
+                ) {
+                    Text(
+                        text = kind,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (kind == "DARE") MaterialTheme.colorScheme.onSecondaryContainer
+                        else MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    )
+                }
+                Text(
+                    text = "Card ${idx + 1} / ${(cg?.prompts?.size ?: 1).coerceAtLeast(1)}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Text(
+                text = promptText,
+                style = MaterialTheme.typography.titleLarge,
+                textAlign = TextAlign.Center,
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                OutlinedButton(
+                    onClick = { onAdvance(false) },
+                    enabled = enabled,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("tod_skip_button"),
+                ) {
+                    Text("Skip")
+                }
+                Button(
+                    onClick = { onAdvance(true) },
+                    enabled = enabled,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("tod_complete_button"),
+                ) {
+                    Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.size(6.dp))
+                    Text("Done (+1)")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CoupleQuizBoard(
+    board: String,
+    catalogGames: List<CatalogGame>,
+    enabled: Boolean,
+    onSelectOption: (Int) -> Unit,
+) {
+    val parts = board.split("|")
+    val gameId = parts.getOrNull(0).orEmpty()
+    val idx = parts.getOrNull(1)?.toIntOrNull() ?: 0
+    val status = parts.getOrNull(2).orEmpty()
+    val cg = catalogGames.firstOrNull { it.gameId == gameId }
+    val rawItem = cg?.prompts?.getOrNull(idx)
+    val fields = rawItem?.split("||").orEmpty()
+    val question = fields.getOrNull(0) ?: "Loading question..."
+    val options = listOf(
+        fields.getOrNull(1).orEmpty(),
+        fields.getOrNull(2).orEmpty(),
+        fields.getOrNull(3).orEmpty(),
+    )
+
+    Card(
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Question ${idx + 1} / ${(cg?.prompts?.size ?: 1).coerceAtLeast(1)}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                if (status == "CORRECT" || status == "MISSED") {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (status == "CORRECT") MaterialTheme.colorScheme.tertiary.copy(alpha = 0.2f)
+                        else MaterialTheme.colorScheme.error.copy(alpha = 0.18f),
+                    ) {
+                        Text(
+                            text = if (status == "CORRECT") "Last: Correct (+1)" else "Last: Missed",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (status == "CORRECT") MaterialTheme.colorScheme.tertiary
+                            else MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = question,
+                style = MaterialTheme.typography.titleLarge,
+            )
+
+            val labels = listOf("A", "B", "C")
+            options.forEachIndexed { optIdx, text ->
+                if (text.isNotBlank()) {
+                    OutlinedButton(
+                        onClick = { onSelectOption(optIdx) },
+                        enabled = enabled,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("quiz_opt_$optIdx"),
+                    ) {
+                        Text("${labels[optIdx]}. $text")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WordScrambleBoard(
+    board: String,
+    catalogGames: List<CatalogGame>,
+    enabled: Boolean,
+    onSubmitGuess: (String) -> Unit,
+) {
+    val parts = board.split("|")
+    val gameId = parts.getOrNull(0).orEmpty()
+    val idx = parts.getOrNull(1)?.toIntOrNull() ?: 0
+    val scrambled = parts.getOrNull(2).orEmpty()
+    val cg = catalogGames.firstOrNull { it.gameId == gameId }
+    val rawItem = cg?.prompts?.getOrNull(idx)
+    val hint = rawItem?.split("||")?.getOrNull(1) ?: "Unscramble the letters"
+
+    var guess by remember(board) { mutableStateOf("") }
+    LaunchedEffect(board) {
+        guess = ""
+    }
+
+    Card(
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "Word ${idx + 1} / ${(cg?.prompts?.size ?: 1).coerceAtLeast(1)}",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(
+                    text = scrambled.toCharArray().joinToString(" "),
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.padding(vertical = 18.dp, horizontal = 12.dp),
+                )
+            }
+            Text(
+                text = "Hint: $hint",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            OutlinedTextField(
+                value = guess,
+                onValueChange = { guess = it },
+                enabled = enabled,
+                label = { Text("Your Answer") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("word_scramble_input"),
+            )
+            Button(
+                onClick = { onSubmitGuess(guess) },
+                enabled = enabled && guess.isNotBlank(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("word_scramble_submit"),
+            ) {
+                Text("Submit Guess")
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScoreCard(room: PrivateRoom, currentUserId: String) {
+    val g = room.game
+    val p1Name = if (room.memberOneUid == currentUserId) "You" else room.memberOneName
+    val p2Name = when {
+        room.memberTwoUid == currentUserId -> "You"
+        !room.memberTwoName.isNullOrBlank() -> room.memberTwoName
+        else -> "Partner"
+    }
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier.padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.EmojiEvents,
+                    contentDescription = "Scoreboard",
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                Text("Room Wins", style = MaterialTheme.typography.titleMedium)
+            }
+            Text(
+                text = "$p1Name ${g.playerOneScore} : ${g.playerTwoScore} $p2Name",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
+    }
+}
+
+private fun gameTitle(type: String, board: String, catalogGames: List<CatalogGame>): String {
+    if (type in listOf("COUPLE_QUIZ", "TRUTH_OR_DARE", "WORD_SCRAMBLE")) {
+        val gameId = board.substringBefore("|")
+        val found = catalogGames.firstOrNull { it.gameId == gameId }?.title
+        if (!found.isNullOrBlank()) return found
+    }
+    return when (type) {
+        "TIC_TAC_TOE" -> "Tic-Tac-Toe"
+        "CONNECT_FOUR" -> "Connect Four"
+        "RPS_DUEL" -> "Rock • Paper • Scissors"
+        "COUPLE_QUIZ" -> "Custom Quiz"
+        "TRUTH_OR_DARE" -> "Truth or Dare"
+        "WORD_SCRAMBLE" -> "Word Scramble"
+        else -> "In-Room Game"
+    }
+}
+
+private fun rpsLabel(code: String): String = when (code) {
+    "R" -> "Rock"
+    "P" -> "Paper"
+    "S" -> "Scissors"
+    else -> "-"
+}

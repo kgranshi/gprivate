@@ -1,0 +1,6 @@
+{
+  "name": "G Private Room",
+  "description": "A private shared room for two authorized members with unified chat, calls, shared music, games, themes, and instant room reset.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

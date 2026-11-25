@@ -1,0 +1,256 @@
+{
+  "entities": {
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized admin record checked by security rules.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "addedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "addedByUid", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile scoped to owner and admin moderation.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "friendCode": { "type": "string" },
+        "activeRoomId": { "type": "string" },
+        "banned": { "type": "boolean" },
+        "banReason": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "friendCode", "createdAt", "updatedAt"]
+    },
+    "CatalogTrack": {
+      "title": "CatalogTrack",
+      "description": "Admin-published MP3 music track playable inside any Private Room.",
+      "type": "object",
+      "properties": {
+        "trackId": { "type": "string" },
+        "title": { "type": "string" },
+        "artist": { "type": "string" },
+        "mood": { "type": "string" },
+        "mp3Url": { "type": "string" },
+        "active": { "type": "boolean" },
+        "addedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["trackId", "title", "artist", "mood", "mp3Url", "active", "addedByUid", "createdAt", "updatedAt"]
+    },
+    "CatalogGame": {
+      "title": "CatalogGame",
+      "description": "Admin-created custom game pack playable inside any Private Room.",
+      "type": "object",
+      "properties": {
+        "gameId": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "templateType": { "type": "string", "enum": ["COUPLE_QUIZ", "TRUTH_OR_DARE", "WORD_SCRAMBLE"] },
+        "prompts": { "type": "array" },
+        "active": { "type": "boolean" },
+        "addedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["gameId", "title", "description", "templateType", "prompts", "active", "addedByUid", "createdAt", "updatedAt"]
+    },
+    "EmailLookup": {
+      "title": "EmailLookup",
+      "description": "Hashed email lookup key for exact friend search without exposing plaintext emails.",
+      "type": "object",
+      "properties": {
+        "emailHash": { "type": "string" },
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "friendCode": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["emailHash", "userId", "displayName", "friendCode", "updatedAt"]
+    },
+    "FriendCodeLookup": {
+      "title": "FriendCodeLookup",
+      "description": "Friend code lookup doc for exact friend search.",
+      "type": "object",
+      "properties": {
+        "friendCode": { "type": "string" },
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["friendCode", "userId", "displayName", "updatedAt"]
+    },
+    "UserPresence": {
+      "title": "UserPresence",
+      "description": "Online presence status shared only with accepted friends.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "online": { "type": "boolean" },
+        "lastSeenMs": { "type": "integer" },
+        "friendUids": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "online", "lastSeenMs", "friendUids", "updatedAt"]
+    },
+    "Friendship": {
+      "title": "Friendship",
+      "description": "Permanent two-user friendship with normal call state and auto-generated Private Room invite state.",
+      "type": "object",
+      "properties": {
+        "memberUids": { "type": "array" },
+        "requesterUid": { "type": "string" },
+        "requesterName": { "type": "string" },
+        "recipientUid": { "type": "string" },
+        "recipientName": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "ACCEPTED"] },
+        "call": { "type": "object" },
+        "privateInviteStatus": { "type": "string", "enum": ["NONE", "PENDING", "ACTIVE"] },
+        "privateInviteByUid": { "type": "string" },
+        "privateInviteByName": { "type": "string" },
+        "privateRoomId": { "type": "string" },
+        "privateAutoKey": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "memberUids", "requesterUid", "requesterName", "recipientUid", "recipientName",
+        "status", "call", "privateInviteStatus", "privateInviteByUid", "privateInviteByName",
+        "privateRoomId", "privateAutoKey", "createdAt", "updatedAt"
+      ]
+    },
+    "FriendMessage": {
+      "title": "FriendMessage",
+      "description": "Standard friend text message where each user may only delete their own messages.",
+      "type": "object",
+      "properties": {
+        "pairId": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "senderName": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "text": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["pairId", "senderUid", "senderName", "memberUids", "text", "createdAt"]
+    },
+    "PrivateRoom": {
+      "title": "PrivateRoom",
+      "description": "Single shared private room for two authorized members with E2EE, music, call, games, themes, and reset.",
+      "type": "object",
+      "properties": {
+        "roomCode": { "type": "string" },
+        "roomName": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "memberOneUid": { "type": "string" },
+        "memberOneName": { "type": "string" },
+        "memberTwoUid": { "type": "string" },
+        "memberTwoName": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "passcodeHash": { "type": "string" },
+        "lastJoinVerifier": { "type": "string" },
+        "epoch": { "type": "integer" },
+        "lastResetByUid": { "type": "string" },
+        "themeId": { "type": "string" },
+        "notificationPreviewsEnabled": { "type": "boolean" },
+        "music": { "type": "object" },
+        "call": { "type": "object" },
+        "game": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "roomCode", "roomName", "ownerUid", "memberOneUid", "memberOneName",
+        "memberUids", "passcodeHash", "epoch", "themeId",
+        "notificationPreviewsEnabled", "music", "call", "game", "createdAt", "updatedAt"
+      ]
+    },
+    "RoomMessage": {
+      "title": "RoomMessage",
+      "description": "End-to-end encrypted message or private image inside the Private Room.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "senderName": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "epoch": { "type": "integer" },
+        "messageType": { "type": "string", "enum": ["TEXT", "IMAGE", "SYSTEM"] },
+        "ciphertext": { "type": "string" },
+        "iv": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["roomId", "senderUid", "senderName", "memberUids", "epoch", "messageType", "ciphertext", "iv", "createdAt"]
+    },
+    "CallSignal": {
+      "title": "CallSignal",
+      "description": "Authenticated WebRTC call signaling event scoped to room members.",
+      "type": "object",
+      "properties": {
+        "roomId": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "signalType": { "type": "string", "enum": ["OFFER", "ANSWER", "ICE", "HANGUP"] },
+        "payload": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["roomId", "senderUid", "memberUids", "signalType", "payload", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Authorized admin records."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profiles readable/updatable by owner and moderated (banned) by admin."
+    },
+    "/catalog_tracks/{trackId}": {
+      "schema": { "$ref": "#/entities/CatalogTrack" },
+      "description": "Admin-managed MP3 tracks available inside Private Rooms."
+    },
+    "/catalog_games/{gameId}": {
+      "schema": { "$ref": "#/entities/CatalogGame" },
+      "description": "Admin-built custom games playable inside Private Rooms."
+    },
+    "/email_lookup/{emailHash}": {
+      "schema": { "$ref": "#/entities/EmailLookup" },
+      "description": "Exact-match SHA-256 email lookup without listing."
+    },
+    "/friend_codes/{friendCode}": {
+      "schema": { "$ref": "#/entities/FriendCodeLookup" },
+      "description": "Exact-match friend code lookup without listing."
+    },
+    "/presence/{userId}": {
+      "schema": { "$ref": "#/entities/UserPresence" },
+      "description": "Online presence visible only to accepted friends."
+    },
+    "/friendships/{pairId}": {
+      "schema": { "$ref": "#/entities/Friendship" },
+      "description": "Permanent friend connection with normal call state and auto-connect Private Room invite."
+    },
+    "/friendships/{pairId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/FriendMessage" },
+      "description": "Normal friend text messages (own-message delete only)."
+    },
+    "/rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/PrivateRoom" },
+      "description": "Shared two-member private room document."
+    },
+    "/rooms/{roomId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/RoomMessage" },
+      "description": "E2EE encrypted messages and private media in the Private Room."
+    },
+    "/rooms/{roomId}/call_signals/{signalId}": {
+      "schema": { "$ref": "#/entities/CallSignal" },
+      "description": "Authenticated WebRTC signaling messages."
+    }
+  }
+}
