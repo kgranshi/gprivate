@@ -1542,6 +1542,22 @@ class RoomViewModel(
         }
     }
 
+    fun updateCustomWallpaper(room: PrivateRoom, url: String) {
+        viewModelScope.launch {
+            _isActionBusy.value = true
+            repository.updateCustomWallpaper(room, url)
+                .onSuccess {
+                    _statusBanner.value = if (url.isBlank()) {
+                        "Private room custom wallpaper cleared."
+                    } else {
+                        "Private room custom wallpaper updated."
+                    }
+                }
+                .onFailure { _actionError.value = it.localizedMessage }
+            _isActionBusy.value = false
+        }
+    }
+
     fun triggerInstantRoomReset(room: PrivateRoom, onResetCompleteSignOut: () -> Unit) {
         viewModelScope.launch {
             _isActionBusy.value = true

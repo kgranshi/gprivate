@@ -48,8 +48,20 @@ service cloud.firestore {
       return id is string && id.size() >= 6 && id.size() <= 32 && id.matches('^[A-Z0-9_\\-]+$');
     }
 
+    function isValidFamilyId(id) {
+      return id is string && id.matches('^FAM[A-Z0-9]{6}$');
+    }
+
+    function isValidUsername(u) {
+      return u is string && u.matches('^[a-z0-9_.]{3,24}$');
+    }
+
     function isHexColor(c) {
       return c is string && c.matches('^#[0-9A-Fa-f]{6}$');
+    }
+
+    function isValidHttpsOrEmpty(url) {
+      return url is string && (url == '' || (url.size() >= 10 && url.size() <= 500 && url.matches('^https://.*$')));
     }
 
     // --- ENTITY VALIDATION HELPERS ---
@@ -63,10 +75,24 @@ service cloud.firestore {
 
     function isValidUserProfile(data) {
       return data.keys().hasAll(['userId', 'displayName', 'friendCode', 'createdAt', 'updatedAt']) &&
-             data.keys().hasOnly(['userId', 'displayName', 'friendCode', 'activeRoomId', 'banned', 'banReason', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly([
+               'userId', 'displayName', 'username', 'email', 'friendCode',
+               'ageVerified18Plus', 'acceptedTerms', 'onboardingCompleted',
+               'avatarBase64', 'passwordSalt', 'passwordHash', 'privatePresenceMode',
+               'activeRoomId', 'banned', 'banReason', 'createdAt', 'updatedAt'
+             ]) &&
              data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             (!('username' in data) || (data.username is string && (data.username == '' || isValidUsername(data.username)))) &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 120)) &&
              data.friendCode is string && data.friendCode.size() >= 6 && data.friendCode.size() <= 32 &&
+             (!('ageVerified18Plus' in data) || data.ageVerified18Plus is bool) &&
+             (!('acceptedTerms' in data) || data.acceptedTerms is bool) &&
+             (!('onboardingCompleted' in data) || data.onboardingCompleted is bool) &&
+             (!('avatarBase64' in data) || (data.avatarBase64 is string && data.avatarBase64.size() <= 40000)) &&
+             (!('passwordSalt' in data) || (data.passwordSalt is string && (data.passwordSalt == '' || data.passwordSalt.size() == 32))) &&
+             (!('passwordHash' in data) || (data.passwordHash is string && (data.passwordHash == '' || data.passwordHash.size() == 64))) &&
+             (!('privatePresenceMode' in data) || data.privatePresenceMode in ['BUSY', 'OFFLINE']) &&
              (!('activeRoomId' in data) || (data.activeRoomId is string && data.activeRoomId.size() <= 32)) &&
              (!('banned' in data) || data.banned is bool) &&
              (!('banReason' in data) || (data.banReason is string && data.banReason.size() <= 240)) &&
@@ -74,15 +100,26 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidUsernameClaim(data, username) {
+      return data.keys().hasAll(['username', 'userId', 'displayName', 'friendCode', 'updatedAt']) &&
+             data.keys().hasOnly(['username', 'userId', 'displayName', 'friendCode', 'updatedAt']) &&
+             data.username == username &&
+             data.userId is string && data.userId == request.auth.uid &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             data.friendCode is string && data.friendCode.size() >= 6 && data.friendCode.size() <= 32 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     function isValidCatalogTrack(data, trackId) {
       return data.keys().hasAll(['trackId', 'title', 'artist', 'mood', 'mp3Url', 'active', 'addedByUid', 'createdAt', 'updatedAt']) &&
-             data.keys().hasOnly(['trackId', 'title', 'artist', 'mood', 'mp3Url', 'active', 'addedByUid', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['trackId', 'title', 'artist', 'mood', 'mp3Url', 'audienceScope', 'active', 'addedByUid', 'createdAt', 'updatedAt']) &&
              data.trackId == trackId &&
              data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
              data.artist is string && data.artist.size() >= 1 && data.artist.size() <= 80 &&
              data.mood is string && data.mood.size() >= 1 && data.mood.size() <= 40 &&
              data.mp3Url is string && data.mp3Url.size() >= 10 && data.mp3Url.size() <= 500 &&
              data.mp3Url.matches('^https://.*$') &&
+             (!('audienceScope' in data) || data.audienceScope in ['BOTH', 'FAMILY_ONLY', 'PRIVATE_ADULT']) &&
              data.active is bool &&
              data.addedByUid is string && data.addedByUid.size() >= 1 && data.addedByUid.size() <= 128 &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
@@ -91,7 +128,7 @@ service cloud.firestore {
 
     function isValidCatalogGame(data, gameId) {
       return data.keys().hasAll(['gameId', 'title', 'description', 'templateType', 'prompts', 'active', 'addedByUid', 'createdAt', 'updatedAt']) &&
-             data.keys().hasOnly(['gameId', 'title', 'description', 'templateType', 'prompts', 'active', 'addedByUid', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['gameId', 'title', 'description', 'templateType', 'prompts', 'audienceScope', 'active', 'addedByUid', 'createdAt', 'updatedAt']) &&
              data.gameId == gameId &&
              data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
              data.description is string && data.description.size() >= 1 && data.description.size() <= 240 &&
@@ -104,6 +141,7 @@ service cloud.firestore {
                data.prompts[0].size() <= 500 &&
                data.prompts[0].matches('^https://.*$')
              )) &&
+             (!('audienceScope' in data) || data.audienceScope in ['BOTH', 'FAMILY_ONLY', 'PRIVATE_ADULT']) &&
              data.active is bool &&
              data.addedByUid is string && data.addedByUid.size() >= 1 && data.addedByUid.size() <= 128 &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
@@ -119,7 +157,7 @@ service cloud.firestore {
              ]) &&
              data.keys().hasOnly([
                'themeId', 'name', 'subtitle', 'seasonTag', 'wallpaperUrl', 'ambientEffect',
-               'isDark', 'bgHex', 'bgGlowHex', 'primaryHex', 'secondaryHex',
+               'audienceScope', 'isDark', 'bgHex', 'bgGlowHex', 'primaryHex', 'secondaryHex',
                'myBubbleHex', 'myTextHex', 'partnerBubbleHex', 'partnerTextHex', 'inputBarHex',
                'active', 'addedByUid', 'createdAt', 'updatedAt'
              ]) &&
@@ -127,9 +165,9 @@ service cloud.firestore {
              data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
              data.subtitle is string && data.subtitle.size() >= 1 && data.subtitle.size() <= 80 &&
              data.seasonTag is string && data.seasonTag.size() >= 1 && data.seasonTag.size() <= 24 &&
-             data.wallpaperUrl is string &&
-             (data.wallpaperUrl == '' || (data.wallpaperUrl.size() >= 10 && data.wallpaperUrl.size() <= 500 && data.wallpaperUrl.matches('^https://.*$'))) &&
+             isValidHttpsOrEmpty(data.wallpaperUrl) &&
              data.ambientEffect in ['NONE', 'SPARKLES', 'FESTIVAL_LIGHTS', 'HEARTS', 'SNOW'] &&
+             (!('audienceScope' in data) || data.audienceScope in ['BOTH', 'FAMILY_ONLY', 'PRIVATE_ADULT']) &&
              data.isDark is bool &&
              isHexColor(data.bgHex) &&
              isHexColor(data.bgGlowHex) &&
@@ -167,9 +205,15 @@ service cloud.firestore {
 
     function isValidPresence(data) {
       return data.keys().hasAll(['userId', 'displayName', 'online', 'lastSeenMs', 'friendUids', 'updatedAt']) &&
-             data.keys().hasOnly(['userId', 'displayName', 'online', 'lastSeenMs', 'friendUids', 'mood', 'typingToId', 'typingAtMs', 'updatedAt']) &&
+             data.keys().hasOnly([
+               'userId', 'displayName', 'username', 'avatarBase64', 'activityStatus',
+               'online', 'lastSeenMs', 'friendUids', 'mood', 'typingToId', 'typingAtMs', 'updatedAt'
+             ]) &&
              data.userId is string && data.userId == request.auth.uid &&
              data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             (!('username' in data) || (data.username is string && data.username.size() <= 24)) &&
+             (!('avatarBase64' in data) || (data.avatarBase64 is string && data.avatarBase64.size() <= 40000)) &&
+             (!('activityStatus' in data) || data.activityStatus in ['', 'PRIVATE']) &&
              data.online is bool &&
              data.lastSeenMs is int && data.lastSeenMs >= 0 &&
              data.friendUids is list && data.friendUids.size() <= 50 &&
@@ -177,6 +221,31 @@ service cloud.firestore {
              (!('mood' in data) || (data.mood is string && data.mood.size() <= 40)) &&
              (!('typingToId' in data) || (data.typingToId is string && data.typingToId.size() <= 128)) &&
              (!('typingAtMs' in data) || (data.typingAtMs is int && data.typingAtMs >= 0)) &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidUserReport(data) {
+      return data.keys().hasAll([
+               'reporterUid', 'reporterName', 'reportedUid', 'reportedName',
+               'pairId', 'reason', 'details', 'status', 'reviewedByUid',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'reporterUid', 'reporterName', 'reportedUid', 'reportedName',
+               'pairId', 'reason', 'details', 'status', 'reviewedByUid',
+               'createdAt', 'updatedAt'
+             ]) &&
+             data.reporterUid is string && data.reporterUid.size() >= 1 && data.reporterUid.size() <= 128 &&
+             data.reporterName is string && data.reporterName.size() >= 1 && data.reporterName.size() <= 60 &&
+             data.reportedUid is string && data.reportedUid.size() >= 1 && data.reportedUid.size() <= 128 &&
+             data.reportedUid != data.reporterUid &&
+             data.reportedName is string && data.reportedName.size() >= 1 && data.reportedName.size() <= 60 &&
+             data.pairId is string && data.pairId.size() <= 128 &&
+             data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 80 &&
+             data.details is string && data.details.size() <= 500 &&
+             data.status in ['OPEN', 'RESOLVED', 'DISMISSED'] &&
+             data.reviewedByUid is string && data.reviewedByUid.size() <= 128 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
@@ -209,7 +278,7 @@ service cloud.firestore {
              ]) &&
              data.keys().hasOnly([
                'memberUids', 'requesterUid', 'requesterName', 'recipientUid', 'recipientName',
-               'status', 'call', 'privateInviteStatus', 'privateInviteByUid',
+               'status', 'isAdminSupport', 'call', 'privateInviteStatus', 'privateInviteByUid',
                'privateInviteByName', 'privateRoomId', 'privateAutoKey',
                'createdAt', 'updatedAt'
              ]) &&
@@ -222,6 +291,7 @@ service cloud.firestore {
              data.requesterName is string && data.requesterName.size() >= 1 && data.requesterName.size() <= 60 &&
              data.recipientName is string && data.recipientName.size() >= 1 && data.recipientName.size() <= 60 &&
              data.status in ['PENDING', 'ACCEPTED'] &&
+             (!('isAdminSupport' in data) || data.isAdminSupport is bool) &&
              isValidCallState(data.call) &&
              data.privateInviteStatus in ['NONE', 'PENDING', 'ACTIVE'] &&
              data.privateInviteByUid is string && data.privateInviteByUid.size() <= 128 &&
@@ -325,7 +395,7 @@ service cloud.firestore {
              data.keys().hasOnly([
                'roomCode', 'roomName', 'ownerUid', 'memberOneUid', 'memberOneName',
                'memberTwoUid', 'memberTwoName', 'memberUids', 'passcodeHash',
-               'lastJoinVerifier', 'epoch', 'lastResetByUid', 'themeId',
+               'lastJoinVerifier', 'epoch', 'lastResetByUid', 'themeId', 'customWallpaperUrl',
                'notificationPreviewsEnabled', 'music', 'watch', 'call', 'game',
                'createdAt', 'updatedAt'
              ]) &&
@@ -345,6 +415,7 @@ service cloud.firestore {
              (!('lastResetByUid' in data) || (data.lastResetByUid is string && data.lastResetByUid.size() <= 128)) &&
              data.themeId is string && data.themeId.size() >= 1 && data.themeId.size() <= 64 &&
              data.themeId.matches('^[A-Za-z0-9_\\-]+$') &&
+             (!('customWallpaperUrl' in data) || isValidHttpsOrEmpty(data.customWallpaperUrl)) &&
              data.notificationPreviewsEnabled is bool &&
              isValidMusicState(data.music) &&
              (!('watch' in data) || isValidWatchState(data.watch)) &&
@@ -430,11 +501,82 @@ service cloud.firestore {
              (data.turnUrls.size() == 0 || data.turnUrls[0] is string) &&
              data.turnUsername is string && data.turnUsername.size() <= 256 &&
              data.turnCredential is string && data.turnCredential.size() <= 256 &&
-             data.meteredApiUrl is string && data.meteredApiUrl.size() <= 500 &&
-             (data.meteredApiUrl == '' || data.meteredApiUrl.matches('^https://.*$')) &&
+             isValidHttpsOrEmpty(data.meteredApiUrl) &&
              data.usePublicOpenRelay is bool &&
              data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSupportAdminConfig(data) {
+      return data.keys().hasAll(['configId', 'adminUid', 'displayName', 'updatedAt']) &&
+             data.keys().hasOnly(['configId', 'adminUid', 'displayName', 'updatedAt']) &&
+             data.configId == 'support_admin' &&
+             data.adminUid is string && data.adminUid.size() >= 1 && data.adminUid.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidFamilyRoom(data, familyId) {
+      return data.keys().hasAll([
+               'roomCode', 'roomName', 'ownerUid', 'memberUids', 'memberNames',
+               'themeId', 'music', 'game', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'roomCode', 'roomName', 'ownerUid', 'memberUids', 'memberNames',
+               'themeId', 'music', 'game', 'createdAt', 'updatedAt'
+             ]) &&
+             data.roomCode == familyId &&
+             data.roomName is string && data.roomName.size() >= 1 && data.roomName.size() <= 50 &&
+             data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 12 &&
+             data.memberNames is map && data.memberNames.size() >= 1 && data.memberNames.size() <= 12 &&
+             data.themeId is string && data.themeId.size() >= 1 && data.themeId.size() <= 64 &&
+             data.themeId.matches('^[A-Za-z0-9_\\-]+$') &&
+             isValidMusicState(data.music) &&
+             isValidGameState(data.game) &&
+             data.game.gameType != 'TRUTH_OR_DARE' &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidFamilyMessagePayload(data, familyId) {
+      return data.keys().hasAll(['familyId', 'senderUid', 'senderName', 'memberUids', 'text', 'createdAt']) &&
+             data.keys().hasOnly([
+               'familyId', 'senderUid', 'senderName', 'senderAvatarBase64', 'memberUids', 'text',
+               'messageType', 'replyToId', 'replyPreview', 'reactions',
+               'mediaId', 'chunkCount', 'mimeType', 'durationSec', 'sizeBytes',
+               'createdAt'
+             ]) &&
+             data.familyId == familyId &&
+             data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 &&
+             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60 &&
+             (!('senderAvatarBase64' in data) || (data.senderAvatarBase64 is string && data.senderAvatarBase64.size() <= 40000)) &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 12 &&
+             request.auth.uid in data.memberUids &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 4000 &&
+             (!('messageType' in data) || data.messageType in ['TEXT', 'IMAGE', 'VOICE', 'VIDEO']) &&
+             (!('replyToId' in data) || (data.replyToId is string && data.replyToId.size() <= 128)) &&
+             (!('replyPreview' in data) || (data.replyPreview is string && data.replyPreview.size() <= 160)) &&
+             (!('reactions' in data) || (data.reactions is map && data.reactions.size() <= 12)) &&
+             (!('mediaId' in data) || (data.mediaId is string && data.mediaId.size() <= 128)) &&
+             (!('chunkCount' in data) || (data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 20)) &&
+             (!('mimeType' in data) || (data.mimeType is string && data.mimeType.size() <= 64)) &&
+             (!('durationSec' in data) || (data.durationSec is int && data.durationSec >= 0 && data.durationSec <= 15)) &&
+             (!('sizeBytes' in data) || (data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 5242880)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidFamilyMediaChunk(data, familyId) {
+      return data.keys().hasAll(['familyId', 'mediaId', 'chunkIndex', 'senderUid', 'memberUids', 'data', 'createdAt']) &&
+             data.keys().hasOnly(['familyId', 'mediaId', 'chunkIndex', 'senderUid', 'memberUids', 'data', 'createdAt']) &&
+             data.familyId == familyId &&
+             data.mediaId is string && data.mediaId.size() >= 1 && data.mediaId.size() <= 128 &&
+             data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex <= 20 &&
+             data.senderUid is string && data.senderUid == request.auth.uid &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 12 &&
+             request.auth.uid in data.memberUids &&
+             data.data is string && data.data.size() >= 1 && data.data.size() <= 850000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
     // --- COLLECTION RULES ---
@@ -465,7 +607,12 @@ service cloud.firestore {
                        (
                          (
                            request.auth.uid == userId &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'friendCode', 'activeRoomId', 'updatedAt'])
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'displayName', 'username', 'email',
+                             'ageVerified18Plus', 'acceptedTerms', 'onboardingCompleted',
+                             'avatarBase64', 'passwordSalt', 'passwordHash', 'privatePresenceMode',
+                             'friendCode', 'activeRoomId', 'updatedAt'
+                           ])
                          ) ||
                          (
                            isAdmin() &&
@@ -473,6 +620,44 @@ service cloud.firestore {
                          )
                        );
       allow delete: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+    }
+
+    // Unique @username claim registry (exact-match lookup, non-enumerable)
+    match /usernames/{username} {
+      allow get: if isSignedIn() && isValidUsername(username);
+      allow list: if false;
+      allow create: if isSignedIn() &&
+                       isValidUsername(username) &&
+                       !(username in ['admin', 'g', 'support', 'system', 'moderator']) &&
+                       isNotBanned() &&
+                       isValidUsernameClaim(incoming(), username);
+      allow update: if isSignedIn() &&
+                       isValidUsername(username) &&
+                       isNotBanned() &&
+                       existing().userId == request.auth.uid &&
+                       isValidUsernameClaim(incoming(), username);
+      allow delete: if isSignedIn() && isValidUsername(username) && (existing().userId == request.auth.uid || isAdmin());
+    }
+
+    // User moderation reports submitted by members and reviewed exclusively by Admin
+    match /reports/{reportId} {
+      allow get: if isSignedIn() && isValidId(reportId) && (isAdmin() || existing().reporterUid == request.auth.uid);
+      allow list: if isAdmin();
+      allow create: if isSignedIn() &&
+                       isValidId(reportId) &&
+                       isNotBanned() &&
+                       incoming().reporterUid == request.auth.uid &&
+                       incoming().status == 'OPEN' &&
+                       incoming().reviewedByUid == '' &&
+                       isValidUserReport(incoming());
+      allow update: if isAdmin() &&
+                       isValidId(reportId) &&
+                       isValidUserReport(incoming()) &&
+                       incoming().reporterUid == existing().reporterUid &&
+                       incoming().reportedUid == existing().reportedUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedByUid', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(reportId);
     }
 
     // Admin-published MP3 songs
@@ -523,15 +708,22 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(themeId);
     }
 
-    // Admin-configured Free TURN / ICE server settings for authenticated users
+    // Admin-configured WebRTC ICE & Official Support Admin ('G') configuration
     match /app_config/{docId} {
-      allow get: if isSignedIn() && docId == 'webrtc_ice' && isNotBanned();
+      allow get: if isSignedIn() && isNotBanned() && docId in ['webrtc_ice', 'support_admin'];
       allow list: if isAdmin();
-      allow create, update: if isAdmin() &&
-                               docId == 'webrtc_ice' &&
-                               incoming().updatedByUid == request.auth.uid &&
-                               isValidWebRtcIceConfig(incoming());
-      allow delete: if isAdmin() && docId == 'webrtc_ice';
+      allow create, update: if isAdmin() && (
+                               (
+                                 docId == 'webrtc_ice' &&
+                                 incoming().updatedByUid == request.auth.uid &&
+                                 isValidWebRtcIceConfig(incoming())
+                               ) ||
+                               (
+                                 docId == 'support_admin' &&
+                                 isValidSupportAdminConfig(incoming())
+                               )
+                             );
+      allow delete: if isAdmin() && docId in ['webrtc_ice', 'support_admin'];
     }
 
     // Exact-match hashed email lookup (non-enumerable, zero plaintext email exposure)
@@ -552,7 +744,7 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidRoomId(friendCode) && (existing().userId == request.auth.uid || isAdmin());
     }
 
-    // Friend-only presence status (online + optional live mood + typing indicator)
+    // Friend-only presence status (online + avatar + activityStatus + mood + typing indicator)
     match /presence/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || request.auth.uid in existing().friendUids || isAdmin());
       allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || request.auth.uid in resource.data.friendUids);
@@ -560,7 +752,7 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
     }
 
-    // Permanent Friendship, Normal Call, and Auto-Connect Private Room Invite
+    // Permanent Friendship, Admin 'G' Auto-Support, Normal Call, and Auto-Connect Private Room Invite
     match /friendships/{pairId} {
       allow get: if isSignedIn() && isValidId(pairId) && (request.auth.uid in existing().memberUids || isAdmin());
       allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
@@ -569,8 +761,19 @@ service cloud.firestore {
                        isNotBanned() &&
                        isValidFriendship(incoming()) &&
                        incoming().requesterUid == request.auth.uid &&
-                       incoming().status == 'PENDING' &&
-                       incoming().privateInviteStatus == 'NONE';
+                       incoming().privateInviteStatus == 'NONE' &&
+                       (
+                         (
+                           incoming().status == 'PENDING' &&
+                           incoming().get('isAdminSupport', false) == false
+                         ) ||
+                         (
+                           incoming().status == 'ACCEPTED' &&
+                           incoming().get('isAdminSupport', false) == true &&
+                           exists(/databases/$(database)/documents/app_config/support_admin) &&
+                           incoming().recipientUid == get(/databases/$(database)/documents/app_config/support_admin).data.adminUid
+                         )
+                       );
       allow update: if isSignedIn() &&
                        isValidId(pairId) &&
                        request.auth.uid in existing().memberUids &&
@@ -580,6 +783,7 @@ service cloud.firestore {
                        incoming().requesterUid == existing().requesterUid &&
                        incoming().recipientUid == existing().recipientUid &&
                        incoming().createdAt == existing().createdAt &&
+                       incoming().get('isAdminSupport', false) == existing().get('isAdminSupport', false) &&
                        (
                          (
                            existing().status == 'PENDING' &&
@@ -589,17 +793,31 @@ service cloud.firestore {
                          ) ||
                          (
                            existing().status == 'ACCEPTED' &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['call', 'updatedAt'])
+                           incoming().diff(existing()).affectedKeys().hasOnly(['call', 'updatedAt']) &&
+                           (
+                             existing().get('isAdminSupport', false) != true ||
+                             isAdmin() ||
+                             existing().call.callStatus != 'IDLE'
+                           )
                          ) ||
                          (
                            existing().status == 'ACCEPTED' &&
+                           existing().get('isAdminSupport', false) != true &&
                            incoming().diff(existing()).affectedKeys().hasOnly([
                              'privateInviteStatus', 'privateInviteByUid', 'privateInviteByName',
                              'privateRoomId', 'privateAutoKey', 'updatedAt'
                            ])
                          )
                        );
-      allow delete: if isSignedIn() && isValidId(pairId) && (request.auth.uid in existing().memberUids || isAdmin());
+      allow delete: if isSignedIn() &&
+                       isValidId(pairId) &&
+                       (
+                         isAdmin() ||
+                         (
+                           request.auth.uid in existing().memberUids &&
+                           existing().get('isAdminSupport', false) != true
+                         )
+                       );
 
       match /messages/{messageId} {
         allow get: if isSignedIn() && isValidId(pairId) && isValidId(messageId) && request.auth.uid in existing().memberUids;
@@ -613,7 +831,12 @@ service cloud.firestore {
                          exists(/databases/$(database)/documents/friendships/$(pairId)) &&
                          request.auth.uid in get(/databases/$(database)/documents/friendships/$(pairId)).data.memberUids &&
                          get(/databases/$(database)/documents/friendships/$(pairId)).data.status == 'ACCEPTED' &&
-                         incoming().memberUids == get(/databases/$(database)/documents/friendships/$(pairId)).data.memberUids;
+                         incoming().memberUids == get(/databases/$(database)/documents/friendships/$(pairId)).data.memberUids &&
+                         (
+                           get(/databases/$(database)/documents/friendships/$(pairId)).data.get('isAdminSupport', false) != true ||
+                           isAdmin() ||
+                           incoming().get('messageType', 'TEXT') == 'TEXT'
+                         );
         allow update: if isSignedIn() &&
                          isValidId(pairId) &&
                          isValidId(messageId) &&
@@ -643,7 +866,11 @@ service cloud.firestore {
                          exists(/databases/$(database)/documents/friendships/$(pairId)) &&
                          request.auth.uid in get(/databases/$(database)/documents/friendships/$(pairId)).data.memberUids &&
                          get(/databases/$(database)/documents/friendships/$(pairId)).data.status == 'ACCEPTED' &&
-                         incoming().memberUids == get(/databases/$(database)/documents/friendships/$(pairId)).data.memberUids;
+                         incoming().memberUids == get(/databases/$(database)/documents/friendships/$(pairId)).data.memberUids &&
+                         (
+                           get(/databases/$(database)/documents/friendships/$(pairId)).data.get('isAdminSupport', false) != true ||
+                           isAdmin()
+                         );
         allow update: if false;
         allow delete: if isSignedIn() &&
                          isValidId(pairId) &&
@@ -663,7 +890,12 @@ service cloud.firestore {
                          exists(/databases/$(database)/documents/friendships/$(pairId)) &&
                          request.auth.uid in get(/databases/$(database)/documents/friendships/$(pairId)).data.memberUids &&
                          get(/databases/$(database)/documents/friendships/$(pairId)).data.status == 'ACCEPTED' &&
-                         incoming().memberUids == get(/databases/$(database)/documents/friendships/$(pairId)).data.memberUids;
+                         incoming().memberUids == get(/databases/$(database)/documents/friendships/$(pairId)).data.memberUids &&
+                         (
+                           get(/databases/$(database)/documents/friendships/$(pairId)).data.get('isAdminSupport', false) != true ||
+                           isAdmin() ||
+                           get(/databases/$(database)/documents/friendships/$(pairId)).data.call.callStatus != 'IDLE'
+                         );
         allow update: if false;
         allow delete: if isSignedIn() && isValidId(pairId) && isValidId(signalId) && request.auth.uid in existing().memberUids;
       }
@@ -672,6 +904,7 @@ service cloud.firestore {
     function canUpdatePrivateRoom(changed) {
       return (!changed.hasAny(['roomName']) || (incoming().roomName is string && incoming().roomName.size() >= 1 && incoming().roomName.size() <= 50)) &&
              (!changed.hasAny(['themeId']) || (incoming().themeId is string && incoming().themeId.size() >= 1 && incoming().themeId.size() <= 64 && incoming().themeId.matches('^[A-Za-z0-9_\\-]+$'))) &&
+             (!changed.hasAny(['customWallpaperUrl']) || isValidHttpsOrEmpty(incoming().customWallpaperUrl)) &&
              (!changed.hasAny(['notificationPreviewsEnabled']) || incoming().notificationPreviewsEnabled is bool) &&
              (!changed.hasAny(['music']) || isValidMusicState(incoming().music)) &&
              (!changed.hasAny(['watch']) || isValidWatchState(incoming().watch)) &&
@@ -682,7 +915,7 @@ service cloud.firestore {
                (
                  incoming().epoch == existing().epoch &&
                  changed.hasOnly([
-                   'roomName', 'themeId', 'notificationPreviewsEnabled',
+                   'roomName', 'themeId', 'customWallpaperUrl', 'notificationPreviewsEnabled',
                    'music', 'watch', 'call', 'game', 'updatedAt'
                  ])
                ) ||
@@ -781,6 +1014,127 @@ service cloud.firestore {
                          incoming().memberUids == get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids;
         allow update: if false;
         allow delete: if isSignedIn() && isValidRoomId(roomId) && isValidId(signalId) && request.auth.uid in existing().memberUids;
+      }
+    }
+
+    // Kid-Safe Multi-Member Family Room (up to 12 members, adult content blocked)
+    match /family_rooms/{familyId} {
+      allow get: if isSignedIn() && isNotBanned() && isValidFamilyId(familyId);
+      allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+
+      allow create: if isSignedIn() &&
+                       isNotBanned() &&
+                       isValidFamilyId(familyId) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       incoming().memberUids.size() == 1 &&
+                       incoming().memberUids[0] == request.auth.uid &&
+                       isValidFamilyRoom(incoming(), familyId);
+
+      allow update: if isSignedIn() &&
+                       isNotBanned() &&
+                       isValidFamilyId(familyId) &&
+                       isValidFamilyRoom(incoming(), familyId) &&
+                       incoming().roomCode == existing().roomCode &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         (
+                           request.auth.uid in existing().memberUids &&
+                           (
+                             incoming().diff(existing()).affectedKeys().hasOnly(['roomName', 'themeId', 'music', 'game', 'updatedAt']) ||
+                             (
+                               incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberNames', 'updatedAt']) &&
+                               !(request.auth.uid in incoming().memberUids) &&
+                               existing().memberUids.hasAll(incoming().memberUids) &&
+                               incoming().memberUids.size() == existing().memberUids.size() - 1
+                             )
+                           )
+                         ) ||
+                         (
+                           !(request.auth.uid in existing().memberUids) &&
+                           existing().memberUids.size() < 12 &&
+                           request.auth.uid in incoming().memberUids &&
+                           incoming().memberUids.hasAll(existing().memberUids) &&
+                           incoming().memberUids.size() == existing().memberUids.size() + 1 &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberNames', 'updatedAt'])
+                         )
+                       );
+
+      allow delete: if isSignedIn() &&
+                       isValidFamilyId(familyId) &&
+                       (
+                         request.auth.uid == existing().ownerUid ||
+                         (request.auth.uid in existing().memberUids && existing().memberUids.size() <= 1)
+                       );
+
+      match /messages/{messageId} {
+        allow get: if isSignedIn() &&
+                      isValidFamilyId(familyId) &&
+                      isValidId(messageId) &&
+                      (
+                        request.auth.uid in existing().memberUids ||
+                        (
+                          exists(/databases/$(database)/documents/family_rooms/$(familyId)) &&
+                          request.auth.uid in get(/databases/$(database)/documents/family_rooms/$(familyId)).data.memberUids
+                        )
+                      );
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+        allow create: if isSignedIn() &&
+                         isValidFamilyId(familyId) &&
+                         isValidId(messageId) &&
+                         isNotBanned() &&
+                         incoming().senderUid == request.auth.uid &&
+                         isValidFamilyMessagePayload(incoming(), familyId) &&
+                         exists(/databases/$(database)/documents/family_rooms/$(familyId)) &&
+                         request.auth.uid in get(/databases/$(database)/documents/family_rooms/$(familyId)).data.memberUids &&
+                         incoming().memberUids == get(/databases/$(database)/documents/family_rooms/$(familyId)).data.memberUids;
+        allow update: if isSignedIn() &&
+                         isValidFamilyId(familyId) &&
+                         isValidId(messageId) &&
+                         isNotBanned() &&
+                         (
+                           request.auth.uid in existing().memberUids ||
+                           (
+                             exists(/databases/$(database)/documents/family_rooms/$(familyId)) &&
+                             request.auth.uid in get(/databases/$(database)/documents/family_rooms/$(familyId)).data.memberUids
+                           )
+                         ) &&
+                         isValidFamilyMessagePayload(incoming(), familyId) &&
+                         incoming().familyId == existing().familyId &&
+                         incoming().senderUid == existing().senderUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['reactions']);
+        allow delete: if isSignedIn() &&
+                         isValidFamilyId(familyId) &&
+                         isValidId(messageId) &&
+                         existing().senderUid == request.auth.uid;
+      }
+
+      match /media_chunks/{chunkId} {
+        allow get: if isSignedIn() &&
+                      isValidFamilyId(familyId) &&
+                      isValidId(chunkId) &&
+                      (
+                        request.auth.uid in existing().memberUids ||
+                        (
+                          exists(/databases/$(database)/documents/family_rooms/$(familyId)) &&
+                          request.auth.uid in get(/databases/$(database)/documents/family_rooms/$(familyId)).data.memberUids
+                        )
+                      );
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+        allow create: if isSignedIn() &&
+                         isValidFamilyId(familyId) &&
+                         isValidId(chunkId) &&
+                         isNotBanned() &&
+                         isValidFamilyMediaChunk(incoming(), familyId) &&
+                         exists(/databases/$(database)/documents/family_rooms/$(familyId)) &&
+                         request.auth.uid in get(/databases/$(database)/documents/family_rooms/$(familyId)).data.memberUids &&
+                         incoming().memberUids == get(/databases/$(database)/documents/family_rooms/$(familyId)).data.memberUids;
+        allow update: if false;
+        allow delete: if isSignedIn() &&
+                         isValidFamilyId(familyId) &&
+                         isValidId(chunkId) &&
+                         existing().senderUid == request.auth.uid;
       }
     }
   }

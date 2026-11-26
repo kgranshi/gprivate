@@ -104,4 +104,27 @@ object RoomCrypto {
         cipher.updateAAD("$roomId|epoch:$epoch".toByteArray(StandardCharsets.UTF_8))
         return cipher.doFinal(ciphertext)
     }
+
+    fun generateSaltHex(): String {
+        val bytes = ByteArray(16)
+        secureRandom.nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    fun hashAppPassword(password: String, saltHex: String): String {
+        val salt = ("GChatVault|$saltHex").toByteArray(StandardCharsets.UTF_8)
+        val spec = PBEKeySpec(password.toCharArray(), salt, 24_000, 256)
+        val factory = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+        val derived = factory.generateSecret(spec).encoded
+        return derived.joinToString("") { "%02x".format(it) }
+    }
+
+    fun verifyAppPassword(password: String, saltHex: String, expectedHashHex: String): Boolean {
+        if (saltHex.isBlank() || expectedHashHex.isBlank()) return false
+        val computed = hashAppPassword(password, saltHex)
+        return MessageDigest.isEqual(
+            computed.toByteArray(StandardCharsets.UTF_8),
+            expectedHashHex.lowercase().toByteArray(StandardCharsets.UTF_8),
+        )
+    }
 }

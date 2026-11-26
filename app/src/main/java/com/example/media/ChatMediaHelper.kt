@@ -197,6 +197,71 @@ object ChatMediaHelper {
         }
     }
 
+    suspend fun compressAvatarBase64(
+        context: Context,
+        uri: Uri,
+        maxRawBytes: Int = 20_000,
+    ): Pair<String, Int>? = withContext(Dispatchers.IO) {
+        try {
+            val raw = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@withContext null
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(raw, 0, raw.size, opts)
+            var sampleSize = 1
+            while ((opts.outWidth / sampleSize) > 256 || (opts.outHeight / sampleSize) > 256) {
+                sampleSize *= 2
+            }
+            val decoded = BitmapFactory.decodeByteArray(
+                raw,
+                0,
+                raw.size,
+                BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            ) ?: return@withContext null
+
+            val maxDim = maxOf(decoded.width, decoded.height).coerceAtLeast(1)
+            val targetMax = 144
+            val scaled = if (maxDim > targetMax) {
+                val scale = targetMax.toFloat() / maxDim.toFloat()
+                Bitmap.createScaledBitmap(
+                    decoded,
+                    (decoded.width * scale).toInt().coerceAtLeast(1),
+                    (decoded.height * scale).toInt().coerceAtLeast(1),
+                    true,
+                ).also {
+                    if (it !== decoded) decoded.recycle()
+                }
+            } else {
+                decoded
+            }
+
+            var quality = 82
+            var result: ByteArray
+            do {
+                val out = ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                result = out.toByteArray()
+                quality -= 10
+            } while (result.size > maxRawBytes && quality >= 22)
+            scaled.recycle()
+
+            if (result.size > 28_000) return@withContext null
+            val b64 = android.util.Base64.encodeToString(result, android.util.Base64.NO_WRAP)
+            b64 to result.size
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun decodeAvatarBitmap(base64: String?): Bitmap? {
+        val clean = base64?.trim().orEmpty()
+        if (clean.isBlank()) return null
+        return try {
+            val bytes = android.util.Base64.decode(clean, android.util.Base64.NO_WRAP)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     suspend fun prepareShortVideo(
         context: Context,
         uri: Uri,

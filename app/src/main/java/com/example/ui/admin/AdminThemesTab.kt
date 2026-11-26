@@ -152,6 +152,7 @@ fun AdminThemesTab(
         seasonTag: String,
         wallpaperUrl: String,
         ambientEffect: String,
+        audienceScope: String,
         isDark: Boolean,
         bgHex: String,
         bgGlowHex: String,
@@ -172,6 +173,7 @@ fun AdminThemesTab(
     var seasonTag by remember { mutableStateOf(defaultSeed.seasonTag) }
     var wallpaperUrl by remember { mutableStateOf("") }
     var ambientEffect by remember { mutableStateOf(defaultSeed.ambientEffect) }
+    var audienceScope by remember { mutableStateOf("BOTH") }
     var isDark by remember { mutableStateOf(defaultSeed.isDark) }
     var bgHex by remember { mutableStateOf(defaultSeed.bgHex) }
     var bgGlowHex by remember { mutableStateOf(defaultSeed.bgGlowHex) }
@@ -394,6 +396,24 @@ fun AdminThemesTab(
                         }
                     }
 
+                    Text("Room Availability (Audience Scope)", style = MaterialTheme.typography.labelMedium)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf(
+                            "BOTH" to "All Rooms",
+                            "FAMILY_ONLY" to "Family Safe Only",
+                            "PRIVATE_ADULT" to "18+ Private Only",
+                        ).forEach { (scopeKey, lbl) ->
+                            FilterChip(
+                                selected = audienceScope == scopeKey,
+                                onClick = { audienceScope = scopeKey },
+                                label = { Text(lbl) },
+                            )
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -424,7 +444,7 @@ fun AdminThemesTab(
                     Button(
                         onClick = {
                             onAddTheme(
-                                name, subtitle, seasonTag, wallpaperUrl, ambientEffect, isDark,
+                                name, subtitle, seasonTag, wallpaperUrl, ambientEffect, audienceScope, isDark,
                                 bgHex, bgGlowHex, primaryHex, secondaryHex,
                                 myBubbleHex, myTextHex, partnerBubbleHex, partnerTextHex, inputBarHex
                             )
@@ -475,8 +495,13 @@ fun AdminThemesTab(
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(theme.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            val scopeLabel = when (theme.audienceScope) {
+                                "FAMILY_ONLY" -> "Family Safe"
+                                "PRIVATE_ADULT" -> "18+ Private"
+                                else -> "All Rooms"
+                            }
                             Text(
-                                text = "${theme.seasonTag} • ${theme.ambientEffect}" +
+                                text = "${theme.seasonTag} • $scopeLabel • ${theme.ambientEffect}" +
                                     if (theme.wallpaperUrl.isNotBlank()) " • Wallpaper" else "",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,

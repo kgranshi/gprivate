@@ -1,0 +1,500 @@
+package com.example.data
+
+import android.content.Context
+import android.util.Base64
+import com.example.R
+import com.example.media.ChatMediaLimits
+import com.google.firebase.Firebase
+import com.google.firebase.Timestamp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+import java.security.SecureRandom
+
+class FamilyRepository(
+    private val db: FirebaseFirestore,
+    private val auth: FirebaseAuth = Firebase.auth,
+) {
+    constructor(context: Context) : this(
+        FirebaseFirestore.getInstance(
+            context.applicationContext.getString(R.string.firestore_database_id)
+        )
+    )
+
+    private val random = SecureRandom()
+
+    private fun requireUserId(): String {
+        return auth.currentUser?.uid
+            ?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("User must be signed in with Google.")
+    }
+
+    fun observeMyFamilyRooms(uid: String): Flow<List<FamilyRoom>> = flow {
+        if (uid.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "family_rooms"
+        emitAll(
+            db.collection(path)
+                .whereArrayContains("memberUids", uid)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        FamilyRoom::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val toLog = firestoreError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    emit(emptyList())
+                }
+        )
+    }
+
+    fun observeFamilyMessages(familyId: String, uid: String): Flow<List<FamilyMessage>> = flow {
+        if (familyId.isBlank() || uid.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "family_rooms/$familyId/messages"
+        emitAll(
+            db.collection("family_rooms").document(familyId).collection("messages")
+                .whereArrayContains("memberUids", uid)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        FamilyMessage::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedBy { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val toLog = firestoreError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    emit(emptyList())
+                }
+        )
+    }
+
+    suspend fun createFamilyRoom(roomName: String, myDisplayName: String): Result<FamilyRoom> {
+        val cleanName = roomName.trim().ifBlank { "Family Room" }.take(50)
+        val roomCode = generateFamilyCode()
+        val path = "family_rooms/$roomCode"
+        return try {
+            val uid = requireUserId()
+            val safeMyName = myDisplayName.trim().ifBlank { "Member" }.take(60)
+            val defaultTrack = BuiltInTracks.all.first()
+            val music = MusicState(
+                trackId = defaultTrack.id,
+                trackTitle = defaultTrack.title,
+                artist = defaultTrack.artist,
+                playing = false,
+                positionSec = 0L,
+                updatedByUid = uid,
+                updatedByName = safeMyName,
+            )
+            val game = GameState()
+            val members = listOf(uid)
+            val names = mapOf(uid to safeMyName)
+            db.collection("family_rooms").document(roomCode).set(
+                mapOf(
+                    "roomCode" to roomCode,
+                    "roomName" to cleanName,
+                    "ownerUid" to uid,
+                    "memberUids" to members,
+                    "memberNames" to names,
+                    "themeId" to "MIDNIGHT_OBSIDIAN",
+                    "music" to music.toMap(),
+                    "game" to game.toMap(),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(
+                FamilyRoom(
+                    id = roomCode,
+                    roomCode = roomCode,
+                    roomName = cleanName,
+                    ownerUid = uid,
+                    memberUids = members,
+                    memberNames = names,
+                    themeId = "MIDNIGHT_OBSIDIAN",
+                    music = music,
+                    game = game,
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun joinFamilyRoomByCode(rawCode: String, myDisplayName: String): Result<String> {
+        val code = rawCode.trim().uppercase()
+        val path = "family_rooms/$code"
+        return try {
+            val uid = requireUserId()
+            require(code.matches(Regex("^FAM[A-Z0-9]{6}$"))) {
+                "Enter a valid Family Code (e.g. FAM123ABC)."
+            }
+            val safeMyName = myDisplayName.trim().ifBlank { "Member" }.take(60)
+            val ref = db.collection("family_rooms").document(code)
+            db.runTransaction { tx ->
+                val snap = tx.get(ref)
+                if (!snap.exists()) {
+                    throw IllegalArgumentException("No Family Room found with code $code.")
+                }
+                val currentMembers = (snap.get("memberUids") as? List<*>)
+                    ?.filterIsInstance<String>()
+                    ?.toMutableList() ?: mutableListOf()
+                if (uid in currentMembers) {
+                    return@runTransaction code
+                }
+                if (currentMembers.size >= 12) {
+                    throw IllegalStateException("Family Room already has the maximum 12 members.")
+                }
+                currentMembers.add(uid)
+                val existingNames = (snap.get("memberNames") as? Map<*, *>)
+                    ?.entries
+                    ?.mapNotNull { (k, v) -> if (k is String && v is String) k to v else null }
+                    ?.toMap()
+                    ?.toMutableMap() ?: mutableMapOf()
+                existingNames[uid] = safeMyName
+
+                tx.update(
+                    ref,
+                    mapOf(
+                        "memberUids" to currentMembers,
+                        "memberNames" to existingNames,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                )
+                code
+            }.await()
+            Result.success(code)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun leaveFamilyRoom(room: FamilyRoom): Result<Unit> {
+        val path = "family_rooms/${room.roomCode}"
+        return try {
+            val uid = requireUserId()
+            require(uid in room.memberUids) { "You are not a member of this Family Room." }
+            val nextMembers = room.memberUids.filter { it != uid }
+            if (nextMembers.isEmpty() || uid == room.ownerUid) {
+                db.collection("family_rooms").document(room.roomCode).delete().await()
+            } else {
+                val nextNames = room.memberNames.toMutableMap().apply { remove(uid) }
+                db.collection("family_rooms").document(room.roomCode).update(
+                    mapOf(
+                        "memberUids" to nextMembers,
+                        "memberNames" to nextNames,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun sendFamilyMessage(
+        room: FamilyRoom,
+        text: String,
+        myDisplayName: String,
+        myAvatarBase64: String,
+        replyToId: String = "",
+        replyPreview: String = "",
+    ): Result<Unit> {
+        val path = "family_rooms/${room.roomCode}/messages"
+        return try {
+            val uid = requireUserId()
+            require(uid in room.memberUids) { "Join the Family Room first." }
+            val cleanText = text.trim()
+            require(cleanText.isNotEmpty()) { "Message cannot be empty." }
+            db.collection("family_rooms").document(room.roomCode).collection("messages").document().set(
+                mapOf(
+                    "familyId" to room.roomCode,
+                    "senderUid" to uid,
+                    "senderName" to myDisplayName.trim().ifBlank { "Member" }.take(60),
+                    "senderAvatarBase64" to myAvatarBase64.take(40_000),
+                    "memberUids" to room.memberUids,
+                    "text" to cleanText.take(4000),
+                    "messageType" to "TEXT",
+                    "replyToId" to replyToId.trim().take(128),
+                    "replyPreview" to replyPreview.trim().take(160),
+                    "reactions" to emptyMap<String, String>(),
+                    "mediaId" to "",
+                    "chunkCount" to 0,
+                    "mimeType" to "",
+                    "durationSec" to 0,
+                    "sizeBytes" to 0L,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun sendFamilyMediaMessage(
+        room: FamilyRoom,
+        myDisplayName: String,
+        myAvatarBase64: String,
+        messageType: String,
+        rawBytes: ByteArray,
+        mimeType: String,
+        durationSec: Int = 0,
+        replyToId: String = "",
+        replyPreview: String = "",
+    ): Result<Unit> {
+        val path = "family_rooms/${room.roomCode}/messages"
+        return try {
+            val uid = requireUserId()
+            require(uid in room.memberUids) { "Join the Family Room first." }
+            require(rawBytes.isNotEmpty() && rawBytes.size <= ChatMediaLimits.MAX_MEDIA_BYTES) {
+                "Media must be between 1 byte and 5 MB."
+            }
+            require(messageType in listOf("IMAGE", "VOICE", "VIDEO")) { "Unsupported media type." }
+            if (messageType in listOf("VOICE", "VIDEO")) {
+                require(durationSec in 0..ChatMediaLimits.MAX_DURATION_SEC) {
+                    "Audio & video clips cannot exceed 15 seconds."
+                }
+            }
+
+            val mediaId = "fam_${System.currentTimeMillis()}_${(1000..9999).random()}"
+            val chunks = rawBytes.asList().chunked(ChatMediaLimits.CHUNK_RAW_BYTES)
+            val famDoc = db.collection("family_rooms").document(room.roomCode)
+            chunks.forEachIndexed { idx, slice ->
+                val encoded = Base64.encodeToString(slice.toByteArray(), Base64.NO_WRAP)
+                famDoc.collection("media_chunks")
+                    .document("${mediaId}_$idx")
+                    .set(
+                        mapOf(
+                            "familyId" to room.roomCode,
+                            "mediaId" to mediaId,
+                            "chunkIndex" to idx,
+                            "senderUid" to uid,
+                            "memberUids" to room.memberUids,
+                            "data" to encoded,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                        )
+                    ).await()
+            }
+            val label = when (messageType) {
+                "IMAGE" -> "Family Photo"
+                "VOICE" -> "Voice note (${durationSec}s)"
+                "VIDEO" -> "Family Video (${durationSec}s)"
+                else -> "Media"
+            }
+            famDoc.collection("messages").document().set(
+                mapOf(
+                    "familyId" to room.roomCode,
+                    "senderUid" to uid,
+                    "senderName" to myDisplayName.trim().ifBlank { "Member" }.take(60),
+                    "senderAvatarBase64" to myAvatarBase64.take(40_000),
+                    "memberUids" to room.memberUids,
+                    "text" to label,
+                    "messageType" to messageType,
+                    "replyToId" to replyToId.trim().take(128),
+                    "replyPreview" to replyPreview.trim().take(160),
+                    "reactions" to emptyMap<String, String>(),
+                    "mediaId" to mediaId,
+                    "chunkCount" to chunks.size,
+                    "mimeType" to mimeType.take(64),
+                    "durationSec" to durationSec.coerceIn(0, ChatMediaLimits.MAX_DURATION_SEC),
+                    "sizeBytes" to rawBytes.size.toLong(),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun loadFamilyMediaBytes(
+        familyId: String,
+        mediaId: String,
+        chunkCount: Int,
+    ): Result<ByteArray> {
+        val path = "family_rooms/$familyId/media_chunks"
+        return try {
+            requireUserId()
+            require(mediaId.isNotBlank() && chunkCount in 1..20) { "Invalid media reference." }
+            val famDoc = db.collection("family_rooms").document(familyId)
+            val buffer = java.io.ByteArrayOutputStream()
+            for (idx in 0 until chunkCount) {
+                val snap = famDoc.collection("media_chunks").document("${mediaId}_$idx").get().await()
+                val b64 = snap.getString("data")
+                    ?: return Result.failure(IllegalStateException("Media chunk missing or deleted."))
+                buffer.write(Base64.decode(b64, Base64.NO_WRAP))
+            }
+            Result.success(buffer.toByteArray())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleFamilyReaction(
+        familyId: String,
+        messageId: String,
+        currentReactions: Map<String, String>,
+        emoji: String,
+    ): Result<Unit> {
+        val path = "family_rooms/$familyId/messages/$messageId"
+        return try {
+            val uid = requireUserId()
+            val updated = currentReactions.toMutableMap()
+            if (updated[uid] == emoji || emoji.isBlank()) updated.remove(uid) else updated[uid] = emoji.take(8)
+            db.collection("family_rooms").document(familyId)
+                .collection("messages").document(messageId)
+                .update(mapOf("reactions" to updated))
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteOwnFamilyMessages(familyId: String, messages: List<FamilyMessage>): Result<Unit> {
+        val path = "family_rooms/$familyId/messages"
+        return try {
+            val uid = requireUserId()
+            val famDoc = db.collection("family_rooms").document(familyId)
+            val own = messages.filter { it.senderUid == uid }
+            if (own.isEmpty()) return Result.failure(IllegalStateException("Only your own messages can be deleted."))
+            own.forEach { msg ->
+                if (msg.mediaId.isNotBlank() && msg.chunkCount > 0) {
+                    for (idx in 0 until msg.chunkCount) {
+                        runCatching {
+                            famDoc.collection("media_chunks").document("${msg.mediaId}_$idx").delete().await()
+                        }
+                    }
+                }
+                famDoc.collection("messages").document(msg.id).delete().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateFamilyMusic(room: FamilyRoom, music: MusicState): Result<Unit> {
+        val path = "family_rooms/${room.roomCode}"
+        return try {
+            val uid = requireUserId()
+            require(uid in room.memberUids) { "Not authorized." }
+            db.collection("family_rooms").document(room.roomCode).update(
+                mapOf(
+                    "music" to music.toMap(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateFamilyGame(room: FamilyRoom, game: GameState): Result<Unit> {
+        val path = "family_rooms/${room.roomCode}"
+        return try {
+            val uid = requireUserId()
+            require(uid in room.memberUids) { "Not authorized." }
+            require(game.gameType != "TRUTH_OR_DARE") { "Adult games are blocked in Family Room." }
+            db.collection("family_rooms").document(room.roomCode).update(
+                mapOf(
+                    "game" to game.toMap(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateFamilyTheme(room: FamilyRoom, themeId: String): Result<Unit> {
+        val path = "family_rooms/${room.roomCode}"
+        return try {
+            val uid = requireUserId()
+            require(uid in room.memberUids) { "Not authorized." }
+            db.collection("family_rooms").document(room.roomCode).update(
+                mapOf(
+                    "themeId" to themeId.trim().take(64),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    private fun generateFamilyCode(): String {
+        val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        val suffix = (1..6).map { chars[random.nextInt(chars.length)] }.joinToString("")
+        return "FAM$suffix"
+    }
+}

@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/ic_private_room_fg_1795582379537"
+        android:drawable="@drawable/ic_gchat_logo_1795690465069"
         android:gravity="center" />
 </layer-list>

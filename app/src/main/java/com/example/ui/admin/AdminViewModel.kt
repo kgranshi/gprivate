@@ -7,6 +7,7 @@ import com.example.data.CatalogGame
 import com.example.data.CatalogTheme
 import com.example.data.CatalogTrack
 import com.example.data.UserProfile
+import com.example.data.UserReport
 import com.example.data.WebRtcIceConfig
 import com.example.media.AmbientMusicEngine
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,6 +29,7 @@ enum class AdminTab(val label: String) {
 
 data class AdminDashboardUiState(
     val users: List<UserProfile> = emptyList(),
+    val reports: List<UserReport> = emptyList(),
     val tracks: List<CatalogTrack> = emptyList(),
     val games: List<CatalogGame> = emptyList(),
     val themes: List<CatalogTheme> = emptyList(),
@@ -55,15 +57,35 @@ class AdminViewModel(
     private val _previewingUrl = MutableStateFlow<String?>(null)
     val previewingUrl: StateFlow<String?> = _previewingUrl.asStateFlow()
 
+    init {
+        viewModelScope.launch {
+            repository.ensureSupportAdminConfig()
+        }
+    }
+
     val dashboardState: StateFlow<AdminDashboardUiState> = combine(
         repository.observeAllUsers(currentUserId).catch { emit(emptyList()) },
+        repository.observeAllReports(currentUserId).catch { emit(emptyList()) },
         repository.observeAllCatalogTracks(currentUserId).catch { emit(emptyList()) },
         repository.observeAllCatalogGames(currentUserId).catch { emit(emptyList()) },
         repository.observeAllCatalogThemes(currentUserId).catch { emit(emptyList()) },
         repository.observeWebRtcIceConfig(currentUserId).catch { emit(null) },
-    ) { users, tracks, games, themes, iceConfig ->
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
+        val users = values[0] as List<UserProfile>
+        @Suppress("UNCHECKED_CAST")
+        val reports = values[1] as List<UserReport>
+        @Suppress("UNCHECKED_CAST")
+        val tracks = values[2] as List<CatalogTrack>
+        @Suppress("UNCHECKED_CAST")
+        val games = values[3] as List<CatalogGame>
+        @Suppress("UNCHECKED_CAST")
+        val themes = values[4] as List<CatalogTheme>
+        val iceConfig = values[5] as WebRtcIceConfig?
+
         AdminDashboardUiState(
             users = users,
+            reports = reports,
             tracks = tracks,
             games = games,
             themes = themes,
@@ -99,6 +121,35 @@ class AdminViewModel(
         }
     }
 
+    fun updateReportStatus(reportId: String, status: String) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.updateReportStatus(reportId, status)
+                .onSuccess {
+                    _statusBanner.value = "Report marked as $status."
+                }
+                .onFailure { _actionError.value = it.localizedMessage ?: "Failed to update report." }
+            _isBusy.value = false
+        }
+    }
+
+    fun banReportedUser(report: UserReport) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.setUserBanStatus(
+                targetUserId = report.reportedUid,
+                banned = true,
+                reason = "Reported: ${report.reason}",
+            ).onSuccess {
+                repository.updateReportStatus(report.id, "RESOLVED")
+                _statusBanner.value = "${report.reportedName} banned & report resolved."
+            }.onFailure {
+                _actionError.value = it.localizedMessage ?: "Failed to ban reported user."
+            }
+            _isBusy.value = false
+        }
+    }
+
     fun togglePreviewMp3(url: String) {
         val clean = url.trim()
         if (!clean.startsWith("https://")) {
@@ -119,7 +170,13 @@ class AdminViewModel(
         _previewingUrl.value = null
     }
 
-    fun addMp3Track(title: String, artist: String, mood: String, mp3Url: String) {
+    fun addMp3Track(
+        title: String,
+        artist: String,
+        mood: String,
+        mp3Url: String,
+        audienceScope: String = "BOTH",
+    ) {
         viewModelScope.launch {
             _isBusy.value = true
             repository.saveCatalogTrack(
@@ -128,9 +185,10 @@ class AdminViewModel(
                 artist = artist,
                 mood = mood,
                 mp3Url = mp3Url,
+                audienceScope = audienceScope,
                 active = true,
             ).onSuccess {
-                _statusBanner.value = "MP3 song \"$title\" published to all Private Rooms."
+                _statusBanner.value = "MP3 song \"$title\" published."
             }.onFailure {
                 _actionError.value = it.localizedMessage ?: "Failed to save MP3 song."
             }
@@ -158,6 +216,7 @@ class AdminViewModel(
         description: String,
         templateType: String,
         prompts: List<String>,
+        audienceScope: String = "BOTH",
     ) {
         viewModelScope.launch {
             _isBusy.value = true
@@ -167,9 +226,10 @@ class AdminViewModel(
                 description = description,
                 templateType = templateType,
                 prompts = prompts,
+                audienceScope = audienceScope,
                 active = true,
             ).onSuccess {
-                _statusBanner.value = "Custom game \"$title\" published to Private Rooms."
+                _statusBanner.value = "Custom game \"$title\" published."
             }.onFailure {
                 _actionError.value = it.localizedMessage ?: "Failed to save custom game."
             }
@@ -198,6 +258,7 @@ class AdminViewModel(
         seasonTag: String,
         wallpaperUrl: String,
         ambientEffect: String,
+        audienceScope: String = "BOTH",
         isDark: Boolean,
         bgHex: String,
         bgGlowHex: String,
@@ -218,6 +279,7 @@ class AdminViewModel(
                 seasonTag = seasonTag,
                 wallpaperUrl = wallpaperUrl,
                 ambientEffect = ambientEffect,
+                audienceScope = audienceScope,
                 isDark = isDark,
                 bgHex = bgHex,
                 bgGlowHex = bgGlowHex,
@@ -230,7 +292,7 @@ class AdminViewModel(
                 inputBarHex = inputBarHex,
                 active = true,
             ).onSuccess {
-                _statusBanner.value = "Theme \"$name\" published to all Private Rooms."
+                _statusBanner.value = "Theme \"$name\" published to rooms."
             }.onFailure {
                 _actionError.value = it.localizedMessage ?: "Failed to publish theme."
             }

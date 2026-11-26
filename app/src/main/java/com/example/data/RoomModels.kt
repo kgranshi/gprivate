@@ -12,10 +12,57 @@ data class UserProfile(
     @DocumentId val id: String = "",
     val userId: String = "",
     val displayName: String = "",
+    val username: String = "",
+    val email: String = "",
     val friendCode: String = "",
+    val ageVerified18Plus: Boolean = true,
+    val acceptedTerms: Boolean = false,
+    val onboardingCompleted: Boolean = false,
+    val avatarBase64: String = "",
+    val passwordSalt: String = "",
+    val passwordHash: String = "",
+    val privatePresenceMode: String = "BUSY", // BUSY | OFFLINE
     val activeRoomId: String? = null,
     val banned: Boolean = false,
     val banReason: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class UsernameLookup(
+    @DocumentId val id: String = "",
+    val username: String = "",
+    val userId: String = "",
+    val displayName: String = "",
+    val friendCode: String = "",
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class SupportAdminConfig(
+    @DocumentId val id: String = "",
+    val configId: String = "support_admin",
+    val adminUid: String = "",
+    val displayName: String = "G",
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class UserReport(
+    @DocumentId val id: String = "",
+    val reporterUid: String = "",
+    val reporterName: String = "",
+    val reportedUid: String = "",
+    val reportedName: String = "",
+    val pairId: String = "",
+    val reason: String = "",
+    val details: String = "",
+    val status: String = "OPEN", // OPEN, RESOLVED, DISMISSED
+    val reviewedByUid: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 )
@@ -29,11 +76,15 @@ data class CatalogTrack(
     val artist: String = "",
     val mood: String = "Chill",
     val mp3Url: String = "",
+    val audienceScope: String = "BOTH", // BOTH, FAMILY_ONLY, PRIVATE_ADULT
     val active: Boolean = true,
     val addedByUid: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
-)
+) {
+    fun isAllowedInFamily(): Boolean = audienceScope != "PRIVATE_ADULT"
+    fun supportsAge(isAdult: Boolean): Boolean = isAdult || audienceScope != "PRIVATE_ADULT"
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -44,11 +95,18 @@ data class CatalogGame(
     val description: String = "",
     val templateType: String = "TRUTH_OR_DARE", // COUPLE_QUIZ, TRUTH_OR_DARE, WORD_SCRAMBLE, HTML_WEB_GAME
     val prompts: List<String> = emptyList(),
+    val audienceScope: String = "BOTH", // BOTH, FAMILY_ONLY, PRIVATE_ADULT
     val active: Boolean = true,
     val addedByUid: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
-)
+) {
+    fun isAllowedInFamily(): Boolean =
+        audienceScope != "PRIVATE_ADULT" && templateType != "TRUTH_OR_DARE"
+
+    fun supportsAge(isAdult: Boolean): Boolean =
+        isAdult || (audienceScope != "PRIVATE_ADULT" && templateType != "TRUTH_OR_DARE")
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -60,6 +118,7 @@ data class CatalogTheme(
     val seasonTag: String = "Festival",
     val wallpaperUrl: String = "",
     val ambientEffect: String = "SPARKLES", // NONE, SPARKLES, FESTIVAL_LIGHTS, HEARTS, SNOW
+    val audienceScope: String = "BOTH", // BOTH, FAMILY_ONLY, PRIVATE_ADULT
     val isDark: Boolean = true,
     val bgHex: String = "#0B0D14",
     val bgGlowHex: String = "#1B1E36",
@@ -74,7 +133,10 @@ data class CatalogTheme(
     val addedByUid: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
-)
+) {
+    fun isAllowedInFamily(): Boolean = audienceScope != "PRIVATE_ADULT"
+    fun supportsAge(isAdult: Boolean): Boolean = isAdult || audienceScope != "PRIVATE_ADULT"
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -103,6 +165,9 @@ data class UserPresence(
     @DocumentId val id: String = "",
     val userId: String = "",
     val displayName: String = "",
+    val username: String = "",
+    val avatarBase64: String = "",
+    val activityStatus: String = "", // "" or "PRIVATE"
     val online: Boolean = false,
     val lastSeenMs: Long = 0L,
     val friendUids: List<String> = emptyList(),
@@ -194,6 +259,7 @@ data class Friendship(
     val recipientUid: String = "",
     val recipientName: String = "",
     val status: String = "PENDING", // PENDING, ACCEPTED
+    val isAdminSupport: Boolean = false,
     val call: CallState = CallState(),
     val privateInviteStatus: String = "NONE", // NONE, PENDING, ACTIVE
     val privateInviteByUid: String = "",
@@ -282,6 +348,7 @@ data class PrivateRoom(
     val epoch: Long = 1L,
     val lastResetByUid: String? = null,
     val themeId: String = "MIDNIGHT_OBSIDIAN",
+    val customWallpaperUrl: String = "",
     val notificationPreviewsEnabled: Boolean = false,
     val music: MusicState = MusicState(),
     val watch: WatchState = WatchState(),
@@ -478,6 +545,44 @@ object BuiltInTracks {
 
     fun findById(id: String): CuratedTrack = all.firstOrNull { it.id == id } ?: all.first()
 }
+
+@Keep
+@IgnoreExtraProperties
+data class FamilyRoom(
+    @DocumentId val id: String = "",
+    val roomCode: String = "",
+    val roomName: String = "Family Living Room",
+    val ownerUid: String = "",
+    val memberUids: List<String> = emptyList(),
+    val memberNames: Map<String, String> = emptyMap(),
+    val themeId: String = "MIDNIGHT_OBSIDIAN",
+    val music: MusicState = MusicState(),
+    val game: GameState = GameState(),
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class FamilyMessage(
+    @DocumentId val id: String = "",
+    val familyId: String = "",
+    val senderUid: String = "",
+    val senderName: String = "",
+    val senderAvatarBase64: String = "",
+    val memberUids: List<String> = emptyList(),
+    val text: String = "",
+    val messageType: String = "TEXT", // TEXT, IMAGE, VOICE, VIDEO
+    val replyToId: String = "",
+    val replyPreview: String = "",
+    val reactions: Map<String, String> = emptyMap(),
+    val mediaId: String = "",
+    val chunkCount: Int = 0,
+    val mimeType: String = "",
+    val durationSec: Int = 0,
+    val sizeBytes: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+)
 
 sealed interface UiState<out T> {
     data object Loading : UiState<Nothing>

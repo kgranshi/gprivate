@@ -97,6 +97,104 @@ class AdminRepository(
         }
     }
 
+    suspend fun ensureSupportAdminConfig(): Result<Unit> {
+        val path = "app_config/support_admin"
+        return try {
+            val uid = requireUserId()
+            db.collection("app_config").document("support_admin").set(
+                mapOf(
+                    "configId" to "support_admin",
+                    "adminUid" to uid,
+                    "displayName" to "G",
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeSupportAdminConfig(uid: String): Flow<SupportAdminConfig?> = flow {
+        if (uid.isBlank()) {
+            emit(null)
+            return@flow
+        }
+        val path = "app_config/support_admin"
+        emitAll(
+            db.collection("app_config").document("support_admin")
+                .snapshots()
+                .map { snapshot ->
+                    if (snapshot.exists()) {
+                        snapshot.toObject(
+                            SupportAdminConfig::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    } else null
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    emit(null)
+                }
+        )
+    }
+
+    fun observeAllReports(uid: String): Flow<List<UserReport>> = flow {
+        if (uid.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "reports"
+        emitAll(
+            db.collection(path)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        UserReport::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val toLog = firestoreError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    emit(emptyList())
+                }
+        )
+    }
+
+    suspend fun updateReportStatus(reportId: String, status: String): Result<Unit> {
+        val path = "reports/$reportId"
+        return try {
+            val uid = requireUserId()
+            require(status in listOf("OPEN", "RESOLVED", "DISMISSED")) { "Invalid report status." }
+            db.collection("reports").document(reportId).update(
+                mapOf(
+                    "status" to status,
+                    "reviewedByUid" to uid,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     fun observeAllCatalogTracks(uid: String): Flow<List<CatalogTrack>> = flow {
         if (uid.isBlank()) {
             emit(emptyList())
@@ -162,12 +260,15 @@ class AdminRepository(
         artist: String,
         mood: String,
         mp3Url: String,
+        audienceScope: String = "BOTH",
         active: Boolean = true,
     ): Result<String> {
         val cleanTitle = title.trim().take(80)
         val cleanArtist = artist.trim().ifBlank { "Admin Studio" }.take(80)
         val cleanMood = mood.trim().ifBlank { "Chill" }.take(40)
         val cleanUrl = mp3Url.trim()
+        val cleanScope = audienceScope.trim().uppercase()
+            .takeIf { it in VALID_AUDIENCE_SCOPES } ?: "BOTH"
 
         val id = existingTrackId?.takeIf { it.isNotBlank() } ?: generateCatalogId("trk")
         val path = "catalog_tracks/$id"
@@ -186,6 +287,7 @@ class AdminRepository(
                         "artist" to cleanArtist,
                         "mood" to cleanMood,
                         "mp3Url" to cleanUrl,
+                        "audienceScope" to cleanScope,
                         "active" to active,
                         "addedByUid" to uid,
                         "createdAt" to FieldValue.serverTimestamp(),
@@ -199,6 +301,7 @@ class AdminRepository(
                         "artist" to cleanArtist,
                         "mood" to cleanMood,
                         "mp3Url" to cleanUrl,
+                        "audienceScope" to cleanScope,
                         "active" to active,
                         "updatedAt" to FieldValue.serverTimestamp(),
                     )
@@ -220,6 +323,7 @@ class AdminRepository(
             artist = track.artist,
             mood = track.mood,
             mp3Url = track.mp3Url,
+            audienceScope = track.audienceScope,
             active = !track.active,
         ).map { Unit }
     }
@@ -303,11 +407,14 @@ class AdminRepository(
         description: String,
         templateType: String,
         prompts: List<String>,
+        audienceScope: String = "BOTH",
         active: Boolean = true,
     ): Result<String> {
         val cleanTitle = title.trim().take(80)
         val cleanDesc = description.trim().ifBlank { "Custom game created by Admin." }.take(240)
         val cleanPrompts = prompts.map { it.trim() }.filter { it.isNotBlank() }.take(30)
+        val cleanScope = audienceScope.trim().uppercase()
+            .takeIf { it in VALID_AUDIENCE_SCOPES } ?: "BOTH"
         val id = existingGameId?.takeIf { it.isNotBlank() } ?: generateCatalogId("gm")
         val path = "catalog_games/$id"
         return try {
@@ -336,6 +443,7 @@ class AdminRepository(
                         "description" to cleanDesc,
                         "templateType" to templateType,
                         "prompts" to finalPrompts,
+                        "audienceScope" to cleanScope,
                         "active" to active,
                         "addedByUid" to uid,
                         "createdAt" to FieldValue.serverTimestamp(),
@@ -349,6 +457,7 @@ class AdminRepository(
                         "description" to cleanDesc,
                         "templateType" to templateType,
                         "prompts" to finalPrompts,
+                        "audienceScope" to cleanScope,
                         "active" to active,
                         "updatedAt" to FieldValue.serverTimestamp(),
                     )
@@ -370,6 +479,7 @@ class AdminRepository(
             description = game.description,
             templateType = game.templateType,
             prompts = game.prompts,
+            audienceScope = game.audienceScope,
             active = !game.active,
         ).map { Unit }
     }
@@ -454,6 +564,7 @@ class AdminRepository(
         seasonTag: String,
         wallpaperUrl: String,
         ambientEffect: String,
+        audienceScope: String = "BOTH",
         isDark: Boolean,
         bgHex: String,
         bgGlowHex: String,
@@ -471,6 +582,8 @@ class AdminRepository(
         val cleanTag = seasonTag.trim().ifBlank { "Festival" }.take(24)
         val cleanUrl = wallpaperUrl.trim()
         val cleanEffect = ambientEffect.trim().uppercase()
+        val cleanScope = audienceScope.trim().uppercase()
+            .takeIf { it in VALID_AUDIENCE_SCOPES } ?: "BOTH"
         val id = existingThemeId?.takeIf { it.isNotBlank() } ?: generateCatalogId("thm")
         val path = "catalog_themes/$id"
         return try {
@@ -501,6 +614,7 @@ class AdminRepository(
                         "seasonTag" to cleanTag,
                         "wallpaperUrl" to cleanUrl,
                         "ambientEffect" to cleanEffect,
+                        "audienceScope" to cleanScope,
                         "isDark" to isDark,
                         "bgHex" to hexes[0],
                         "bgGlowHex" to hexes[1],
@@ -525,6 +639,7 @@ class AdminRepository(
                         "seasonTag" to cleanTag,
                         "wallpaperUrl" to cleanUrl,
                         "ambientEffect" to cleanEffect,
+                        "audienceScope" to cleanScope,
                         "isDark" to isDark,
                         "bgHex" to hexes[0],
                         "bgGlowHex" to hexes[1],
@@ -557,6 +672,7 @@ class AdminRepository(
             seasonTag = theme.seasonTag,
             wallpaperUrl = theme.wallpaperUrl,
             ambientEffect = theme.ambientEffect,
+            audienceScope = theme.audienceScope,
             isDark = theme.isDark,
             bgHex = theme.bgHex,
             bgGlowHex = theme.bgGlowHex,
@@ -660,6 +776,7 @@ class AdminRepository(
 
     companion object {
         const val PRIMARY_ADMIN_EMAIL = "koiralagopalpd@gmail.com"
+        val VALID_AUDIENCE_SCOPES = setOf("BOTH", "FAMILY_ONLY", "PRIVATE_ADULT")
 
         fun isPrimaryAdminEmail(email: String?): Boolean {
             return email?.trim()?.equals(PRIMARY_ADMIN_EMAIL, ignoreCase = true) == true

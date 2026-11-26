@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "GPrivateRoom"
+rootProject.name = "GChat"
 
 include(":app")

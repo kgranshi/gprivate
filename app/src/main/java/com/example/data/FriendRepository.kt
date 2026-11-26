@@ -54,12 +54,17 @@ class FriendRepository(
         val path = "users/${uid ?: "unauthenticated"}"
         return try {
             val resolvedUid = requireUserId()
-            val safeName = displayName.trim().ifBlank { "Member" }.take(60)
+            val fallbackName = displayName.trim().ifBlank { "Member" }.take(60)
+            val normalizedEmail = email?.trim()?.lowercase().orEmpty().take(120)
             val userRef = db.collection("users").document(resolvedUid)
             val existingUser = userRef.get().await()
             val friendCode = existingUser.getString("friendCode")
                 ?.takeIf { it.matches(Regex("^[A-Z0-9_-]{6,32}$")) }
                 ?: friendCodeForUid(resolvedUid)
+
+            val persistedName = existingUser.getString("displayName")
+                ?.takeIf { it.isNotBlank() }
+                ?: fallbackName
 
             val batch = db.batch()
             if (!existingUser.exists()) {
@@ -67,21 +72,33 @@ class FriendRepository(
                     userRef,
                     mapOf(
                         "userId" to resolvedUid,
-                        "displayName" to safeName,
+                        "displayName" to persistedName,
+                        "username" to "",
+                        "email" to normalizedEmail,
                         "friendCode" to friendCode,
+                        "ageVerified18Plus" to true,
+                        "acceptedTerms" to false,
+                        "onboardingCompleted" to false,
+                        "avatarBase64" to "",
+                        "passwordSalt" to "",
+                        "passwordHash" to "",
+                        "privatePresenceMode" to "BUSY",
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp(),
                     )
                 )
             } else {
-                batch.update(
-                    userRef,
-                    mapOf(
-                        "displayName" to safeName,
-                        "friendCode" to friendCode,
-                        "updatedAt" to FieldValue.serverTimestamp(),
-                    )
+                val updates = mutableMapOf<String, Any>(
+                    "friendCode" to friendCode,
+                    "updatedAt" to FieldValue.serverTimestamp(),
                 )
+                if (normalizedEmail.isNotBlank() && existingUser.getString("email").isNullOrBlank()) {
+                    updates["email"] = normalizedEmail
+                }
+                if (existingUser.getString("displayName").isNullOrBlank()) {
+                    updates["displayName"] = persistedName
+                }
+                batch.update(userRef, updates)
             }
 
             batch.set(
@@ -89,12 +106,11 @@ class FriendRepository(
                 mapOf(
                     "friendCode" to friendCode,
                     "userId" to resolvedUid,
-                    "displayName" to safeName,
+                    "displayName" to persistedName,
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
             )
 
-            val normalizedEmail = email?.trim()?.lowercase().orEmpty()
             if (normalizedEmail.isNotBlank()) {
                 val emailHash = RoomCrypto.sha256Hex(normalizedEmail)
                 batch.set(
@@ -102,7 +118,7 @@ class FriendRepository(
                     mapOf(
                         "emailHash" to emailHash,
                         "userId" to resolvedUid,
-                        "displayName" to safeName,
+                        "displayName" to persistedName,
                         "friendCode" to friendCode,
                         "updatedAt" to FieldValue.serverTimestamp(),
                     )
@@ -115,6 +131,299 @@ class FriendRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun isUsernameAvailable(rawUsername: String): Result<Boolean> {
+        val clean = normalizeUsername(rawUsername)
+        return try {
+            val uid = requireUserId()
+            if (!clean.matches(USERNAME_REGEX) || clean in RESERVED_USERNAMES) {
+                return Result.success(false)
+            }
+            val snap = db.collection("usernames").document(clean).get().await()
+            val owner = snap.getString("userId")
+            Result.success(!snap.exists() || owner == uid)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun completeOnboardingProfile(
+        displayName: String,
+        rawUsername: String,
+        email: String?,
+        ageVerified18Plus: Boolean,
+        passwordSalt: String,
+        passwordHash: String,
+    ): Result<String> {
+        val uid = auth.currentUser?.uid
+        val path = "users/${uid ?: "unauthenticated"}"
+        return try {
+            val resolvedUid = requireUserId()
+            val cleanUsername = normalizeUsername(rawUsername)
+            require(cleanUsername.matches(USERNAME_REGEX) && cleanUsername !in RESERVED_USERNAMES) {
+                "Username must be 3-24 lowercase letters, numbers, dots, or underscores."
+            }
+            val safeName = displayName.trim().ifBlank { cleanUsername }.take(60)
+            val normalizedEmail = email?.trim()?.lowercase().orEmpty().take(120)
+            require(passwordSalt.length == 32 && passwordHash.length == 64) {
+                "Set a valid App Password to protect your account."
+            }
+
+            val userRef = db.collection("users").document(resolvedUid)
+            val usernameRef = db.collection("usernames").document(cleanUsername)
+
+            val friendCode = db.runTransaction { tx ->
+                val userSnap = tx.get(userRef)
+                val claimSnap = tx.get(usernameRef)
+                if (claimSnap.exists() && claimSnap.getString("userId") != resolvedUid) {
+                    throw IllegalStateException("Username @$cleanUsername is already taken. Try another one.")
+                }
+                val code = userSnap.getString("friendCode")
+                    ?.takeIf { it.matches(Regex("^[A-Z0-9_-]{6,32}$")) }
+                    ?: friendCodeForUid(resolvedUid)
+                val oldUsername = userSnap.getString("username").orEmpty().trim().lowercase()
+
+                if (!userSnap.exists()) {
+                    tx.set(
+                        userRef,
+                        mapOf(
+                            "userId" to resolvedUid,
+                            "displayName" to safeName,
+                            "username" to cleanUsername,
+                            "email" to normalizedEmail,
+                            "friendCode" to code,
+                            "ageVerified18Plus" to ageVerified18Plus,
+                            "acceptedTerms" to true,
+                            "onboardingCompleted" to true,
+                            "avatarBase64" to "",
+                            "passwordSalt" to passwordSalt,
+                            "passwordHash" to passwordHash,
+                            "privatePresenceMode" to "BUSY",
+                            "createdAt" to FieldValue.serverTimestamp(),
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
+                    )
+                } else {
+                    val updates = mutableMapOf<String, Any>(
+                        "displayName" to safeName,
+                        "username" to cleanUsername,
+                        "ageVerified18Plus" to ageVerified18Plus,
+                        "acceptedTerms" to true,
+                        "onboardingCompleted" to true,
+                        "passwordSalt" to passwordSalt,
+                        "passwordHash" to passwordHash,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                    if (normalizedEmail.isNotBlank()) {
+                        updates["email"] = normalizedEmail
+                    }
+                    tx.update(userRef, updates)
+                }
+
+                if (oldUsername.isNotBlank() && oldUsername != cleanUsername) {
+                    tx.delete(db.collection("usernames").document(oldUsername))
+                }
+                tx.set(
+                    usernameRef,
+                    mapOf(
+                        "username" to cleanUsername,
+                        "userId" to resolvedUid,
+                        "displayName" to safeName,
+                        "friendCode" to code,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                )
+                tx.set(
+                    db.collection("friend_codes").document(code),
+                    mapOf(
+                        "friendCode" to code,
+                        "userId" to resolvedUid,
+                        "displayName" to safeName,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                )
+                if (normalizedEmail.isNotBlank()) {
+                    val emailHash = RoomCrypto.sha256Hex(normalizedEmail)
+                    tx.set(
+                        db.collection("email_lookup").document(emailHash),
+                        mapOf(
+                            "emailHash" to emailHash,
+                            "userId" to resolvedUid,
+                            "displayName" to safeName,
+                            "friendCode" to code,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
+                    )
+                }
+                code
+            }.await()
+
+            Result.success(friendCode)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateProfileDetails(
+        profile: UserProfile,
+        newDisplayName: String,
+        newAvatarBase64: String,
+        newPrivatePresenceMode: String,
+        newPasswordSalt: String? = null,
+        newPasswordHash: String? = null,
+    ): Result<Unit> {
+        val path = "users/${profile.userId}"
+        return try {
+            val uid = requireUserId()
+            require(uid == profile.userId) { "Unauthorized profile update." }
+            val safeName = newDisplayName.trim().ifBlank { "Member" }.take(60)
+            val safeAvatar = newAvatarBase64.take(40_000)
+            val safeMode = if (newPrivatePresenceMode.uppercase() == "OFFLINE") "OFFLINE" else "BUSY"
+
+            val updates = mutableMapOf<String, Any>(
+                "displayName" to safeName,
+                "avatarBase64" to safeAvatar,
+                "privatePresenceMode" to safeMode,
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            if (!newPasswordSalt.isNullOrBlank() && !newPasswordHash.isNullOrBlank()) {
+                updates["passwordSalt"] = newPasswordSalt
+                updates["passwordHash"] = newPasswordHash
+            }
+
+            val batch = db.batch()
+            batch.update(db.collection("users").document(uid), updates)
+
+            if (profile.friendCode.isNotBlank()) {
+                batch.set(
+                    db.collection("friend_codes").document(profile.friendCode),
+                    mapOf(
+                        "friendCode" to profile.friendCode,
+                        "userId" to uid,
+                        "displayName" to safeName,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                )
+            }
+            if (profile.username.isNotBlank()) {
+                batch.set(
+                    db.collection("usernames").document(profile.username),
+                    mapOf(
+                        "username" to profile.username,
+                        "userId" to uid,
+                        "displayName" to safeName,
+                        "friendCode" to profile.friendCode,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                )
+            }
+            if (profile.email.isNotBlank()) {
+                val emailHash = RoomCrypto.sha256Hex(profile.email.trim().lowercase())
+                batch.set(
+                    db.collection("email_lookup").document(emailHash),
+                    mapOf(
+                        "emailHash" to emailHash,
+                        "userId" to uid,
+                        "displayName" to safeName,
+                        "friendCode" to profile.friendCode,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                )
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun ensureAdminSupportFriendship(
+        adminUid: String,
+        adminDisplayName: String = "G",
+        myDisplayName: String,
+    ): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.success(Unit)
+        if (adminUid.isBlank() || uid == adminUid) return Result.success(Unit)
+        val pairId = Friendship.pairIdFor(uid, adminUid)
+        val path = "friendships/$pairId"
+        return try {
+            val pairRef = db.collection("friendships").document(pairId)
+            val snap = pairRef.get().await()
+            if (!snap.exists()) {
+                pairRef.set(
+                    mapOf(
+                        "memberUids" to listOf(uid, adminUid).sorted(),
+                        "requesterUid" to uid,
+                        "requesterName" to myDisplayName.trim().ifBlank { "Member" }.take(60),
+                        "recipientUid" to adminUid,
+                        "recipientName" to adminDisplayName.trim().ifBlank { "G" }.take(60),
+                        "status" to "ACCEPTED",
+                        "isAdminSupport" to true,
+                        "call" to CallState().toMap(),
+                        "privateInviteStatus" to "NONE",
+                        "privateInviteByUid" to "",
+                        "privateInviteByName" to "",
+                        "privateRoomId" to "",
+                        "privateAutoKey" to "",
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun submitUserReport(
+        reportedUid: String,
+        reportedName: String,
+        reporterName: String,
+        pairId: String,
+        reason: String,
+        details: String,
+    ): Result<Unit> {
+        val path = "reports"
+        return try {
+            val uid = requireUserId()
+            require(reportedUid.isNotBlank() && reportedUid != uid) { "Invalid reported user." }
+            val cleanReason = reason.trim().ifBlank { "Harassment / Abuse" }.take(80)
+            val cleanDetails = details.trim().take(500)
+            db.collection("reports").document().set(
+                mapOf(
+                    "reporterUid" to uid,
+                    "reporterName" to reporterName.trim().ifBlank { "Member" }.take(60),
+                    "reportedUid" to reportedUid,
+                    "reportedName" to reportedName.trim().ifBlank { "User" }.take(60),
+                    "pairId" to pairId.trim().take(128),
+                    "reason" to cleanReason,
+                    "details" to cleanDetails,
+                    "status" to "OPEN",
+                    "reviewedByUid" to "",
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
             Result.failure(e)
         }
     }
@@ -158,6 +467,9 @@ class FriendRepository(
         mood: String = "",
         typingToId: String = "",
         typingAtMs: Long = 0L,
+        username: String = "",
+        avatarBase64: String = "",
+        activityStatus: String = "",
     ): Result<Unit> {
         val uid = auth.currentUser?.uid ?: return Result.success(Unit)
         val path = "presence/$uid"
@@ -167,6 +479,9 @@ class FriendRepository(
                 mapOf(
                     "userId" to uid,
                     "displayName" to safeName,
+                    "username" to normalizeUsername(username).take(24),
+                    "avatarBase64" to avatarBase64.take(40_000),
+                    "activityStatus" to if (activityStatus == "PRIVATE") "PRIVATE" else "",
                     "online" to online,
                     "lastSeenMs" to System.currentTimeMillis(),
                     "friendUids" to friendUids.distinct().take(50),
@@ -279,11 +594,16 @@ class FriendRepository(
         val query = rawQuery.trim()
         return try {
             val myUid = requireUserId()
-            require(query.isNotBlank()) { "Enter your friend's Gmail or Friend Code." }
+            require(query.isNotBlank()) { "Enter your friend's @username, Gmail, or Friend Code." }
 
             val targetUid: String
             val targetName: String
-            if (query.contains("@")) {
+            val looksLikeEmail = query.contains("@") &&
+                !query.startsWith("@") &&
+                query.substringAfter("@").contains(".")
+            val looksLikeFriendCode = query.uppercase().matches(Regex("^G-[A-Z0-9]{6}$"))
+
+            if (looksLikeEmail) {
                 val hash = RoomCrypto.sha256Hex(query.lowercase())
                 val snap = db.collection("email_lookup").document(hash).get().await()
                 if (!snap.exists()) {
@@ -291,17 +611,45 @@ class FriendRepository(
                 }
                 targetUid = snap.getString("userId").orEmpty()
                 targetName = snap.getString("displayName").orEmpty().ifBlank { "Friend" }
-            } else {
+            } else if (looksLikeFriendCode) {
                 val code = query.uppercase()
-                require(code.matches(Regex("^[A-Z0-9_-]{6,32}$"))) {
-                    "Enter a valid Gmail or Friend Code (e.g. G-XXXXXX)."
-                }
                 val snap = db.collection("friend_codes").document(code).get().await()
                 if (!snap.exists()) {
                     return Result.failure(IllegalArgumentException("No user found with Friend Code $code."))
                 }
                 targetUid = snap.getString("userId").orEmpty()
                 targetName = snap.getString("displayName").orEmpty().ifBlank { "Friend" }
+            } else {
+                val cleanUsername = normalizeUsername(query)
+                if (cleanUsername.matches(USERNAME_REGEX)) {
+                    val uSnap = db.collection("usernames").document(cleanUsername).get().await()
+                    if (uSnap.exists()) {
+                        targetUid = uSnap.getString("userId").orEmpty()
+                        targetName = uSnap.getString("displayName").orEmpty().ifBlank { "Friend" }
+                    } else {
+                        val code = query.uppercase()
+                        val codeSnap = if (code.matches(Regex("^[A-Z0-9_-]{6,32}$"))) {
+                            db.collection("friend_codes").document(code).get().await()
+                        } else null
+                        if (codeSnap != null && codeSnap.exists()) {
+                            targetUid = codeSnap.getString("userId").orEmpty()
+                            targetName = codeSnap.getString("displayName").orEmpty().ifBlank { "Friend" }
+                        } else {
+                            return Result.failure(IllegalArgumentException("No user found with @$cleanUsername."))
+                        }
+                    }
+                } else {
+                    val code = query.uppercase()
+                    require(code.matches(Regex("^[A-Z0-9_-]{6,32}$"))) {
+                        "Enter a valid @username, Gmail, or Friend Code (e.g. G-XXXXXX)."
+                    }
+                    val snap = db.collection("friend_codes").document(code).get().await()
+                    if (!snap.exists()) {
+                        return Result.failure(IllegalArgumentException("No user found with Friend Code $code."))
+                    }
+                    targetUid = snap.getString("userId").orEmpty()
+                    targetName = snap.getString("displayName").orEmpty().ifBlank { "Friend" }
+                }
             }
 
             if (targetUid.isBlank()) {
@@ -336,6 +684,7 @@ class FriendRepository(
                 "recipientUid" to targetUid,
                 "recipientName" to safeTargetName,
                 "status" to "PENDING",
+                "isAdminSupport" to false,
                 "call" to CallState().toMap(),
                 "privateInviteStatus" to "NONE",
                 "privateInviteByUid" to "",
@@ -760,6 +1109,7 @@ class FriendRepository(
                     "passcodeHash" to verifierHash,
                     "epoch" to 1L,
                     "themeId" to "MIDNIGHT_OBSIDIAN",
+                    "customWallpaperUrl" to "",
                     "notificationPreviewsEnabled" to false,
                     "music" to initialMusic.toMap(),
                     "call" to CallState().toMap(),
@@ -858,6 +1208,13 @@ class FriendRepository(
     }
 
     companion object {
+        val USERNAME_REGEX = Regex("^[a-z0-9_.]{3,24}$")
+        val RESERVED_USERNAMES = setOf("admin", "g", "support", "system", "moderator")
+
+        fun normalizeUsername(raw: String): String {
+            return raw.trim().removePrefix("@").lowercase()
+        }
+
         fun friendCodeForUid(uid: String): String {
             val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
             val hash = RoomCrypto.sha256Hex("FC|$uid")

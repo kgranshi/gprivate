@@ -628,6 +628,33 @@ class RoomRepository(
         }
     }
 
+    suspend fun updateCustomWallpaper(
+        room: PrivateRoom,
+        customWallpaperUrl: String,
+    ): Result<Unit> {
+        val path = "rooms/${room.roomCode}"
+        return try {
+            val uid = requireUserId()
+            require(uid in room.memberUids) { "Not an authorized room member." }
+            val cleanUrl = customWallpaperUrl.trim()
+            require(cleanUrl.isEmpty() || (cleanUrl.startsWith("https://") && cleanUrl.length in 10..500)) {
+                "Wallpaper URL must start with https:// or stay blank."
+            }
+            db.collection("rooms").document(room.roomCode).update(
+                mapOf(
+                    "customWallpaperUrl" to cleanUrl,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun instantRoomReset(room: PrivateRoom, initiatorName: String): Result<Unit> {
         val roomId = room.roomCode
         val path = "rooms/$roomId"

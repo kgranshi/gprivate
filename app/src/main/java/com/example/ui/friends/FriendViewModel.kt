@@ -3,14 +3,17 @@ package com.example.ui.friends
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.crypto.RoomCrypto
 import com.example.data.AdminRepository
 import com.example.data.CallState
+import com.example.data.CatalogTheme
 import com.example.data.FriendCallSignal
 import com.example.data.FriendMessage
 import com.example.data.FriendRepository
 import com.example.data.Friendship
 import com.example.data.LocalPrivacyStore
 import com.example.data.SignalType
+import com.example.data.SupportAdminConfig
 import com.example.data.UiState
 import com.example.data.UserPresence
 import com.example.data.UserProfile
@@ -88,6 +91,9 @@ class FriendViewModel(
     private val _loadingMediaIds = MutableStateFlow<Set<String>>(emptySet())
     val loadingMediaIds: StateFlow<Set<String>> = _loadingMediaIds.asStateFlow()
 
+    private val _isInPrivateRoom = MutableStateFlow(false)
+    val isInPrivateRoom: StateFlow<Boolean> = _isInPrivateRoom.asStateFlow()
+
     val localVideoTrack: StateFlow<VideoTrack?> = webRtcEngine.localVideoTrack
     val remoteVideoTrack: StateFlow<VideoTrack?> = webRtcEngine.remoteVideoTrack
     val callTelemetry: StateFlow<WebRtcTelemetryState> = webRtcEngine.telemetry
@@ -102,7 +108,25 @@ class FriendViewModel(
     val appLockEnabled: StateFlow<Boolean> = privacyStore.appLockEnabled.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000L),
-        initialValue = false,
+        initialValue = true,
+    )
+
+    val autoLockTimeoutMinutes: StateFlow<Int> = privacyStore.autoLockTimeoutMinutes.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = 10,
+    )
+
+    val selectedAppThemeId: StateFlow<String> = privacyStore.selectedAppThemeId.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = "MIDNIGHT_OBSIDIAN",
+    )
+
+    val privatePresenceMode: StateFlow<String> = privacyStore.privatePresenceMode.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = "BUSY",
     )
 
     val typingIndicatorEnabled: StateFlow<Boolean> = privacyStore.typingIndicatorEnabled.stateIn(
@@ -126,8 +150,45 @@ class FriendViewModel(
     private var lastTypingSentMs: Long = 0L
     private var lastTypingTarget: String = ""
 
+    private fun resolvedDisplayName(): String {
+        return myProfileStream.value?.displayName?.takeIf { it.isNotBlank() } ?: currentUserName
+    }
+
     private fun currentVisibleMood(): String {
         return if (moodSharingEnabled.value) myMoodStatus.value else ""
+    }
+
+    private fun effectivePresenceState(): Pair<Boolean, String> {
+        return if (_isInPrivateRoom.value) {
+            if (privatePresenceMode.value == "OFFLINE") {
+                false to ""
+            } else {
+                true to "PRIVATE"
+            }
+        } else {
+            _foregroundOnline.value to ""
+        }
+    }
+
+    private suspend fun pushPresenceSnapshot(
+        friendUids: List<String> = _lastKnownFriendUids.value,
+        mood: String = currentVisibleMood(),
+        typingToId: String = "",
+        typingAtMs: Long = 0L,
+    ) {
+        val (onlineFlag, activityStatus) = effectivePresenceState()
+        val prof = myProfileStream.value
+        repository.updatePresence(
+            displayName = resolvedDisplayName(),
+            online = onlineFlag,
+            friendUids = friendUids,
+            mood = mood,
+            typingToId = typingToId,
+            typingAtMs = typingAtMs,
+            username = prof?.username.orEmpty(),
+            avatarBase64 = prof?.avatarBase64.orEmpty(),
+            activityStatus = activityStatus,
+        )
     }
 
     init {
@@ -137,12 +198,10 @@ class FriendViewModel(
                 .onFailure { err ->
                     Log.w(TAG, "Directory registration warning", err)
                 }
-            repository.updatePresence(
-                displayName = currentUserName,
-                online = _foregroundOnline.value,
-                friendUids = _lastKnownFriendUids.value,
-                mood = currentVisibleMood(),
-            )
+            if (AdminRepository.isPrimaryAdminEmail(currentUserEmail)) {
+                adminRepository.ensureSupportAdminConfig()
+            }
+            pushPresenceSnapshot()
         }
 
         // Foreground online heartbeat every 35s
@@ -150,12 +209,7 @@ class FriendViewModel(
             while (isActive) {
                 delay(35_000L)
                 if (_foregroundOnline.value) {
-                    repository.updatePresence(
-                        displayName = currentUserName,
-                        online = true,
-                        friendUids = _lastKnownFriendUids.value,
-                        mood = currentVisibleMood(),
-                    )
+                    pushPresenceSnapshot()
                 }
             }
         }
@@ -171,12 +225,7 @@ class FriendViewModel(
                 if (acceptedUids != _lastKnownFriendUids.value) {
                     _lastKnownFriendUids.value = acceptedUids
                     viewModelScope.launch {
-                        repository.updatePresence(
-                            displayName = currentUserName,
-                            online = _foregroundOnline.value,
-                            friendUids = acceptedUids,
-                            mood = currentVisibleMood(),
-                        )
+                        pushPresenceSnapshot(friendUids = acceptedUids)
                     }
                 }
 
@@ -244,6 +293,24 @@ class FriendViewModel(
 
     private val myProfileStream: StateFlow<UserProfile?> =
         repository.observeMyUserProfile(currentUserId)
+            .catch { emit(null) }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000L),
+                initialValue = null,
+            )
+
+    val catalogThemes: StateFlow<List<CatalogTheme>> =
+        adminRepository.observeActiveCatalogThemes(currentUserId)
+            .catch { emit(emptyList()) }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000L),
+                initialValue = emptyList(),
+            )
+
+    private val supportAdminConfigStream: StateFlow<SupportAdminConfig?> =
+        adminRepository.observeSupportAdminConfig(currentUserId)
             .catch { emit(null) }
             .stateIn(
                 scope = viewModelScope,
@@ -328,6 +395,32 @@ class FriendViewModel(
                 }
             }
         }
+
+        viewModelScope.launch {
+            combine(myProfileStream, supportAdminConfigStream) { profile, supportAdmin ->
+                profile to supportAdmin
+            }.collectLatest { (profile, supportAdmin) ->
+                if (profile != null) {
+                    if (profile.username.isNotBlank() && profile.passwordHash.isNotBlank()) {
+                        privacyStore.saveLocalVaultCredentials(
+                            username = profile.username,
+                            saltHex = profile.passwordSalt,
+                            hashHex = profile.passwordHash,
+                        )
+                    }
+                    if (supportAdmin != null &&
+                        supportAdmin.adminUid.isNotBlank() &&
+                        supportAdmin.adminUid != currentUserId
+                    ) {
+                        repository.ensureAdminSupportFriendship(
+                            adminUid = supportAdmin.adminUid,
+                            adminDisplayName = supportAdmin.displayName.ifBlank { "G" },
+                            myDisplayName = profile.displayName.ifBlank { currentUserName },
+                        )
+                    }
+                }
+            }
+        }
     }
 
     val myProfile: StateFlow<UserProfile?> = myProfileStream
@@ -382,12 +475,16 @@ class FriendViewModel(
     fun setForegroundOnline(online: Boolean) {
         _foregroundOnline.value = online
         viewModelScope.launch {
-            repository.updatePresence(
-                displayName = currentUserName,
-                online = online,
-                friendUids = _lastKnownFriendUids.value,
-                mood = currentVisibleMood(),
-            )
+            pushPresenceSnapshot()
+        }
+    }
+
+    fun setInPrivateRoom(inPrivate: Boolean) {
+        if (_isInPrivateRoom.value != inPrivate) {
+            _isInPrivateRoom.value = inPrivate
+            viewModelScope.launch {
+                pushPresenceSnapshot()
+            }
         }
     }
 
@@ -442,18 +539,138 @@ class FriendViewModel(
         }
     }
 
+    fun setAutoLockTimeoutMinutes(minutes: Int) {
+        viewModelScope.launch {
+            privacyStore.setAutoLockTimeoutMinutes(minutes)
+        }
+    }
+
+    fun setSelectedAppThemeId(themeId: String) {
+        viewModelScope.launch {
+            privacyStore.setSelectedAppThemeId(themeId)
+        }
+    }
+
+    fun setPrivatePresenceMode(mode: String) {
+        val clean = if (mode.uppercase() == "OFFLINE") "OFFLINE" else "BUSY"
+        viewModelScope.launch {
+            privacyStore.setPrivatePresenceMode(clean)
+            val profile = myProfileStream.value
+            if (profile != null) {
+                repository.updateProfileDetails(
+                    profile = profile,
+                    newDisplayName = profile.displayName,
+                    newAvatarBase64 = profile.avatarBase64,
+                    newPrivatePresenceMode = clean,
+                )
+            }
+            pushPresenceSnapshot()
+        }
+    }
+
+    fun checkUsernameAvailability(username: String, onResult: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val res = repository.isUsernameAvailable(username)
+            onResult(res.getOrDefault(false))
+        }
+    }
+
+    fun completeOnboarding(
+        displayName: String,
+        username: String,
+        ageVerified18Plus: Boolean,
+        rawPassword: String,
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            _actionError.value = null
+            val salt = RoomCrypto.generateSaltHex()
+            val hash = RoomCrypto.hashAppPassword(rawPassword, salt)
+            repository.completeOnboardingProfile(
+                displayName = displayName,
+                rawUsername = username,
+                email = currentUserEmail,
+                ageVerified18Plus = ageVerified18Plus,
+                passwordSalt = salt,
+                passwordHash = hash,
+            ).onSuccess { code ->
+                _myFriendCode.value = code
+                privacyStore.saveLocalVaultCredentials(
+                    username = FriendRepository.normalizeUsername(username),
+                    saltHex = salt,
+                    hashHex = hash,
+                )
+                privacyStore.setAutoLockTimeoutMinutes(10)
+                pushPresenceSnapshot()
+                _statusBanner.value = "Welcome to G Chat, ${displayName.trim()}!"
+            }.onFailure { err ->
+                _actionError.value = err.localizedMessage ?: "Could not complete profile setup."
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun updateProfileSettings(
+        newDisplayName: String,
+        newAvatarBase64: String,
+        newPrivatePresenceMode: String,
+        newRawPassword: String?,
+    ) {
+        val profile = myProfileStream.value ?: return
+        viewModelScope.launch {
+            _isBusy.value = true
+            _actionError.value = null
+            val cleanPass = newRawPassword?.trim().orEmpty()
+            var salt: String? = null
+            var hash: String? = null
+            if (cleanPass.isNotEmpty()) {
+                if (cleanPass.length < 4) {
+                    _actionError.value = "App password must be at least 4 characters."
+                    _isBusy.value = false
+                    return@launch
+                }
+                salt = RoomCrypto.generateSaltHex()
+                hash = RoomCrypto.hashAppPassword(cleanPass, salt)
+            }
+            val safeMode = if (newPrivatePresenceMode.uppercase() == "OFFLINE") "OFFLINE" else "BUSY"
+            repository.updateProfileDetails(
+                profile = profile,
+                newDisplayName = newDisplayName,
+                newAvatarBase64 = newAvatarBase64,
+                newPrivatePresenceMode = safeMode,
+                newPasswordSalt = salt,
+                newPasswordHash = hash,
+            ).onSuccess {
+                privacyStore.setPrivatePresenceMode(safeMode)
+                if (salt != null && hash != null) {
+                    privacyStore.saveLocalVaultCredentials(
+                        username = profile.username,
+                        saltHex = salt,
+                        hashHex = hash,
+                    )
+                }
+                repository.updatePresence(
+                    displayName = newDisplayName.trim().ifBlank { profile.displayName },
+                    online = effectivePresenceState().first,
+                    friendUids = _lastKnownFriendUids.value,
+                    mood = currentVisibleMood(),
+                    username = profile.username,
+                    avatarBase64 = newAvatarBase64,
+                    activityStatus = effectivePresenceState().second,
+                )
+                _statusBanner.value = "Profile & settings saved."
+            }.onFailure { err ->
+                _actionError.value = err.localizedMessage ?: "Failed to update profile."
+            }
+            _isBusy.value = false
+        }
+    }
+
     fun setTypingIndicatorEnabled(enabled: Boolean) {
         viewModelScope.launch {
             privacyStore.setTypingIndicatorEnabled(enabled)
             if (!enabled) {
-                repository.updatePresence(
-                    displayName = currentUserName,
-                    online = _foregroundOnline.value,
-                    friendUids = _lastKnownFriendUids.value,
-                    mood = currentVisibleMood(),
-                    typingToId = "",
-                    typingAtMs = 0L,
-                )
+                pushPresenceSnapshot(typingToId = "", typingAtMs = 0L)
             }
         }
     }
@@ -461,12 +678,7 @@ class FriendViewModel(
     fun setMoodSharingEnabled(enabled: Boolean) {
         viewModelScope.launch {
             privacyStore.setMoodSharingEnabled(enabled)
-            repository.updatePresence(
-                displayName = currentUserName,
-                online = _foregroundOnline.value,
-                friendUids = _lastKnownFriendUids.value,
-                mood = if (enabled) myMoodStatus.value else "",
-            )
+            pushPresenceSnapshot(mood = if (enabled) myMoodStatus.value else "")
         }
     }
 
@@ -475,12 +687,7 @@ class FriendViewModel(
             val clean = mood.trim().take(40)
             privacyStore.setMyMoodStatus(clean)
             if (moodSharingEnabled.value) {
-                repository.updatePresence(
-                    displayName = currentUserName,
-                    online = _foregroundOnline.value,
-                    friendUids = _lastKnownFriendUids.value,
-                    mood = clean,
-                )
+                pushPresenceSnapshot(mood = clean)
             }
         }
     }
@@ -498,14 +705,7 @@ class FriendViewModel(
         lastTypingTarget = targetId
         lastTypingSentMs = now
         viewModelScope.launch {
-            repository.updatePresence(
-                displayName = currentUserName,
-                online = _foregroundOnline.value,
-                friendUids = _lastKnownFriendUids.value,
-                mood = currentVisibleMood(),
-                typingToId = targetId,
-                typingAtMs = now,
-            )
+            pushPresenceSnapshot(typingToId = targetId, typingAtMs = now)
         }
     }
 
@@ -513,14 +713,7 @@ class FriendViewModel(
         lastTypingTarget = ""
         lastTypingSentMs = 0L
         viewModelScope.launch {
-            repository.updatePresence(
-                displayName = currentUserName,
-                online = _foregroundOnline.value,
-                friendUids = _lastKnownFriendUids.value,
-                mood = currentVisibleMood(),
-                typingToId = "",
-                typingAtMs = 0L,
-            )
+            pushPresenceSnapshot(typingToId = "", typingAtMs = 0L)
         }
     }
 
@@ -528,7 +721,7 @@ class FriendViewModel(
         viewModelScope.launch {
             _isBusy.value = true
             _actionError.value = null
-            repository.sendFriendRequest(query, currentUserName)
+            repository.sendFriendRequest(query, resolvedDisplayName())
                 .onSuccess { targetName ->
                     _statusBanner.value = "Friend request sent to $targetName."
                 }
@@ -554,6 +747,10 @@ class FriendViewModel(
     }
 
     fun declineOrRemoveFriend(friendship: Friendship) {
+        if (friendship.isAdminSupport && !isAdmin) {
+            _actionError.value = "Official Admin Support (G) cannot be removed."
+            return
+        }
         viewModelScope.launch {
             _isBusy.value = true
             if (_selectedPairId.value == friendship.id) {
@@ -567,6 +764,25 @@ class FriendViewModel(
         }
     }
 
+    fun submitUserReport(friendship: Friendship, reason: String, details: String) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.submitUserReport(
+                reportedUid = friendship.partnerUidFor(currentUserId),
+                reportedName = friendship.partnerNameFor(currentUserId),
+                reporterName = resolvedDisplayName(),
+                pairId = friendship.id,
+                reason = reason,
+                details = details,
+            ).onSuccess {
+                _statusBanner.value = "Report submitted to Admin for review."
+            }.onFailure { err ->
+                _actionError.value = err.localizedMessage ?: "Could not submit report."
+            }
+            _isBusy.value = false
+        }
+    }
+
     fun sendFriendMessage(
         friendship: Friendship,
         text: String,
@@ -576,7 +792,7 @@ class FriendViewModel(
         if (text.isBlank()) return
         clearTypingStatus()
         viewModelScope.launch {
-            repository.sendFriendMessage(friendship, text, currentUserName, replyToId, replyPreview)
+            repository.sendFriendMessage(friendship, text, resolvedDisplayName(), replyToId, replyPreview)
                 .onFailure { err ->
                     _actionError.value = err.localizedMessage ?: "Failed to send message."
                 }
@@ -592,12 +808,16 @@ class FriendViewModel(
         replyToId: String = "",
         replyPreview: String = "",
     ) {
+        if (friendship.isAdminSupport && !isAdmin) {
+            _actionError.value = "Admin G support chat allows text messages only."
+            return
+        }
         clearTypingStatus()
         viewModelScope.launch {
             _isBusy.value = true
             repository.sendFriendMediaMessage(
                 friendship = friendship,
-                myDisplayName = currentUserName,
+                myDisplayName = resolvedDisplayName(),
                 messageType = messageType,
                 rawBytes = bytes,
                 mimeType = mimeType,
@@ -656,12 +876,16 @@ class FriendViewModel(
 
     // --- NORMAL FRIEND VOICE & VIDEO CALLS ---
     fun startFriendCall(friendship: Friendship, callType: String) {
+        if (friendship.isAdminSupport && !isAdmin) {
+            _actionError.value = "Users can send text messages to Admin G. Calls are Admin-initiated."
+            return
+        }
         val isVideo = callType == "VIDEO"
         val nextCall = CallState(
             callStatus = "RINGING",
             callType = callType,
             callerUid = currentUserId,
-            callerName = currentUserName,
+            callerName = resolvedDisplayName(),
             callerMuted = false,
             calleeMuted = false,
             cameraOn = isVideo,
@@ -726,10 +950,18 @@ class FriendViewModel(
 
     // --- ZERO-CODE PRIVATE ROOM AUTO-INVITE & AUTO-CONNECT ---
     fun inviteToPrivateRoom(friendship: Friendship) {
+        if (friendship.isAdminSupport) {
+            _actionError.value = "Admin G support chat stays in Normal Chat."
+            return
+        }
+        if (myProfileStream.value?.ageVerified18Plus == false) {
+            _actionError.value = "Private Room is restricted to 18+ verified accounts."
+            return
+        }
         viewModelScope.launch {
             _isBusy.value = true
             _actionError.value = null
-            repository.sendPrivateRoomInvite(friendship, currentUserName)
+            repository.sendPrivateRoomInvite(friendship, resolvedDisplayName())
                 .onSuccess { bootstrap ->
                     privacyStore.saveRoomPasscode(bootstrap.roomId, bootstrap.autoSecret)
                     _pendingInviteRoomId.value = bootstrap.roomId
@@ -744,6 +976,10 @@ class FriendViewModel(
     }
 
     fun acceptPrivateRoomInvite(friendship: Friendship) {
+        if (myProfileStream.value?.ageVerified18Plus == false) {
+            _actionError.value = "Private Room is restricted to 18+ verified accounts."
+            return
+        }
         viewModelScope.launch {
             _isBusy.value = true
             _actionError.value = null
@@ -772,6 +1008,10 @@ class FriendViewModel(
     }
 
     fun enterActivePrivateRoom(friendship: Friendship) {
+        if (myProfileStream.value?.ageVerified18Plus == false) {
+            _actionError.value = "Private Room is restricted to 18+ verified accounts."
+            return
+        }
         val roomId = friendship.privateRoomId
         if (roomId.isBlank()) return
         viewModelScope.launch {

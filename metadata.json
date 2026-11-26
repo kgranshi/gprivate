@@ -1,6 +1,6 @@
 {
-  "name": "G Private Room",
-  "description": "A private shared room for two authorized members with unified chat, calls, shared music, games, themes, and instant room reset.",
+  "name": "G Chat",
+  "description": "G Chat — Normal, kid-safe Family, and E2EE Private Rooms with calls, synced music, YouTube Watch Together, seasonal themes, and HTML5 games.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

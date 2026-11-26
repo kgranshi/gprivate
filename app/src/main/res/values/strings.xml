@@ -1,8 +1,8 @@
 <resources>
-    <string name="app_name">G Private Room</string>
-    <string name="auth_tagline">Connect permanently as friends, chat &amp; call freely, and enter your encrypted Private Room with a single tap.</string>
+    <string name="app_name">G Chat</string>
+    <string name="auth_tagline">Connect with friends, enjoy a kid-safe Family Room, and step into an encrypted Private Room anytime.</string>
     <string name="auth_google_button">Sign in with Google</string>
-    <string name="auth_privacy_note">End-to-end encrypted inside your shared Private Room. No public gallery auto-save. No notification previews by default.</string>
+    <string name="auth_privacy_note">Normal, Family &amp; End-to-End Encrypted Private Rooms. Custom username, auto-lock security, and family-safe filtering.</string>
     <string name="tab_chat">Chat</string>
     <string name="tab_call">Call</string>
     <string name="tab_music">Music</string>

@@ -70,6 +70,7 @@ import kotlinx.coroutines.launch
 fun RoomExperienceRoot(
     viewModel: RoomViewModel,
     currentUserId: String,
+    ageVerified18Plus: Boolean = true,
     onExitedToNormalChat: () -> Unit,
     onPartnerExitedRoom: () -> Unit,
     onSignOut: () -> Unit,
@@ -128,10 +129,17 @@ fun RoomExperienceRoot(
 
     val successData = (uiState as? UiState.Success)?.data
     val roomPreset = RoomThemePreset.fromId(successData?.room?.themeId)
-    val resolvedTheme = if (successData != null) {
-        ResolvedRoomTheme.resolve(successData.room?.themeId, successData.catalogThemes)
+    val baseResolvedTheme = if (successData != null) {
+        val safeThemes = successData.catalogThemes.filter { it.supportsAge(ageVerified18Plus) }
+        ResolvedRoomTheme.resolve(successData.room?.themeId, safeThemes)
     } else {
         ResolvedRoomTheme.fromPreset(RoomThemePreset.MIDNIGHT_OBSIDIAN)
+    }
+    val customWallpaper = successData?.room?.customWallpaperUrl?.trim().orEmpty()
+    val resolvedTheme = if (customWallpaper.startsWith("https://")) {
+        baseResolvedTheme.copy(wallpaperUrl = customWallpaper)
+    } else {
+        baseResolvedTheme
     }
 
     GPrivateRoomTheme(preset = roomPreset, resolvedTheme = resolvedTheme) {
@@ -353,7 +361,7 @@ fun RoomExperienceRoot(
                                         RoomTab.MUSIC -> MusicTab(
                                             room = room,
                                             currentUserId = currentUserId,
-                                            catalogTracks = data.catalogTracks,
+                                            catalogTracks = data.catalogTracks.filter { it.supportsAge(ageVerified18Plus) },
                                             onTogglePlayPause = { viewModel.toggleMusicPlayPause(room) },
                                             onStop = { viewModel.stopMusic(room) },
                                             onNextTrack = { viewModel.nextMusicTrack(room) },
@@ -373,38 +381,41 @@ fun RoomExperienceRoot(
                                             },
                                         )
 
-                                        RoomTab.GAMES -> GamesTab(
-                                            room = room,
-                                            currentUserId = currentUserId,
-                                            catalogGames = data.catalogGames,
-                                            onProposeGame = { type -> viewModel.proposeGame(room, type) },
-                                            onProposeCustomGame = { cg -> viewModel.proposeCustomGame(room, cg) },
-                                            onAcceptOrStartGame = { viewModel.acceptOrStartGame(room) },
-                                            onCloseOrDeclineGame = { viewModel.closeOrDeclineGame(room) },
-                                            onTicTacToeMove = { idx -> viewModel.makeTicTacToeMove(room, idx) },
-                                            onConnectFourMove = { col -> viewModel.makeConnectFourMove(room, col) },
-                                            onRpsChoice = { choice -> viewModel.submitRpsChoice(room, choice) },
-                                            onAdvanceTruthOrDare = { completed ->
-                                                viewModel.advanceTruthOrDare(room, data.catalogGames, completed)
-                                            },
-                                            onSubmitQuizOption = { optIdx ->
-                                                viewModel.submitQuizOption(room, data.catalogGames, optIdx)
-                                            },
-                                            onSubmitWordScrambleGuess = { guess ->
-                                                viewModel.submitWordScrambleGuess(room, data.catalogGames, guess)
-                                            },
-                                            onHtmlGameState = { stateJson, nextTurn ->
-                                                viewModel.updateHtmlGameState(room, stateJson, nextTurn)
-                                            },
-                                            onHtmlGameWin = { result ->
-                                                viewModel.reportHtmlGameResult(room, result)
-                                            },
-                                            onShowGameNotice = viewModel::showGameNotice,
-                                        )
+                                        RoomTab.GAMES -> {
+                                            val safeCatalogGames = data.catalogGames.filter { it.supportsAge(ageVerified18Plus) }
+                                            GamesTab(
+                                                room = room,
+                                                currentUserId = currentUserId,
+                                                catalogGames = safeCatalogGames,
+                                                onProposeGame = { type -> viewModel.proposeGame(room, type) },
+                                                onProposeCustomGame = { cg -> viewModel.proposeCustomGame(room, cg) },
+                                                onAcceptOrStartGame = { viewModel.acceptOrStartGame(room) },
+                                                onCloseOrDeclineGame = { viewModel.closeOrDeclineGame(room) },
+                                                onTicTacToeMove = { idx -> viewModel.makeTicTacToeMove(room, idx) },
+                                                onConnectFourMove = { col -> viewModel.makeConnectFourMove(room, col) },
+                                                onRpsChoice = { choice -> viewModel.submitRpsChoice(room, choice) },
+                                                onAdvanceTruthOrDare = { completed ->
+                                                    viewModel.advanceTruthOrDare(room, safeCatalogGames, completed)
+                                                },
+                                                onSubmitQuizOption = { optIdx ->
+                                                    viewModel.submitQuizOption(room, safeCatalogGames, optIdx)
+                                                },
+                                                onSubmitWordScrambleGuess = { guess ->
+                                                    viewModel.submitWordScrambleGuess(room, safeCatalogGames, guess)
+                                                },
+                                                onHtmlGameState = { stateJson, nextTurn ->
+                                                    viewModel.updateHtmlGameState(room, stateJson, nextTurn)
+                                                },
+                                                onHtmlGameWin = { result ->
+                                                    viewModel.reportHtmlGameResult(room, result)
+                                                },
+                                                onShowGameNotice = viewModel::showGameNotice,
+                                            )
+                                        }
 
                                         RoomTab.ROOM -> RoomSettingsTab(
                                             room = room,
-                                            catalogThemes = data.catalogThemes,
+                                            catalogThemes = data.catalogThemes.filter { it.supportsAge(ageVerified18Plus) },
                                             keyFingerprint = data.keyFingerprint,
                                             appLockEnabled = appLockEnabled,
                                             typingIndicatorEnabled = typingIndicatorEnabled,
@@ -413,6 +424,7 @@ fun RoomExperienceRoot(
                                             isBusy = isBusy,
                                             onRenameRoom = { name -> viewModel.renameRoom(room, name) },
                                             onSelectTheme = { themeId -> viewModel.updateTheme(room, themeId) },
+                                            onUpdateCustomWallpaper = { url -> viewModel.updateCustomWallpaper(room, url) },
                                             onToggleNotificationPreviews = { enabled ->
                                                 viewModel.updateNotificationPreviews(room, enabled)
                                             },

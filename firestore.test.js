@@ -779,4 +779,347 @@ test("Admin seasonal themes (catalog_themes), live mood/typing presence, friend/
   );
 });
 
+test("Onboarding @username claim, profile update, non-admin privacy, and Admin G support restrictions", async () => {
+  const adminDb = testEnv
+    .authenticatedContext("admin_uid_001", {
+      email: "koiralagopalpd@gmail.com",
+      email_verified: true,
+    })
+    .firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 3000);
+  const salt = "a".repeat(32);
+  const hash = "b".repeat(64);
+
+  // Admin publishes official support_admin config ('G')
+  await assertSucceeds(
+    adminDb.collection("app_config").doc("support_admin").set({
+      configId: "support_admin",
+      adminUid: "admin_uid_001",
+      displayName: "G",
+      updatedAt: now,
+    })
+  );
+
+  // Alice completes onboarding profile and claims @alice_np
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice Display",
+      username: "alice_np",
+      email: "alice@example.com",
+      friendCode: "G-ALICE1",
+      ageVerified18Plus: true,
+      acceptedTerms: true,
+      onboardingCompleted: true,
+      avatarBase64: "",
+      passwordSalt: salt,
+      passwordHash: hash,
+      privatePresenceMode: "BUSY",
+      banned: false,
+      banReason: "",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("usernames").doc("alice_np").set({
+      username: "alice_np",
+      userId: ALICE_UID,
+      displayName: "Alice Display",
+      friendCode: "G-ALICE1",
+      updatedAt: now,
+    })
+  );
+
+  // Reserved username & duplicate claim by Bob are rejected; listing /usernames is denied
+  await assertFails(
+    bobDb.collection("usernames").doc("admin").set({
+      username: "admin",
+      userId: BOB_UID,
+      displayName: "Bob",
+      friendCode: "G-BOB002",
+      updatedAt: now,
+    })
+  );
+  await assertFails(
+    bobDb.collection("usernames").doc("alice_np").set({
+      username: "alice_np",
+      userId: BOB_UID,
+      displayName: "Bob",
+      friendCode: "G-BOB002",
+      updatedAt: now,
+    })
+  );
+  await assertFails(bobDb.collection("usernames").get());
+
+  // Bob can look up exact @alice_np, but CANNOT read Alice's /users/{uid} (real Gmail privacy)
+  await assertSucceeds(bobDb.collection("usernames").doc("alice_np").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
+  // Admin CAN read Alice's full user profile
+  await assertSucceeds(adminDb.collection("users").doc(ALICE_UID).get());
+
+  // Auto-friend Admin 'G' created as ACCEPTED immediately, while faking auto-friend with Bob is rejected
+  const gPairId = `admin_uid_001_${ALICE_UID}`;
+  const fakeAutoPairId = `${ALICE_UID}_${BOB_UID}`;
+  await assertFails(
+    aliceDb.collection("friendships").doc(fakeAutoPairId).set({
+      memberUids: [ALICE_UID, BOB_UID],
+      requesterUid: ALICE_UID,
+      requesterName: "Alice Display",
+      recipientUid: BOB_UID,
+      recipientName: "Bob",
+      status: "ACCEPTED",
+      isAdminSupport: true,
+      call: baseCall(),
+      privateInviteStatus: "NONE",
+      privateInviteByUid: "",
+      privateInviteByName: "",
+      privateRoomId: "",
+      privateAutoKey: "",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("friendships").doc(gPairId).set({
+      memberUids: ["admin_uid_001", ALICE_UID],
+      requesterUid: ALICE_UID,
+      requesterName: "Alice Display",
+      recipientUid: "admin_uid_001",
+      recipientName: "G",
+      status: "ACCEPTED",
+      isAdminSupport: true,
+      call: baseCall(),
+      privateInviteStatus: "NONE",
+      privateInviteByUid: "",
+      privateInviteByName: "",
+      privateRoomId: "",
+      privateAutoKey: "",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Alice can send TEXT to Admin 'G', CANNOT delete G, CANNOT send IMAGE/media, CANNOT call or invite Private Room
+  await assertSucceeds(
+    aliceDb.collection("friendships").doc(gPairId).collection("messages").doc("gm_1").set({
+      pairId: gPairId,
+      senderUid: ALICE_UID,
+      senderName: "Alice Display",
+      memberUids: ["admin_uid_001", ALICE_UID],
+      text: "Hello Support!",
+      messageType: "TEXT",
+      createdAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("friendships").doc(gPairId).collection("messages").doc("gm_img").set({
+      pairId: gPairId,
+      senderUid: ALICE_UID,
+      senderName: "Alice Display",
+      memberUids: ["admin_uid_001", ALICE_UID],
+      text: "Photo",
+      messageType: "IMAGE",
+      createdAt: new Date(Date.now() - 900),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("friendships").doc(gPairId).update({
+      call: { ...baseCall(), callStatus: "RINGING", callerUid: ALICE_UID, callerName: "Alice Display" },
+      updatedAt: new Date(Date.now() - 800),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("friendships").doc(gPairId).update({
+      privateInviteStatus: "PENDING",
+      privateInviteByUid: ALICE_UID,
+      privateInviteByName: "Alice Display",
+      updatedAt: new Date(Date.now() - 800),
+    })
+  );
+  await assertFails(aliceDb.collection("friendships").doc(gPairId).delete());
+
+  // Admin 'G' CAN initiate a call to Alice in the support chat
+  await assertSucceeds(
+    adminDb.collection("friendships").doc(gPairId).update({
+      call: { ...baseCall(), callStatus: "RINGING", callerUid: "admin_uid_001", callerName: "G" },
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+});
+
+test("User moderation reports, catalog audienceScope, custom private wallpaper, and Kid-Safe Family Rooms", async () => {
+  const adminDb = testEnv
+    .authenticatedContext("admin_uid_001", {
+      email: "koiralagopalpd@gmail.com",
+      email_verified: true,
+    })
+    .firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const eveDb = testEnv.authenticatedContext(EVE_UID).firestore();
+  const now = new Date(Date.now() - 3000);
+
+  // 1. Reports: Alice submits report; Eve cannot read/list; Alice cannot resolve; Admin lists & resolves
+  await assertSucceeds(
+    aliceDb.collection("reports").doc("rep_001").set({
+      reporterUid: ALICE_UID,
+      reporterName: "Alice",
+      reportedUid: EVE_UID,
+      reportedName: "Eve",
+      pairId: `${ALICE_UID}_${EVE_UID}`,
+      reason: "Harassment",
+      details: "Spamming inappropriate texts",
+      status: "OPEN",
+      reviewedByUid: "",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(eveDb.collection("reports").doc("rep_001").get());
+  await assertFails(aliceDb.collection("reports").get());
+  await assertFails(
+    aliceDb.collection("reports").doc("rep_001").update({
+      status: "RESOLVED",
+      reviewedByUid: ALICE_UID,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertSucceeds(adminDb.collection("reports").get());
+  await assertSucceeds(
+    adminDb.collection("reports").doc("rep_001").update({
+      status: "RESOLVED",
+      reviewedByUid: "admin_uid_001",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // 2. audienceScope on catalog_themes and customWallpaperUrl on Private Room
+  await assertSucceeds(
+    adminDb.collection("catalog_themes").doc("thm_family_bright").set({
+      themeId: "thm_family_bright",
+      name: "Sunny Family Park",
+      subtitle: "Kid-safe cheerful sky theme",
+      seasonTag: "Family",
+      wallpaperUrl: "",
+      ambientEffect: "SPARKLES",
+      audienceScope: "FAMILY_ONLY",
+      isDark: false,
+      bgHex: "#F0F9FF",
+      bgGlowHex: "#BAE6FD",
+      primaryHex: "#0284C7",
+      secondaryHex: "#10B981",
+      myBubbleHex: "#0284C7",
+      myTextHex: "#FFFFFF",
+      partnerBubbleHex: "#FFFFFF",
+      partnerTextHex: "#0F172A",
+      inputBarHex: "#E0F2FE",
+      active: true,
+      addedByUid: "admin_uid_001",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc(ROOM_ID).set({
+      roomCode: ROOM_ID,
+      roomName: "Our Space",
+      ownerUid: ALICE_UID,
+      memberOneUid: ALICE_UID,
+      memberOneName: "Alice",
+      memberTwoUid: BOB_UID,
+      memberTwoName: "Bob",
+      memberUids: [ALICE_UID, BOB_UID],
+      passcodeHash: PASSCODE_HASH,
+      epoch: 1,
+      themeId: "MIDNIGHT_OBSIDIAN",
+      customWallpaperUrl: "",
+      notificationPreviewsEnabled: false,
+      music: baseMusic(),
+      call: baseCall(),
+      game: baseGame(),
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("rooms").doc(ROOM_ID).update({
+      customWallpaperUrl: "https://cdn.example.com/private-wall.jpg",
+      updatedAt: new Date(Date.now() - 800),
+    })
+  );
+
+  // 3. Kid-Safe Family Room: create, join by code, unfiltered list denied, Truth or Dare blocked, own-only delete
+  const famCode = "FAM7K2P9Q";
+  await assertSucceeds(
+    aliceDb.collection("family_rooms").doc(famCode).set({
+      roomCode: famCode,
+      roomName: "Koirala Home",
+      ownerUid: ALICE_UID,
+      memberUids: [ALICE_UID],
+      memberNames: { [ALICE_UID]: "Alice" },
+      themeId: "thm_family_bright",
+      music: baseMusic(),
+      game: baseGame(),
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertFails(bobDb.collection("family_rooms").get());
+  await assertSucceeds(bobDb.collection("family_rooms").doc(famCode).get());
+  await assertSucceeds(
+    bobDb.collection("family_rooms").doc(famCode).update({
+      memberUids: [ALICE_UID, BOB_UID],
+      memberNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob" },
+      updatedAt: new Date(Date.now() - 700),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("family_rooms").where("memberUids", "array-contains", BOB_UID).get()
+  );
+
+  // Adult TRUTH_OR_DARE rejected in Family Room; WORD_SCRAMBLE allowed
+  await assertFails(
+    bobDb.collection("family_rooms").doc(famCode).update({
+      game: { ...baseGame(), gameType: "TRUTH_OR_DARE", gameStatus: "CHALLENGE", proposedByUid: BOB_UID },
+      updatedAt: new Date(Date.now() - 600),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("family_rooms").doc(famCode).update({
+      game: { ...baseGame(), gameType: "WORD_SCRAMBLE", gameStatus: "ACTIVE", proposedByUid: BOB_UID },
+      updatedAt: new Date(Date.now() - 550),
+    })
+  );
+
+  // Family Room messages & media chunks + own-only delete
+  await assertSucceeds(
+    aliceDb.collection("family_rooms").doc(famCode).collection("messages").doc("fm_1").set({
+      familyId: famCode,
+      senderUid: ALICE_UID,
+      senderName: "Alice",
+      senderAvatarBase64: "",
+      memberUids: [ALICE_UID, BOB_UID],
+      text: "Good morning family!",
+      messageType: "TEXT",
+      reactions: {},
+      createdAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    bobDb.collection("family_rooms").doc(famCode).collection("messages").doc("fm_1").delete()
+  );
+  await assertSucceeds(
+    bobDb.collection("family_rooms").doc(famCode).collection("messages").doc("fm_1").update({
+      reactions: { [BOB_UID]: "❤️" },
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("family_rooms").doc(famCode).collection("messages").doc("fm_1").delete()
+  );
+});
+
+
 

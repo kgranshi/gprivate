@@ -78,6 +78,7 @@ fun RoomSettingsTab(
     isBusy: Boolean,
     onRenameRoom: (String) -> Unit,
     onSelectTheme: (String) -> Unit,
+    onUpdateCustomWallpaper: (String) -> Unit,
     onToggleNotificationPreviews: (Boolean) -> Unit,
     onToggleAppLock: (Boolean) -> Unit,
     onToggleTypingIndicator: (Boolean) -> Unit,
@@ -89,6 +90,7 @@ fun RoomSettingsTab(
     modifier: Modifier = Modifier,
 ) {
     var roomNameDraft by remember(room.roomName) { mutableStateOf(room.roomName) }
+    var customWallpaperDraft by remember(room.customWallpaperUrl) { mutableStateOf(room.customWallpaperUrl) }
     var moodDraft by remember(myMoodStatus) { mutableStateOf(myMoodStatus) }
     var showResetConfirm by remember { mutableStateOf(false) }
 
@@ -300,6 +302,56 @@ fun RoomSettingsTab(
                                 )
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        // 1b. Extra Private Room Custom Wallpaper Override
+        Card(
+            shape = RoundedCornerShape(22.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.94f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text("Extra Private Wallpaper (Optional)", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    text = "Layer your own HTTPS wallpaper behind the chosen theme for just this private chat. Leave empty to use the Admin theme wallpaper.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = customWallpaperDraft,
+                    onValueChange = { customWallpaperDraft = it },
+                    label = { Text("Wallpaper Image URL (https://...)") },
+                    placeholder = { Text("https://.../wallpaper.jpg") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("private_custom_wallpaper_input"),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                ) {
+                    if (room.customWallpaperUrl.isNotBlank() || customWallpaperDraft.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                customWallpaperDraft = ""
+                                onUpdateCustomWallpaper("")
+                            },
+                            enabled = !isBusy,
+                        ) {
+                            Text("Clear")
+                        }
+                    }
+                    Button(
+                        onClick = { onUpdateCustomWallpaper(customWallpaperDraft) },
+                        enabled = !isBusy && (customWallpaperDraft.trim().isEmpty() || customWallpaperDraft.trim().startsWith("https://")),
+                        modifier = Modifier.testTag("save_private_wallpaper_btn"),
+                    ) {
+                        Text("Apply Wallpaper")
                     }
                 }
             }

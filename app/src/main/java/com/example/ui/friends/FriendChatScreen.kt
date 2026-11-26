@@ -22,6 +22,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -35,6 +37,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -51,6 +54,7 @@ import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
@@ -61,14 +65,17 @@ import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -90,7 +97,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -112,7 +118,9 @@ import com.example.media.InlineVoiceNotePlayer
 import com.example.media.VoiceNoteRecorder
 import com.example.media.WebRtcTelemetryState
 import com.example.ui.call.LiveCallStage
-import com.example.ui.theme.LocalRoomThemePreset
+import com.example.ui.room.RoomThemeBackdrop
+import com.example.ui.theme.LocalResolvedRoomTheme
+import com.example.ui.theme.ResolvedRoomTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.webrtc.EglBase
@@ -120,7 +128,7 @@ import org.webrtc.VideoTrack
 import java.text.SimpleDateFormat
 import java.util.Locale
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun FriendChatScreen(
     friendship: Friendship,
@@ -129,6 +137,8 @@ fun FriendChatScreen(
     mediaBytesCache: Map<String, ByteArray>,
     loadingMediaIds: Set<String>,
     currentUserId: String,
+    isCurrentUserAdmin: Boolean,
+    ageVerified18Plus: Boolean,
     localSpeakerOn: Boolean,
     localVideoTrack: VideoTrack?,
     remoteVideoTrack: VideoTrack?,
@@ -148,6 +158,7 @@ fun FriendChatScreen(
     onLoadMedia: (FriendMessage, ((ByteArray) -> Unit)?) -> Unit,
     onToggleReaction: (FriendMessage, String) -> Unit,
     onDeleteSelectedMessages: (List<FriendMessage>) -> Unit,
+    onReportUser: (reason: String, details: String) -> Unit,
     onPostLocalBanner: (String) -> Unit,
     onStartVoiceCall: () -> Unit,
     onStartVideoCall: () -> Unit,
@@ -163,17 +174,21 @@ fun FriendChatScreen(
     onDeclinePrivateRoomInvite: () -> Unit,
     onEnterPrivateRoom: () -> Unit,
 ) {
-    val preset = LocalRoomThemePreset.current
+    val resolvedTheme = LocalResolvedRoomTheme.current
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
+
+    val textOnlySupportChat = friendship.isAdminSupport && !isCurrentUserAdmin
+    val canUsePrivateRoom = !friendship.isAdminSupport && ageVerified18Plus
 
     var draft by remember { mutableStateOf("") }
     var replyTarget by remember { mutableStateOf<FriendMessage?>(null) }
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var previewImage by remember { mutableStateOf<Pair<FriendMessage, Bitmap>?>(null) }
     var videoPlayerData by remember { mutableStateOf<Triple<String, String, ByteArray>?>(null) }
+    var showReportDialog by remember { mutableStateOf(false) }
 
     var pendingCallAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var pendingMicAction by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -209,8 +224,13 @@ fun FriendChatScreen(
         partnerPresence.typingToId == friendship.id &&
         (nowMs - partnerPresence.typingAtMs) in 0L..8_000L
 
-    val partnerName = friendship.partnerNameFor(currentUserId)
+    val partnerName = if (friendship.isAdminSupport && !isCurrentUserAdmin) {
+        "G"
+    } else {
+        friendship.partnerNameFor(currentUserId)
+    }
     val isOnline = isPresenceOnline(partnerPresence)
+    val isBusyInPrivate = isOnline && partnerPresence?.activityStatus == "PRIVATE"
     val presenceLabel = formatPresenceText(partnerPresence)
     val call = friendship.call
     val isCaller = call.callerUid == currentUserId
@@ -396,28 +416,25 @@ fun FriendChatScreen(
         }
     }
 
-    Scaffold(
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        contentWindowInsets = WindowInsets.navigationBars,
-        containerColor = preset.background,
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            preset.ambientGlowTop,
-                            preset.background,
-                            preset.ambientGlowBottom,
-                        )
-                    )
-                )
-                .padding(innerPadding)
-                .statusBarsPadding()
-                .imePadding(),
-        ) {
-            Column(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        RoomThemeBackdrop(
+            theme = resolvedTheme,
+            modifier = Modifier.fillMaxSize(),
+        )
+
+        Scaffold(
+            snackbarHost = { SnackbarHost(snackbarHostState) },
+            contentWindowInsets = WindowInsets.navigationBars,
+            containerColor = Color.Transparent,
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .statusBarsPadding()
+                    .imePadding(),
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
                 // Top Bar OR Long-Press Selection Bar
                 val selectedMessages = messages.filter { it.id in selectedIds }
                 if (selectedMessages.isNotEmpty()) {
@@ -526,123 +543,162 @@ fun FriendChatScreen(
                         }
                     }
                 } else {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.84f),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            IconButton(
-                                onClick = onBack,
-                                modifier = Modifier.minimumInteractiveComponentSize().testTag("friend_chat_back"),
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f),
                             ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = "Back to Friends",
-                                )
-                            }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                IconButton(
+                                    onClick = onBack,
+                                    modifier = Modifier.minimumInteractiveComponentSize().testTag("friend_chat_back"),
                                 ) {
-                                    Text(
-                                        text = partnerName,
-                                        style = MaterialTheme.typography.titleLarge,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = "Back to Friends",
                                     )
-                                    if (!partnerPresence?.mood.isNullOrBlank()) {
-                                        Surface(
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = MaterialTheme.colorScheme.secondaryContainer,
-                                        ) {
-                                            Text(
-                                                text = partnerPresence?.mood.orEmpty(),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                            )
+                                }
+                                UserAvatarCircle(
+                                    avatarBase64 = partnerPresence?.avatarBase64.orEmpty(),
+                                    displayName = partnerName,
+                                    size = 36.dp,
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            text = partnerName,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (!partnerPresence?.mood.isNullOrBlank()) {
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                            ) {
+                                                Text(
+                                                    text = partnerPresence?.mood.orEmpty(),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                )
+                                            }
                                         }
                                     }
-                                }
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(8.dp)
-                                            .background(
-                                                if (isOnline) Color(0xFF34D399) else Color.Gray,
-                                                CircleShape,
-                                            )
-                                    )
-                                    Text(
-                                        text = if (isPartnerTyping) "typing..." else presenceLabel,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (isPartnerTyping) MaterialTheme.colorScheme.primary
-                                        else if (isOnline) Color(0xFF34D399)
-                                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                        }
-
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                        ) {
-                            IconButton(
-                                onClick = { requestPermissionsAndRun(false, onStartVoiceCall) },
-                                enabled = call.callStatus == "IDLE",
-                                modifier = Modifier.minimumInteractiveComponentSize().testTag("friend_voice_call_btn"),
-                            ) {
-                                Icon(Icons.Filled.Call, contentDescription = "Voice call")
-                            }
-                            IconButton(
-                                onClick = { requestPermissionsAndRun(true, onStartVideoCall) },
-                                enabled = call.callStatus == "IDLE",
-                                modifier = Modifier.minimumInteractiveComponentSize().testTag("friend_video_call_btn"),
-                            ) {
-                                Icon(Icons.Filled.Videocam, contentDescription = "Video call")
-                            }
-                            when (friendship.privateInviteStatus) {
-                                "ACTIVE" -> {
-                                    Button(
-                                        onClick = onEnterPrivateRoom,
-                                        shape = RoundedCornerShape(12.dp),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = MaterialTheme.colorScheme.tertiary,
-                                            contentColor = MaterialTheme.colorScheme.onPrimary,
-                                        ),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                        modifier = Modifier.testTag("friend_chat_enter_private"),
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
-                                        Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.size(4.dp))
-                                        Text("Private")
+                                        Box(
+                                            modifier = Modifier
+                                                .size(8.dp)
+                                                .background(
+                                                    when {
+                                                        isBusyInPrivate -> Color(0xFFF59E0B)
+                                                        isOnline -> Color(0xFF34D399)
+                                                        else -> Color.Gray
+                                                    },
+                                                    CircleShape,
+                                                )
+                                        )
+                                        Text(
+                                            text = when {
+                                                isPartnerTyping -> "typing..."
+                                                textOnlySupportChat -> "Admin Support • Text only"
+                                                else -> presenceLabel
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = when {
+                                                isPartnerTyping -> resolvedTheme.primary
+                                                isBusyInPrivate -> Color(0xFFF59E0B)
+                                                isOnline -> Color(0xFF34D399)
+                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                        )
                                     }
                                 }
-                                "PENDING" -> Unit
-                                else -> {
-                                    Button(
-                                        onClick = onInvitePrivateRoom,
-                                        enabled = !isBusy,
-                                        shape = RoundedCornerShape(12.dp),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                        modifier = Modifier.testTag("friend_chat_go_private"),
+                            }
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                if (!textOnlySupportChat) {
+                                    IconButton(
+                                        onClick = { requestPermissionsAndRun(false, onStartVoiceCall) },
+                                        enabled = call.callStatus == "IDLE",
+                                        modifier = Modifier.minimumInteractiveComponentSize().testTag("friend_voice_call_btn"),
                                     ) {
-                                        Icon(Icons.Filled.Shield, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.size(4.dp))
-                                        Text("Go Private")
+                                        Icon(Icons.Filled.Call, contentDescription = "Voice call")
+                                    }
+                                    IconButton(
+                                        onClick = { requestPermissionsAndRun(true, onStartVideoCall) },
+                                        enabled = call.callStatus == "IDLE",
+                                        modifier = Modifier.minimumInteractiveComponentSize().testTag("friend_video_call_btn"),
+                                    ) {
+                                        Icon(Icons.Filled.Videocam, contentDescription = "Video call")
+                                    }
+                                }
+                                if (!friendship.isAdminSupport) {
+                                    IconButton(
+                                        onClick = { showReportDialog = true },
+                                        modifier = Modifier.minimumInteractiveComponentSize().testTag("friend_report_user_btn"),
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Flag,
+                                            contentDescription = "Report user",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                if (canUsePrivateRoom) {
+                                    when (friendship.privateInviteStatus) {
+                                        "ACTIVE" -> {
+                                            Button(
+                                                onClick = onEnterPrivateRoom,
+                                                shape = RoundedCornerShape(12.dp),
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = MaterialTheme.colorScheme.tertiary,
+                                                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                                                ),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                                modifier = Modifier.testTag("friend_chat_enter_private"),
+                                            ) {
+                                                Icon(Icons.Filled.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.size(4.dp))
+                                                Text("Private")
+                                            }
+                                        }
+                                        "PENDING" -> Unit
+                                        else -> {
+                                            Button(
+                                                onClick = onInvitePrivateRoom,
+                                                enabled = !isBusy,
+                                                shape = RoundedCornerShape(12.dp),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                                modifier = Modifier.testTag("friend_chat_go_private"),
+                                            ) {
+                                                Icon(Icons.Filled.Shield, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.size(4.dp))
+                                                Text("Go Private")
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -650,8 +706,8 @@ fun FriendChatScreen(
                     }
                 }
 
-                // Private Room Invite Banner
-                AnimatedVisibility(visible = friendship.privateInviteStatus == "PENDING") {
+                // Private Room Invite Banner (18+ only)
+                AnimatedVisibility(visible = canUsePrivateRoom && friendship.privateInviteStatus == "PENDING") {
                     val isIncoming = friendship.privateInviteByUid != currentUserId
                     Card(
                         shape = RoundedCornerShape(16.dp),
@@ -848,6 +904,7 @@ fun FriendChatScreen(
                                 msg = msg,
                                 isMine = isMine,
                                 isSelected = isSelected,
+                                resolvedTheme = resolvedTheme,
                                 cachedBytes = mediaBytesCache[msg.mediaId],
                                 isMediaLoading = msg.mediaId in loadingMediaIds,
                                 onToggleSelection = {
@@ -957,100 +1014,122 @@ fun FriendChatScreen(
                         }
                     }
                 } else {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    Surface(
+                        color = resolvedTheme.inputBarColor.copy(alpha = 0.94f),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        IconButton(
-                            onClick = {
-                                photoPickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                )
-                            },
-                            enabled = !isBusy,
-                            modifier = Modifier.minimumInteractiveComponentSize().testTag("friend_pick_photo_btn"),
-                        ) {
-                            Icon(
-                                Icons.Filled.PhotoLibrary,
-                                contentDescription = "Send photo",
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                videoPickerLauncher.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                                )
-                            },
-                            enabled = !isBusy,
-                            modifier = Modifier.minimumInteractiveComponentSize().testTag("friend_pick_video_btn"),
-                        ) {
-                            Icon(
-                                Icons.Filled.VideoFile,
-                                contentDescription = "Send short video (max 15s, 5MB)",
-                                tint = MaterialTheme.colorScheme.secondary,
-                            )
-                        }
-                        OutlinedTextField(
-                            value = draft,
-                            onValueChange = {
-                                draft = it
-                                onTypingChanged(it.isNotBlank())
-                            },
-                            placeholder = { Text("Message $partnerName...") },
-                            singleLine = false,
-                            maxLines = 4,
-                            shape = RoundedCornerShape(22.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("friend_chat_input"),
-                        )
-                        if (draft.isBlank()) {
-                            IconButton(
-                                onClick = { startVoiceRecording() },
-                                enabled = !isBusy,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .background(MaterialTheme.colorScheme.secondaryContainer, CircleShape)
-                                    .testTag("friend_record_voice_btn"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Mic,
-                                    contentDescription = "Record voice note (max 15s)",
-                                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            if (textOnlySupportChat) {
+                                Text(
+                                    text = "Admin Support (G) • Text messages only",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = resolvedTheme.primary,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
                                 )
                             }
-                        } else {
-                            IconButton(
-                                onClick = {
-                                    val txt = draft.trim()
-                                    if (txt.isNotEmpty()) {
-                                        val reply = replyTarget
-                                        onSendMessage(txt, reply?.id.orEmpty(), reply?.text.orEmpty())
-                                        draft = ""
-                                        replyTarget = null
-                                        onTypingChanged(false)
-                                    }
-                                },
+                            Row(
                                 modifier = Modifier
-                                    .size(48.dp)
-                                    .background(MaterialTheme.colorScheme.primary, CircleShape)
-                                    .testTag("friend_chat_send"),
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.Send,
-                                    contentDescription = "Send message",
-                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                if (!textOnlySupportChat) {
+                                    IconButton(
+                                        onClick = {
+                                            photoPickerLauncher.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                            )
+                                        },
+                                        enabled = !isBusy,
+                                        modifier = Modifier.minimumInteractiveComponentSize().testTag("friend_pick_photo_btn"),
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.PhotoLibrary,
+                                            contentDescription = "Send photo",
+                                            tint = resolvedTheme.primary,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            videoPickerLauncher.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                                            )
+                                        },
+                                        enabled = !isBusy,
+                                        modifier = Modifier.minimumInteractiveComponentSize().testTag("friend_pick_video_btn"),
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.VideoFile,
+                                            contentDescription = "Send short video (max 15s, 5MB)",
+                                            tint = resolvedTheme.secondary,
+                                        )
+                                    }
+                                }
+                                OutlinedTextField(
+                                    value = draft,
+                                    onValueChange = {
+                                        draft = it
+                                        onTypingChanged(it.isNotBlank())
+                                    },
+                                    placeholder = { Text("Message $partnerName...") },
+                                    singleLine = false,
+                                    maxLines = 4,
+                                    shape = RoundedCornerShape(22.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("friend_chat_input"),
                                 )
+                                if (draft.isBlank() && !textOnlySupportChat) {
+                                    IconButton(
+                                        onClick = { startVoiceRecording() },
+                                        enabled = !isBusy,
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .background(MaterialTheme.colorScheme.secondaryContainer, CircleShape)
+                                            .testTag("friend_record_voice_btn"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Mic,
+                                            contentDescription = "Record voice note (max 15s)",
+                                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        )
+                                    }
+                                } else {
+                                    IconButton(
+                                        onClick = {
+                                            val txt = draft.trim()
+                                            if (txt.isNotEmpty()) {
+                                                val reply = replyTarget
+                                                onSendMessage(txt, reply?.id.orEmpty(), reply?.text.orEmpty())
+                                                draft = ""
+                                                replyTarget = null
+                                                onTypingChanged(false)
+                                            }
+                                        },
+                                        enabled = draft.isNotBlank() && !isBusy,
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .background(
+                                                if (draft.isNotBlank()) resolvedTheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                CircleShape,
+                                            )
+                                            .testTag("friend_chat_send"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.Send,
+                                            contentDescription = "Send message",
+                                            tint = if (draft.isNotBlank()) resolvedTheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
     }
 
     previewImage?.let { (msg, bmp) ->
@@ -1098,6 +1177,61 @@ fun FriendChatScreen(
             onDismiss = { videoPlayerData = null },
         )
     }
+
+    if (showReportDialog) {
+        var selectedReason by remember { mutableStateOf("Spam") }
+        var details by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showReportDialog = false },
+            icon = { Icon(Icons.Filled.Flag, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+            title = { Text("Report $partnerName") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Reports go directly to the app Admin for review.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf("Spam", "Harassment", "Inappropriate Content", "Fake Account").forEach { reason ->
+                            FilterChip(
+                                selected = selectedReason == reason,
+                                onClick = { selectedReason = reason },
+                                label = { Text(reason) },
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = details,
+                        onValueChange = { details = it.take(300) },
+                        label = { Text("Extra details (optional)") },
+                        maxLines = 3,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onReportUser(selectedReason, details)
+                        showReportDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                ) {
+                    Text("Submit Report")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showReportDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1106,6 +1240,7 @@ private fun FriendMessageBubble(
     msg: FriendMessage,
     isMine: Boolean,
     isSelected: Boolean,
+    resolvedTheme: ResolvedRoomTheme,
     cachedBytes: ByteArray?,
     isMediaLoading: Boolean,
     hasActiveSelection: Boolean,
@@ -1131,6 +1266,17 @@ private fun FriendMessageBubble(
         } else null
     }
 
+    val bubbleBg = when {
+        isSelected -> MaterialTheme.colorScheme.secondaryContainer
+        isMine -> resolvedTheme.myBubbleColor
+        else -> resolvedTheme.partnerBubbleColor
+    }
+    val bubbleText = when {
+        isSelected -> MaterialTheme.colorScheme.onSecondaryContainer
+        isMine -> resolvedTheme.myTextColor
+        else -> resolvedTheme.partnerTextColor
+    }
+
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = if (isMine) Alignment.End else Alignment.Start,
@@ -1142,13 +1288,7 @@ private fun FriendMessageBubble(
                 bottomStart = if (isMine) 18.dp else 4.dp,
                 bottomEnd = if (isMine) 4.dp else 18.dp,
             ),
-            color = if (isSelected) {
-                MaterialTheme.colorScheme.secondaryContainer
-            } else if (isMine) {
-                MaterialTheme.colorScheme.primaryContainer
-            } else {
-                MaterialTheme.colorScheme.surfaceContainerHigh
-            },
+            color = bubbleBg,
             modifier = Modifier
                 .widthIn(max = 295.dp)
                 .then(
@@ -1229,7 +1369,7 @@ private fun FriendMessageBubble(
                                 modifier = Modifier.padding(vertical = 8.dp),
                             ) {
                                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                                Text("Loading photo...", style = MaterialTheme.typography.bodyMedium)
+                                Text("Loading photo...", style = MaterialTheme.typography.bodyMedium, color = bubbleText)
                             }
                         }
                     }
@@ -1240,8 +1380,8 @@ private fun FriendMessageBubble(
                             durationSec = msg.durationSec,
                             cachedBytes = cachedBytes,
                             isLoading = isMediaLoading,
-                            textColor = MaterialTheme.colorScheme.onSurface,
-                            accentColor = MaterialTheme.colorScheme.primary,
+                            textColor = bubbleText,
+                            accentColor = resolvedTheme.primary,
                             isPrivateRoom = false,
                             onRequestLoad = onLoadMedia,
                         )
@@ -1264,7 +1404,7 @@ private fun FriendMessageBubble(
                                     Icon(
                                         imageVector = Icons.Filled.PlayCircleFilled,
                                         contentDescription = "Play video",
-                                        tint = MaterialTheme.colorScheme.primary,
+                                        tint = resolvedTheme.primary,
                                         modifier = Modifier.size(34.dp),
                                     )
                                 }
@@ -1272,11 +1412,12 @@ private fun FriendMessageBubble(
                                     Text(
                                         text = "Video Clip • ${msg.durationSec.coerceAtLeast(1)}s",
                                         style = MaterialTheme.typography.labelLarge,
+                                        color = bubbleText,
                                     )
                                     Text(
                                         text = if (isMediaLoading) "Loading clip..." else "Tap to play • Long-press to download",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = bubbleText.copy(alpha = 0.8f),
                                     )
                                 }
                             }
@@ -1287,7 +1428,7 @@ private fun FriendMessageBubble(
                         Text(
                             text = msg.text,
                             style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            color = bubbleText,
                         )
                     }
                 }
@@ -1295,7 +1436,7 @@ private fun FriendMessageBubble(
                 Text(
                     text = timeText,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                    color = bubbleText.copy(alpha = 0.72f),
                     modifier = Modifier.align(Alignment.End),
                 )
             }

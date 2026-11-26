@@ -1,14 +1,13 @@
 package com.example
 
-import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.os.Bundle
 import android.view.WindowManager
-import androidx.biometric.BiometricManager
-import androidx.biometric.BiometricPrompt
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,34 +17,51 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -59,7 +75,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.crypto.RoomCrypto
 import com.example.data.AdminRepository
+import com.example.data.FamilyRepository
 import com.example.data.FriendRepository
 import com.example.data.LocalPrivacyStore
 import com.example.data.RoomRepository
@@ -69,17 +87,24 @@ import com.example.media.WebRtcCallEngine
 import com.example.ui.admin.AdminPanelScreen
 import com.example.ui.admin.AdminViewModel
 import com.example.ui.auth.AuthScreen
+import com.example.ui.auth.OnboardingScreen
 import com.example.ui.auth.performSafeSignOut
+import com.example.ui.friends.FamilyViewModel
 import com.example.ui.friends.FriendChatScreen
 import com.example.ui.friends.FriendHubScreen
 import com.example.ui.friends.FriendViewModel
 import com.example.ui.room.RoomExperienceRoot
 import com.example.ui.room.RoomViewModel
 import com.example.ui.theme.GPrivateRoomTheme
+import com.example.ui.theme.ResolvedRoomTheme
+import com.example.ui.theme.RoomThemePreset
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -101,15 +126,19 @@ private fun AppContent() {
     val privacyStore = remember(context) { LocalPrivacyStore(context.applicationContext) }
 
     val screenShieldEnabled by privacyStore.screenShieldEnabled.collectAsStateWithLifecycle(initialValue = true)
-    val appLockEnabledPref by privacyStore.appLockEnabled.collectAsStateWithLifecycle(initialValue = null)
+    val autoLockTimeoutPref by privacyStore.autoLockTimeoutMinutes.collectAsStateWithLifecycle(initialValue = null)
+    val localUsername by privacyStore.localUsername.collectAsStateWithLifecycle(initialValue = "")
+    val localPasswordSalt by privacyStore.localPasswordSalt.collectAsStateWithLifecycle(initialValue = "")
+    val localPasswordHash by privacyStore.localPasswordHash.collectAsStateWithLifecycle(initialValue = "")
 
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
     var forceSecurePrivateMode by remember { mutableStateOf(false) }
 
-    // Biometric / PIN App Lock state
+    // Biometric / Password Auto-Lock state (default 10 min)
     var hasInitializedLock by remember { mutableStateOf(false) }
     var isAppUnlocked by remember { mutableStateOf(true) }
     var lockAuthError by remember { mutableStateOf<String?>(null) }
+    var activityTick by remember { mutableLongStateOf(0L) }
 
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
@@ -119,13 +148,22 @@ private fun AppContent() {
         onDispose { Firebase.auth.removeAuthStateListener(listener) }
     }
 
-    LaunchedEffect(appLockEnabledPref) {
-        val enabled = appLockEnabledPref ?: return@LaunchedEffect
+    LaunchedEffect(autoLockTimeoutPref) {
+        val mins = autoLockTimeoutPref ?: return@LaunchedEffect
         if (!hasInitializedLock) {
             hasInitializedLock = true
-            isAppUnlocked = !enabled
-        } else if (!enabled) {
+            isAppUnlocked = mins < 0
+        } else if (mins < 0) {
             isAppUnlocked = true
+        }
+    }
+
+    // In-foreground inactivity auto-lock timer
+    LaunchedEffect(autoLockTimeoutPref, isAppUnlocked, activityTick, currentUser) {
+        val mins = autoLockTimeoutPref ?: return@LaunchedEffect
+        if (currentUser != null && isAppUnlocked && mins > 0) {
+            delay(mins.toLong() * 60_000L)
+            isAppUnlocked = false
         }
     }
 
@@ -142,21 +180,53 @@ private fun AppContent() {
         }
     }
 
+    // Background / leave-app auto-lock tracking (0 = instant, >0 = lock after X minutes away)
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, appLockEnabledPref, currentUser) {
+    DisposableEffect(lifecycleOwner, autoLockTimeoutPref, currentUser) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP && appLockEnabledPref == true && currentUser != null) {
-                isAppUnlocked = false
+            val mins = autoLockTimeoutPref ?: return@LifecycleEventObserver
+            val signedIn = currentUser != null
+            if (!signedIn || mins < 0) return@LifecycleEventObserver
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    if (mins == 0) {
+                        isAppUnlocked = false
+                    } else {
+                        scope.launch {
+                            privacyStore.setLastBackgroundStopMs(System.currentTimeMillis())
+                        }
+                    }
+                }
+                Lifecycle.Event.ON_START -> {
+                    scope.launch {
+                        val lastStop = privacyStore.lastBackgroundStopMs.first()
+                        privacyStore.setLastBackgroundStopMs(0L)
+                        if (mins > 0 && lastStop > 0L) {
+                            val elapsed = System.currentTimeMillis() - lastStop
+                            if (elapsed >= mins.toLong() * 60_000L) {
+                                isAppUnlocked = false
+                            }
+                        }
+                    }
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    fun markUnlocked() {
+        isAppUnlocked = true
+        lockAuthError = null
+        activityTick++
+        scope.launch { privacyStore.setLastBackgroundStopMs(0L) }
+    }
+
     fun launchBiometricUnlock() {
         val activity = context.findFragmentActivity()
         if (activity == null) {
-            isAppUnlocked = true
+            markUnlocked()
             return
         }
         val authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG or
@@ -164,8 +234,7 @@ private fun AppContent() {
             BiometricManager.Authenticators.DEVICE_CREDENTIAL
         val canAuth = BiometricManager.from(activity).canAuthenticate(authenticators)
         if (canAuth != BiometricManager.BIOMETRIC_SUCCESS) {
-            // No screen lock / biometric enrolled on device
-            isAppUnlocked = true
+            lockAuthError = "No fingerprint or screen lock found on device. Use your Username & App Password below."
             return
         }
         lockAuthError = null
@@ -175,8 +244,7 @@ private fun AppContent() {
             executor,
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    isAppUnlocked = true
-                    lockAuthError = null
+                    markUnlocked()
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
@@ -190,7 +258,7 @@ private fun AppContent() {
             },
         )
         val info = BiometricPrompt.PromptInfo.Builder()
-            .setTitle("Unlock G Private Room")
+            .setTitle("Unlock G Chat")
             .setSubtitle("Verify your fingerprint, face, or device PIN")
             .setAllowedAuthenticators(authenticators)
             .build()
@@ -202,10 +270,11 @@ private fun AppContent() {
         forceSecurePrivateMode = false
         AuthScreen(
             onAuthSuccess = {
+                markUnlocked()
                 currentUser = Firebase.auth.currentUser
             }
         )
-    } else if (appLockEnabledPref == null) {
+    } else if (autoLockTimeoutPref == null) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -261,6 +330,25 @@ private fun AppContent() {
                 }
             )
 
+            val familyViewModel: FamilyViewModel = viewModel(
+                key = "family_$uid",
+                factory = viewModelFactory {
+                    initializer {
+                        val app = checkNotNull(this[APPLICATION_KEY]) {
+                            "APPLICATION_KEY missing from CreationExtras"
+                        }
+                        val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
+                        FamilyViewModel(
+                            repository = FamilyRepository(db),
+                            adminRepository = AdminRepository(db),
+                            musicEngine = AmbientMusicEngine(),
+                            currentUserId = uid,
+                            currentUserName = displayName,
+                        )
+                    }
+                }
+            )
+
             DisposableEffect(lifecycleOwner, friendViewModel) {
                 val observer = LifecycleEventObserver { _, event ->
                     when (event) {
@@ -277,9 +365,24 @@ private fun AppContent() {
             var showAdminPanel by remember { mutableStateOf(false) }
             val autoEnterRoomId by friendViewModel.autoEnterRoomId.collectAsStateWithLifecycle()
             val myProfile by friendViewModel.myProfile.collectAsStateWithLifecycle()
+            val friendUiState by friendViewModel.uiState.collectAsStateWithLifecycle()
+            val catalogThemes by friendViewModel.catalogThemes.collectAsStateWithLifecycle()
+            val selectedAppThemeId by friendViewModel.selectedAppThemeId.collectAsStateWithLifecycle()
+            val autoLockTimeoutMinutes by friendViewModel.autoLockTimeoutMinutes.collectAsStateWithLifecycle()
+            val privatePresenceMode by friendViewModel.privatePresenceMode.collectAsStateWithLifecycle()
+            val isBusy by friendViewModel.isBusy.collectAsStateWithLifecycle()
+            val actionError by friendViewModel.actionError.collectAsStateWithLifecycle()
+
+            LaunchedEffect(myProfile?.displayName, myProfile?.avatarBase64) {
+                familyViewModel.updateIdentity(
+                    displayName = myProfile?.displayName?.takeIf { it.isNotBlank() } ?: displayName,
+                    avatarBase64 = myProfile?.avatarBase64.orEmpty(),
+                )
+            }
 
             LaunchedEffect(enteredPrivateRoomId) {
                 forceSecurePrivateMode = enteredPrivateRoomId != null
+                friendViewModel.setInPrivateRoom(enteredPrivateRoomId != null)
             }
 
             LaunchedEffect(myProfile?.banned) {
@@ -292,8 +395,8 @@ private fun AppContent() {
                 }
             }
 
-            LaunchedEffect(autoEnterRoomId, myProfile?.banned) {
-                if (myProfile?.banned == true) return@LaunchedEffect
+            LaunchedEffect(autoEnterRoomId, myProfile?.banned, myProfile?.ageVerified18Plus) {
+                if (myProfile?.banned == true || myProfile?.ageVerified18Plus == false) return@LaunchedEffect
                 autoEnterRoomId?.let { roomId ->
                     showAdminPanel = false
                     friendViewModel.endActiveWebRtcSession()
@@ -309,198 +412,325 @@ private fun AppContent() {
                 enteredPrivateRoomId = null
                 showAdminPanel = false
                 roomViewModel.setActiveRoomId(null)
+                familyViewModel.openFamilyRoom(null)
                 performSafeSignOut(
                     credentialManager = credentialManager,
                     scope = scope,
                 )
             }
 
-            if (appLockEnabledPref == true && !isAppUnlocked) {
-                LaunchedEffect(Unit) {
-                    launchBiometricUnlock()
-                }
-                BiometricLockScreen(
-                    errorText = lockAuthError,
-                    onUnlockClick = { launchBiometricUnlock() },
-                )
-            } else if (myProfile?.banned == true) {
-                BannedAccountScreen(
-                    banReason = myProfile?.banReason.orEmpty(),
-                    onSignOut = doSignOut,
-                )
-            } else if (showAdminPanel && friendViewModel.isAdmin) {
-                val adminViewModel: AdminViewModel = viewModel(
-                    key = "admin_$uid",
-                    factory = viewModelFactory {
-                        initializer {
-                            val app = checkNotNull(this[APPLICATION_KEY]) {
-                                "APPLICATION_KEY missing from CreationExtras"
+            val ageVerified18Plus = myProfile?.ageVerified18Plus ?: true
+            val safeGlobalCatalogThemes = remember(catalogThemes, ageVerified18Plus) {
+                catalogThemes.filter { it.supportsAge(ageVerified18Plus) }
+            }
+            val resolvedGlobalTheme = remember(selectedAppThemeId, safeGlobalCatalogThemes) {
+                ResolvedRoomTheme.resolve(selectedAppThemeId, safeGlobalCatalogThemes)
+            }
+            val globalPreset = remember(resolvedGlobalTheme.id) {
+                RoomThemePreset.fromId(resolvedGlobalTheme.id)
+            }
+
+            val activeVaultSalt = localPasswordSalt.ifBlank { myProfile?.passwordSalt.orEmpty() }
+            val activeVaultHash = localPasswordHash.ifBlank { myProfile?.passwordHash.orEmpty() }
+            val activeVaultUsername = localUsername.ifBlank { myProfile?.username.orEmpty() }
+            val shouldRequireLock = (autoLockTimeoutPref ?: -1) >= 0 &&
+                !isAppUnlocked &&
+                (activeVaultHash.isNotBlank() || myProfile == null || myProfile?.onboardingCompleted == true)
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                awaitPointerEvent(PointerEventPass.Initial)
+                                activityTick++
                             }
-                            val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
-                            AdminViewModel(
-                                repository = AdminRepository(db),
-                                previewEngine = AmbientMusicEngine(),
-                                currentUserId = uid,
-                            )
                         }
                     }
-                )
-                AdminPanelScreen(
-                    viewModel = adminViewModel,
-                    currentUserId = uid,
-                    onCloseAdminPanel = { showAdminPanel = false },
-                )
-            } else if (enteredPrivateRoomId != null) {
-                RoomExperienceRoot(
-                    viewModel = roomViewModel,
-                    currentUserId = uid,
-                    onExitedToNormalChat = {
-                        enteredPrivateRoomId = null
-                        roomViewModel.setActiveRoomId(null)
-                        friendViewModel.postStatusBanner(
-                            "Private Room exited & completely cleared for both of you."
-                        )
-                    },
-                    onPartnerExitedRoom = {
-                        enteredPrivateRoomId = null
-                        roomViewModel.setActiveRoomId(null)
-                        friendViewModel.postStatusBanner(
-                            "Your friend exited Private Room — all private data cleared. You are back in Normal Chat."
-                        )
-                    },
-                    onSignOut = doSignOut,
-                )
-            } else {
-                val friendUiState by friendViewModel.uiState.collectAsStateWithLifecycle()
-                val isBusy by friendViewModel.isBusy.collectAsStateWithLifecycle()
-                val actionError by friendViewModel.actionError.collectAsStateWithLifecycle()
-                val statusBanner by friendViewModel.statusBanner.collectAsStateWithLifecycle()
-                val localSpeakerOn by friendViewModel.localSpeakerOn.collectAsStateWithLifecycle()
-                val localVideoTrack by friendViewModel.localVideoTrack.collectAsStateWithLifecycle()
-                val remoteVideoTrack by friendViewModel.remoteVideoTrack.collectAsStateWithLifecycle()
-                val callTelemetry by friendViewModel.callTelemetry.collectAsStateWithLifecycle()
-                val friendAppLockEnabled by friendViewModel.appLockEnabled.collectAsStateWithLifecycle()
-                val friendScreenShieldEnabled by friendViewModel.screenShieldEnabled.collectAsStateWithLifecycle()
-                val mediaBytesCache by friendViewModel.mediaBytesCache.collectAsStateWithLifecycle()
-                val loadingMediaIds by friendViewModel.loadingMediaIds.collectAsStateWithLifecycle()
-                val typingIndicatorEnabled by friendViewModel.typingIndicatorEnabled.collectAsStateWithLifecycle()
-                val moodSharingEnabled by friendViewModel.moodSharingEnabled.collectAsStateWithLifecycle()
-                val myMoodStatus by friendViewModel.myMoodStatus.collectAsStateWithLifecycle()
-
-                val selectedFriendship = (friendUiState as? UiState.Success)?.data?.selectedFriendship
-                if (selectedFriendship != null) {
-                    val data = (friendUiState as UiState.Success).data
-                    val partnerUid = selectedFriendship.partnerUidFor(uid)
-                    FriendChatScreen(
-                        friendship = selectedFriendship,
-                        partnerPresence = data.presenceByUid[partnerUid],
-                        messages = data.chatMessages,
-                        mediaBytesCache = mediaBytesCache,
-                        loadingMediaIds = loadingMediaIds,
+            ) {
+                if (enteredPrivateRoomId != null && !shouldRequireLock && myProfile?.banned != true) {
+                    RoomExperienceRoot(
+                        viewModel = roomViewModel,
                         currentUserId = uid,
-                        localSpeakerOn = localSpeakerOn,
-                        localVideoTrack = localVideoTrack,
-                        remoteVideoTrack = remoteVideoTrack,
-                        eglContext = friendViewModel.eglContext,
-                        telemetry = callTelemetry,
-                        isBusy = isBusy,
-                        actionError = actionError,
-                        statusBanner = statusBanner,
-                        onClearError = friendViewModel::clearError,
-                        onClearBanner = friendViewModel::clearBanner,
-                        onBack = { friendViewModel.openFriendChat(null) },
-                        onTypingChanged = { hasText -> friendViewModel.onTypingPulse(selectedFriendship.id, hasText) },
-                        onSendMessage = { txt, replyId, replyPrev ->
-                            friendViewModel.sendFriendMessage(selectedFriendship, txt, replyId, replyPrev)
-                        },
-                        onSendImage = { bytes, replyId, replyPrev ->
-                            friendViewModel.sendFriendMediaMessage(
-                                friendship = selectedFriendship,
-                                messageType = "IMAGE",
-                                bytes = bytes,
-                                mimeType = "image/jpeg",
-                                durationSec = 0,
-                                replyToId = replyId,
-                                replyPreview = replyPrev,
+                        ageVerified18Plus = ageVerified18Plus,
+                        onExitedToNormalChat = {
+                            enteredPrivateRoomId = null
+                            roomViewModel.setActiveRoomId(null)
+                            friendViewModel.postStatusBanner(
+                                "Private Room exited & completely cleared for both of you."
                             )
                         },
-                        onSendVoice = { bytes, dur, replyId, replyPrev ->
-                            friendViewModel.sendFriendMediaMessage(
-                                friendship = selectedFriendship,
-                                messageType = "VOICE",
-                                bytes = bytes,
-                                mimeType = "audio/mp4",
-                                durationSec = dur,
-                                replyToId = replyId,
-                                replyPreview = replyPrev,
+                        onPartnerExitedRoom = {
+                            enteredPrivateRoomId = null
+                            roomViewModel.setActiveRoomId(null)
+                            friendViewModel.postStatusBanner(
+                                "Your friend exited Private Room — all private data cleared. You are back in Normal Chat."
                             )
                         },
-                        onSendVideo = { bytes, mime, dur, replyId, replyPrev ->
-                            friendViewModel.sendFriendMediaMessage(
-                                friendship = selectedFriendship,
-                                messageType = "VIDEO",
-                                bytes = bytes,
-                                mimeType = mime,
-                                durationSec = dur,
-                                replyToId = replyId,
-                                replyPreview = replyPrev,
-                            )
-                        },
-                        onLoadMedia = { msg, cb ->
-                            friendViewModel.loadFriendMedia(selectedFriendship.id, msg, cb)
-                        },
-                        onToggleReaction = { msg, emoji ->
-                            friendViewModel.toggleFriendReaction(selectedFriendship.id, msg, emoji)
-                        },
-                        onDeleteSelectedMessages = { msgs ->
-                            friendViewModel.deleteOwnFriendMessages(selectedFriendship.id, msgs)
-                        },
-                        onPostLocalBanner = friendViewModel::postStatusBanner,
-                        onStartVoiceCall = { friendViewModel.startFriendCall(selectedFriendship, "VOICE") },
-                        onStartVideoCall = { friendViewModel.startFriendCall(selectedFriendship, "VIDEO") },
-                        onAcceptCall = { friendViewModel.acceptFriendCall(selectedFriendship) },
-                        onEndCall = { friendViewModel.endFriendCall(selectedFriendship) },
-                        onToggleMute = { friendViewModel.toggleFriendCallMute(selectedFriendship) },
-                        onToggleCamera = { friendViewModel.toggleFriendCallCamera(selectedFriendship) },
-                        onToggleSpeaker = friendViewModel::toggleLocalSpeaker,
-                        onFlipCamera = friendViewModel::switchCallCamera,
-                        onSelectQualityMode = friendViewModel::setCallQualityMode,
-                        onInvitePrivateRoom = { friendViewModel.inviteToPrivateRoom(selectedFriendship) },
-                        onAcceptPrivateRoomInvite = { friendViewModel.acceptPrivateRoomInvite(selectedFriendship) },
-                        onDeclinePrivateRoomInvite = { friendViewModel.declineOrCancelPrivateInvite(selectedFriendship) },
-                        onEnterPrivateRoom = { friendViewModel.enterActivePrivateRoom(selectedFriendship) },
-                    )
-                } else {
-                    FriendHubScreen(
-                        uiState = friendUiState,
-                        currentUserId = uid,
-                        currentUserName = displayName,
-                        screenShieldEnabled = friendScreenShieldEnabled,
-                        appLockEnabled = friendAppLockEnabled,
-                        typingIndicatorEnabled = typingIndicatorEnabled,
-                        moodSharingEnabled = moodSharingEnabled,
-                        myMoodStatus = myMoodStatus,
-                        isBusy = isBusy,
-                        actionError = actionError,
-                        statusBanner = statusBanner,
-                        onClearError = friendViewModel::clearError,
-                        onClearBanner = friendViewModel::clearBanner,
-                        onToggleScreenShield = friendViewModel::setScreenShieldEnabled,
-                        onToggleAppLock = friendViewModel::setAppLockEnabled,
-                        onToggleTypingIndicator = friendViewModel::setTypingIndicatorEnabled,
-                        onToggleMoodSharing = friendViewModel::setMoodSharingEnabled,
-                        onUpdateMyMood = friendViewModel::setMyMoodStatus,
-                        onSendFriendRequest = friendViewModel::sendFriendRequest,
-                        onAcceptFriendRequest = friendViewModel::acceptFriendRequest,
-                        onDeclineOrRemoveFriend = friendViewModel::declineOrRemoveFriend,
-                        onOpenFriendChat = { friend -> friendViewModel.openFriendChat(friend.id) },
-                        onInvitePrivateRoom = friendViewModel::inviteToPrivateRoom,
-                        onAcceptPrivateRoomInvite = friendViewModel::acceptPrivateRoomInvite,
-                        onDeclinePrivateRoomInvite = friendViewModel::declineOrCancelPrivateInvite,
-                        onEnterPrivateRoom = friendViewModel::enterActivePrivateRoom,
-                        onOpenAdminPanel = { showAdminPanel = true },
                         onSignOut = doSignOut,
                     )
+                } else {
+                    GPrivateRoomTheme(preset = globalPreset, resolvedTheme = resolvedGlobalTheme) {
+                        if (shouldRequireLock) {
+                            LaunchedEffect(Unit) {
+                                launchBiometricUnlock()
+                            }
+                            BiometricAndPasswordLockScreen(
+                                expectedUsername = activeVaultUsername,
+                                hasAppPassword = activeVaultHash.isNotBlank(),
+                                errorText = lockAuthError,
+                                onUnlockBiometric = { launchBiometricUnlock() },
+                                onVerifyPassword = { typedUser, typedPass ->
+                                    val cleanUser = FriendRepository.normalizeUsername(typedUser)
+                                    val userMatches = activeVaultUsername.isBlank() || cleanUser == activeVaultUsername
+                                    val passMatches = activeVaultHash.isNotBlank() &&
+                                        RoomCrypto.verifyAppPassword(typedPass, activeVaultSalt, activeVaultHash)
+                                    if (userMatches && passMatches) {
+                                        markUnlocked()
+                                    } else {
+                                        lockAuthError = if (!userMatches) {
+                                            "Username does not match @$activeVaultUsername."
+                                        } else {
+                                            "Incorrect app password."
+                                        }
+                                    }
+                                },
+                                onSignOut = doSignOut,
+                            )
+                        } else if (myProfile?.banned == true) {
+                            BannedAccountScreen(
+                                banReason = myProfile?.banReason.orEmpty(),
+                                onSignOut = doSignOut,
+                            )
+                        } else if (myProfile == null && friendUiState is UiState.Loading) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(resolvedGlobalTheme.background),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                CircularProgressIndicator(color = resolvedGlobalTheme.primary)
+                            }
+                        } else if (myProfile != null && !myProfile!!.onboardingCompleted) {
+                            OnboardingScreen(
+                                suggestedDisplayName = myProfile?.displayName?.takeIf { it.isNotBlank() } ?: displayName,
+                                userEmail = email,
+                                isBusy = isBusy,
+                                actionError = actionError,
+                                onClearError = friendViewModel::clearError,
+                                onCheckUsername = friendViewModel::checkUsernameAvailability,
+                                onCompleteOnboarding = { chosenName, chosenUser, is18Plus, rawPass ->
+                                    friendViewModel.completeOnboarding(chosenName, chosenUser, is18Plus, rawPass)
+                                },
+                                onSignOut = doSignOut,
+                            )
+                        } else if (showAdminPanel && friendViewModel.isAdmin) {
+                            val adminViewModel: AdminViewModel = viewModel(
+                                key = "admin_$uid",
+                                factory = viewModelFactory {
+                                    initializer {
+                                        val app = checkNotNull(this[APPLICATION_KEY]) {
+                                            "APPLICATION_KEY missing from CreationExtras"
+                                        }
+                                        val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
+                                        AdminViewModel(
+                                            repository = AdminRepository(db),
+                                            previewEngine = AmbientMusicEngine(),
+                                            currentUserId = uid,
+                                        )
+                                    }
+                                }
+                            )
+                            AdminPanelScreen(
+                                viewModel = adminViewModel,
+                                currentUserId = uid,
+                                onCloseAdminPanel = { showAdminPanel = false },
+                            )
+                        } else {
+                            val statusBanner by friendViewModel.statusBanner.collectAsStateWithLifecycle()
+                            val localSpeakerOn by friendViewModel.localSpeakerOn.collectAsStateWithLifecycle()
+                            val localVideoTrack by friendViewModel.localVideoTrack.collectAsStateWithLifecycle()
+                            val remoteVideoTrack by friendViewModel.remoteVideoTrack.collectAsStateWithLifecycle()
+                            val callTelemetry by friendViewModel.callTelemetry.collectAsStateWithLifecycle()
+                            val friendScreenShieldEnabled by friendViewModel.screenShieldEnabled.collectAsStateWithLifecycle()
+                            val mediaBytesCache by friendViewModel.mediaBytesCache.collectAsStateWithLifecycle()
+                            val loadingMediaIds by friendViewModel.loadingMediaIds.collectAsStateWithLifecycle()
+                            val typingIndicatorEnabled by friendViewModel.typingIndicatorEnabled.collectAsStateWithLifecycle()
+                            val moodSharingEnabled by friendViewModel.moodSharingEnabled.collectAsStateWithLifecycle()
+                            val myMoodStatus by friendViewModel.myMoodStatus.collectAsStateWithLifecycle()
+
+                            val familyUiData by familyViewModel.uiData.collectAsStateWithLifecycle()
+                            val familyIsBusy by familyViewModel.isBusy.collectAsStateWithLifecycle()
+                            val familyActionError by familyViewModel.actionError.collectAsStateWithLifecycle()
+                            val familyStatusBanner by familyViewModel.statusBanner.collectAsStateWithLifecycle()
+                            val familyMediaBytesCache by familyViewModel.mediaBytesCache.collectAsStateWithLifecycle()
+                            val familyLoadingMediaIds by familyViewModel.loadingMediaIds.collectAsStateWithLifecycle()
+
+                            val selectedFriendship = (friendUiState as? UiState.Success)?.data?.selectedFriendship
+                            if (selectedFriendship != null) {
+                                val data = (friendUiState as UiState.Success).data
+                                val partnerUid = selectedFriendship.partnerUidFor(uid)
+                                FriendChatScreen(
+                                    friendship = selectedFriendship,
+                                    partnerPresence = data.presenceByUid[partnerUid],
+                                    messages = data.chatMessages,
+                                    mediaBytesCache = mediaBytesCache,
+                                    loadingMediaIds = loadingMediaIds,
+                                    currentUserId = uid,
+                                    isCurrentUserAdmin = friendViewModel.isAdmin,
+                                    ageVerified18Plus = ageVerified18Plus,
+                                    localSpeakerOn = localSpeakerOn,
+                                    localVideoTrack = localVideoTrack,
+                                    remoteVideoTrack = remoteVideoTrack,
+                                    eglContext = friendViewModel.eglContext,
+                                    telemetry = callTelemetry,
+                                    isBusy = isBusy,
+                                    actionError = actionError,
+                                    statusBanner = statusBanner,
+                                    onClearError = friendViewModel::clearError,
+                                    onClearBanner = friendViewModel::clearBanner,
+                                    onBack = { friendViewModel.openFriendChat(null) },
+                                    onTypingChanged = { hasText ->
+                                        friendViewModel.onTypingPulse(selectedFriendship.id, hasText)
+                                    },
+                                    onSendMessage = { txt, replyId, replyPrev ->
+                                        friendViewModel.sendFriendMessage(selectedFriendship, txt, replyId, replyPrev)
+                                    },
+                                    onSendImage = { bytes, replyId, replyPrev ->
+                                        friendViewModel.sendFriendMediaMessage(
+                                            friendship = selectedFriendship,
+                                            messageType = "IMAGE",
+                                            bytes = bytes,
+                                            mimeType = "image/jpeg",
+                                            durationSec = 0,
+                                            replyToId = replyId,
+                                            replyPreview = replyPrev,
+                                        )
+                                    },
+                                    onSendVoice = { bytes, dur, replyId, replyPrev ->
+                                        friendViewModel.sendFriendMediaMessage(
+                                            friendship = selectedFriendship,
+                                            messageType = "VOICE",
+                                            bytes = bytes,
+                                            mimeType = "audio/mp4",
+                                            durationSec = dur,
+                                            replyToId = replyId,
+                                            replyPreview = replyPrev,
+                                        )
+                                    },
+                                    onSendVideo = { bytes, mime, dur, replyId, replyPrev ->
+                                        friendViewModel.sendFriendMediaMessage(
+                                            friendship = selectedFriendship,
+                                            messageType = "VIDEO",
+                                            bytes = bytes,
+                                            mimeType = mime,
+                                            durationSec = dur,
+                                            replyToId = replyId,
+                                            replyPreview = replyPrev,
+                                        )
+                                    },
+                                    onLoadMedia = { msg, cb ->
+                                        friendViewModel.loadFriendMedia(selectedFriendship.id, msg, cb)
+                                    },
+                                    onToggleReaction = { msg, emoji ->
+                                        friendViewModel.toggleFriendReaction(selectedFriendship.id, msg, emoji)
+                                    },
+                                    onDeleteSelectedMessages = { msgs ->
+                                        friendViewModel.deleteOwnFriendMessages(selectedFriendship.id, msgs)
+                                    },
+                                    onReportUser = { reason, details ->
+                                        friendViewModel.submitUserReport(selectedFriendship, reason, details)
+                                    },
+                                    onPostLocalBanner = friendViewModel::postStatusBanner,
+                                    onStartVoiceCall = { friendViewModel.startFriendCall(selectedFriendship, "VOICE") },
+                                    onStartVideoCall = { friendViewModel.startFriendCall(selectedFriendship, "VIDEO") },
+                                    onAcceptCall = { friendViewModel.acceptFriendCall(selectedFriendship) },
+                                    onEndCall = { friendViewModel.endFriendCall(selectedFriendship) },
+                                    onToggleMute = { friendViewModel.toggleFriendCallMute(selectedFriendship) },
+                                    onToggleCamera = { friendViewModel.toggleFriendCallCamera(selectedFriendship) },
+                                    onToggleSpeaker = friendViewModel::toggleLocalSpeaker,
+                                    onFlipCamera = friendViewModel::switchCallCamera,
+                                    onSelectQualityMode = friendViewModel::setCallQualityMode,
+                                    onInvitePrivateRoom = { friendViewModel.inviteToPrivateRoom(selectedFriendship) },
+                                    onAcceptPrivateRoomInvite = { friendViewModel.acceptPrivateRoomInvite(selectedFriendship) },
+                                    onDeclinePrivateRoomInvite = { friendViewModel.declineOrCancelPrivateInvite(selectedFriendship) },
+                                    onEnterPrivateRoom = { friendViewModel.enterActivePrivateRoom(selectedFriendship) },
+                                )
+                            } else {
+                                FriendHubScreen(
+                                    uiState = friendUiState,
+                                    familyUiData = familyUiData,
+                                    familyIsBusy = familyIsBusy,
+                                    familyActionError = familyActionError,
+                                    familyStatusBanner = familyStatusBanner,
+                                    familyMediaBytesCache = familyMediaBytesCache,
+                                    familyLoadingMediaIds = familyLoadingMediaIds,
+                                    currentUserId = uid,
+                                    currentUserName = myProfile?.displayName?.takeIf { it.isNotBlank() } ?: displayName,
+                                    screenShieldEnabled = friendScreenShieldEnabled,
+                                    autoLockTimeoutMinutes = autoLockTimeoutMinutes,
+                                    privatePresenceMode = privatePresenceMode,
+                                    selectedAppThemeId = selectedAppThemeId,
+                                    catalogThemes = safeGlobalCatalogThemes,
+                                    typingIndicatorEnabled = typingIndicatorEnabled,
+                                    moodSharingEnabled = moodSharingEnabled,
+                                    myMoodStatus = myMoodStatus,
+                                    isBusy = isBusy,
+                                    actionError = actionError,
+                                    statusBanner = statusBanner,
+                                    onClearError = friendViewModel::clearError,
+                                    onClearBanner = friendViewModel::clearBanner,
+                                    onPostLocalBanner = friendViewModel::postStatusBanner,
+                                    onSaveProfile = { nextName, nextAvatar, nextPresence, nextPass ->
+                                        friendViewModel.updateProfileSettings(
+                                            newDisplayName = nextName,
+                                            newAvatarBase64 = nextAvatar,
+                                            newPrivatePresenceMode = nextPresence,
+                                            newRawPassword = nextPass,
+                                        )
+                                    },
+                                    onToggleScreenShield = friendViewModel::setScreenShieldEnabled,
+                                    onSelectAutoLockTimeout = friendViewModel::setAutoLockTimeoutMinutes,
+                                    onLockAppNow = { isAppUnlocked = false },
+                                    onToggleTypingIndicator = friendViewModel::setTypingIndicatorEnabled,
+                                    onToggleMoodSharing = friendViewModel::setMoodSharingEnabled,
+                                    onUpdateMyMood = friendViewModel::setMyMoodStatus,
+                                    onSelectAppTheme = friendViewModel::setSelectedAppThemeId,
+                                    onSendFriendRequest = friendViewModel::sendFriendRequest,
+                                    onAcceptFriendRequest = friendViewModel::acceptFriendRequest,
+                                    onDeclineOrRemoveFriend = friendViewModel::declineOrRemoveFriend,
+                                    onOpenFriendChat = { friend -> friendViewModel.openFriendChat(friend.id) },
+                                    onAcceptPrivateRoomInvite = friendViewModel::acceptPrivateRoomInvite,
+                                    onDeclinePrivateRoomInvite = friendViewModel::declineOrCancelPrivateInvite,
+                                    onClearFamilyError = familyViewModel::clearError,
+                                    onClearFamilyBanner = familyViewModel::clearBanner,
+                                    onOpenFamilyRoom = familyViewModel::openFamilyRoom,
+                                    onCreateFamilyRoom = familyViewModel::createFamilyRoom,
+                                    onJoinFamilyRoom = familyViewModel::joinFamilyRoom,
+                                    onLeaveFamilyRoom = familyViewModel::leaveFamilyRoom,
+                                    onSendFamilyMessage = familyViewModel::sendFamilyMessage,
+                                    onSendFamilyMedia = familyViewModel::sendFamilyMediaMessage,
+                                    onLoadFamilyMedia = familyViewModel::loadFamilyMedia,
+                                    onToggleFamilyReaction = familyViewModel::toggleReaction,
+                                    onDeleteFamilyMessages = familyViewModel::deleteOwnMessages,
+                                    onPlayFamilyCatalogTrack = familyViewModel::selectAndPlayTrack,
+                                    onPlayFamilyBuiltInTrack = familyViewModel::selectAndPlayBuiltInTrack,
+                                    onToggleFamilyMusicPlayPause = familyViewModel::togglePlayPause,
+                                    onStartFamilyBuiltInGame = familyViewModel::startBuiltInGame,
+                                    onStartFamilyCatalogGame = familyViewModel::startCatalogGame,
+                                    onCloseFamilyGame = familyViewModel::closeGame,
+                                    onFamilyHtmlGameState = familyViewModel::updateFamilyHtmlGameState,
+                                    onFamilyHtmlGameWin = familyViewModel::reportFamilyHtmlGameResult,
+                                    onSubmitFamilyQuizOption = familyViewModel::submitFamilyQuizOption,
+                                    onSubmitFamilyScrambleGuess = familyViewModel::submitFamilyScrambleGuess,
+                                    onUpdateFamilyTheme = familyViewModel::updateFamilyTheme,
+                                    onOpenAdminPanel = { showAdminPanel = true },
+                                    onSignOut = doSignOut,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -514,14 +744,23 @@ private tailrec fun Context.findFragmentActivity(): FragmentActivity? = when (th
 }
 
 @Composable
-private fun BiometricLockScreen(
+private fun BiometricAndPasswordLockScreen(
+    expectedUsername: String,
+    hasAppPassword: Boolean,
     errorText: String?,
-    onUnlockClick: () -> Unit,
+    onUnlockBiometric: () -> Unit,
+    onVerifyPassword: (username: String, password: String) -> Unit,
+    onSignOut: () -> Unit,
 ) {
+    var usernameInput by remember(expectedUsername) { mutableStateOf(expectedUsername) }
+    var passwordInput by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .safeDrawingPadding()
             .padding(24.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -531,13 +770,15 @@ private fun BiometricLockScreen(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(
-                modifier = Modifier.padding(26.dp),
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Box(
                     modifier = Modifier
-                        .size(72.dp)
+                        .size(68.dp)
                         .background(MaterialTheme.colorScheme.primaryContainer, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -545,17 +786,17 @@ private fun BiometricLockScreen(
                         imageVector = Icons.Filled.Lock,
                         contentDescription = "App locked",
                         tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.size(34.dp),
+                        modifier = Modifier.size(32.dp),
                     )
                 }
                 Text(
-                    text = "G Private Room Locked",
+                    text = "G Chat Locked",
                     style = MaterialTheme.typography.headlineSmall,
                     textAlign = TextAlign.Center,
                 )
                 Text(
-                    text = "Verify your fingerprint, face, or device PIN to view chats and private calls.",
-                    style = MaterialTheme.typography.bodyMedium,
+                    text = "Unlock with fingerprint or enter your @username & App Password.",
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
                 )
@@ -567,16 +808,62 @@ private fun BiometricLockScreen(
                         textAlign = TextAlign.Center,
                     )
                 }
-                Spacer(Modifier.height(4.dp))
                 Button(
-                    onClick = onUnlockClick,
+                    onClick = onUnlockBiometric,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(50.dp)
+                        .height(48.dp)
                         .testTag("biometric_unlock_button"),
                 ) {
                     Icon(Icons.Filled.Fingerprint, contentDescription = null)
-                    Text(" Unlock Now")
+                    Text(" Unlock with Fingerprint / PIN")
+                }
+
+                if (hasAppPassword) {
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    OutlinedTextField(
+                        value = usernameInput,
+                        onValueChange = { usernameInput = it },
+                        label = { Text("Username") },
+                        leadingIcon = { Icon(Icons.Filled.AlternateEmail, contentDescription = null) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("lock_username_input"),
+                    )
+                    OutlinedTextField(
+                        value = passwordInput,
+                        onValueChange = { passwordInput = it },
+                        label = { Text("App Password") },
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { showPassword = !showPassword }) {
+                                Icon(
+                                    imageVector = if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = "Toggle password visibility",
+                                )
+                            }
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("lock_password_input"),
+                    )
+                    OutlinedButton(
+                        onClick = { onVerifyPassword(usernameInput, passwordInput) },
+                        enabled = passwordInput.isNotBlank(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("password_unlock_button"),
+                    ) {
+                        Text("Unlock with Password")
+                    }
+                }
+
+                Spacer(Modifier.height(2.dp))
+                TextButton(
+                    onClick = onSignOut,
+                    modifier = Modifier.testTag("lock_sign_out_button"),
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Text(" Sign Out / Switch Google Account")
                 }
             }
         }

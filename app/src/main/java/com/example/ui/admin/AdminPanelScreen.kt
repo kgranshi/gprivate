@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.ManageAccounts
 import androidx.compose.material.icons.filled.Palette
@@ -77,6 +78,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.CatalogGame
 import com.example.data.CatalogTrack
 import com.example.data.UserProfile
+import com.example.data.UserReport
 import com.example.data.WebRtcIceConfig
 import com.example.ui.theme.LocalRoomThemePreset
 
@@ -182,8 +184,9 @@ fun AdminPanelScreen(
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Admin Control Studio", style = MaterialTheme.typography.titleLarge)
+                        val openReports = state.reports.count { it.status == "OPEN" }
                         Text(
-                            text = "${state.users.size} users • ${state.tracks.size} MP3s • ${state.games.size} games • ${state.themes.size} themes",
+                            text = "${state.users.size} users • $openReports reports • ${state.tracks.size} MP3s • ${state.games.size} games • ${state.themes.size} themes",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -194,10 +197,13 @@ fun AdminPanelScreen(
                     when (selectedTab) {
                         AdminTab.USERS -> AdminUsersTab(
                             users = state.users,
+                            reports = state.reports,
                             currentUserId = currentUserId,
                             isBusy = isBusy,
                             onBanUser = { uid, reason -> viewModel.setUserBan(uid, true, reason) },
                             onUnbanUser = { uid -> viewModel.setUserBan(uid, false, "") },
+                            onUpdateReportStatus = viewModel::updateReportStatus,
+                            onBanReportedUser = viewModel::banReportedUser,
                         )
 
                         AdminTab.MUSIC -> AdminMusicTab(
@@ -241,20 +247,27 @@ fun AdminPanelScreen(
 @Composable
 private fun AdminUsersTab(
     users: List<UserProfile>,
+    reports: List<UserReport>,
     currentUserId: String,
     isBusy: Boolean,
     onBanUser: (String, String) -> Unit,
     onUnbanUser: (String) -> Unit,
+    onUpdateReportStatus: (String, String) -> Unit,
+    onBanReportedUser: (UserReport) -> Unit,
 ) {
+    var subMode by remember { mutableIntStateOf(0) } // 0 = Users, 1 = Reports
     var search by remember { mutableStateOf("") }
     var banTarget by remember { mutableStateOf<UserProfile?>(null) }
     var banReasonDraft by remember { mutableStateOf("") }
 
+    val openReportsCount = remember(reports) { reports.count { it.status == "OPEN" } }
     val filtered = remember(users, search) {
         val q = search.trim()
         if (q.isEmpty()) users
         else users.filter {
             it.displayName.contains(q, ignoreCase = true) ||
+                it.username.contains(q, ignoreCase = true) ||
+                it.email.contains(q, ignoreCase = true) ||
                 it.friendCode.contains(q, ignoreCase = true)
         }
     }
@@ -265,106 +278,259 @@ private fun AdminUsersTab(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            OutlinedTextField(
-                value = search,
-                onValueChange = { search = it },
-                label = { Text("Search user by name or Friend Code") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("admin_user_search"),
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                FilterChip(
+                    selected = subMode == 0,
+                    onClick = { subMode = 0 },
+                    label = { Text("Users (${users.size})") },
+                    modifier = Modifier.testTag("admin_users_subtab"),
+                )
+                FilterChip(
+                    selected = subMode == 1,
+                    onClick = { subMode = 1 },
+                    leadingIcon = { Icon(Icons.Filled.Flag, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Reports ($openReportsCount open)") },
+                    modifier = Modifier.testTag("admin_reports_subtab"),
+                )
+            }
         }
 
-        items(filtered, key = { it.userId }) { user ->
-            val isSelf = user.userId == currentUserId
-            Card(
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = if (user.banned) {
-                        MaterialTheme.colorScheme.error.copy(alpha = 0.12f)
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainer
-                    }
-                ),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(
-                        1.dp,
-                        if (user.banned) MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
-                        else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
-                        RoundedCornerShape(18.dp),
+        if (subMode == 0) {
+            item {
+                OutlinedTextField(
+                    value = search,
+                    onValueChange = { search = it },
+                    label = { Text("Search by name, @username, email or Friend Code") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("admin_user_search"),
+                )
+            }
+
+            items(filtered, key = { it.userId }) { user ->
+                val isSelf = user.userId == currentUserId
+                Card(
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (user.banned) {
+                            MaterialTheme.colorScheme.error.copy(alpha = 0.12f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainer
+                        }
                     ),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(
+                            1.dp,
+                            if (user.banned) MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
+                            else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+                            RoundedCornerShape(18.dp),
+                        ),
                 ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = user.displayName + if (isSelf) " (You • Admin)" else "",
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = if (user.banned) MaterialTheme.colorScheme.error
-                                else MaterialTheme.colorScheme.tertiary.copy(alpha = 0.2f),
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Text(
-                                    text = if (user.banned) "BANNED" else "ACTIVE",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (user.banned) MaterialTheme.colorScheme.onError
-                                    else MaterialTheme.colorScheme.tertiary,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    text = user.displayName + if (isSelf) " (You • Admin)" else "",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (user.banned) MaterialTheme.colorScheme.error
+                                    else MaterialTheme.colorScheme.tertiary.copy(alpha = 0.2f),
+                                ) {
+                                    Text(
+                                        text = if (user.banned) "BANNED" else "ACTIVE",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (user.banned) MaterialTheme.colorScheme.onError
+                                        else MaterialTheme.colorScheme.tertiary,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (user.ageVerified18Plus) {
+                                        MaterialTheme.colorScheme.secondaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    },
+                                ) {
+                                    Text(
+                                        text = if (user.ageVerified18Plus) "18+" else "Under 18",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                            if (user.username.isNotBlank()) {
+                                Text(
+                                    text = "@${user.username}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            if (user.email.isNotBlank()) {
+                                Text(
+                                    text = "Email: ${user.email}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Text(
+                                text = "Code: ${user.friendCode}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (user.banned && user.banReason.isNotBlank()) {
+                                Text(
+                                    text = "Reason: ${user.banReason}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
                                 )
                             }
                         }
-                        Text(
-                            text = "Friend Code: ${user.friendCode}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        if (user.banned && user.banReason.isNotBlank()) {
-                            Text(
-                                text = "Reason: ${user.banReason}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error,
-                            )
+
+                        if (!isSelf) {
+                            if (user.banned) {
+                                OutlinedButton(
+                                    onClick = { onUnbanUser(user.userId) },
+                                    enabled = !isBusy,
+                                    modifier = Modifier.testTag("unban_user_${user.userId}"),
+                                ) {
+                                    Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.size(4.dp))
+                                    Text("Unban")
+                                }
+                            } else {
+                                Button(
+                                    onClick = {
+                                        banTarget = user
+                                        banReasonDraft = "Violation of room rules"
+                                    },
+                                    enabled = !isBusy,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.error,
+                                        contentColor = MaterialTheme.colorScheme.onError,
+                                    ),
+                                    modifier = Modifier.testTag("ban_user_${user.userId}"),
+                                ) {
+                                    Icon(Icons.Filled.Block, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.size(4.dp))
+                                    Text("Ban")
+                                }
+                            }
                         }
                     }
-
-                    if (!isSelf) {
-                        if (user.banned) {
-                            OutlinedButton(
-                                onClick = { onUnbanUser(user.userId) },
-                                enabled = !isBusy,
-                                modifier = Modifier.testTag("unban_user_${user.userId}"),
-                            ) {
-                                Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.size(4.dp))
-                                Text("Unban")
+                }
+            }
+        } else {
+            if (reports.isEmpty()) {
+                item {
+                    Card(
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "No user reports submitted yet.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(18.dp),
+                        )
+                    }
+                }
+            } else {
+                items(reports, key = { it.id }) { report ->
+                    val isOpen = report.status == "OPEN"
+                    Card(
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (isOpen) {
+                                MaterialTheme.colorScheme.error.copy(alpha = 0.08f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainer
                             }
-                        } else {
-                            Button(
-                                onClick = {
-                                    banTarget = user
-                                    banReasonDraft = "Violation of room rules"
-                                },
-                                enabled = !isBusy,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.error,
-                                    contentColor = MaterialTheme.colorScheme.onError,
-                                ),
-                                modifier = Modifier.testTag("ban_user_${user.userId}"),
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Icon(Icons.Filled.Block, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.size(4.dp))
-                                Text("Ban")
+                                Text(
+                                    text = "${report.reporterName} reported ${report.reportedName}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (isOpen) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.secondaryContainer,
+                                ) {
+                                    Text(
+                                        text = report.status,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isOpen) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "Reason: ${report.reason}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            if (report.details.isNotBlank()) {
+                                Text(
+                                    text = report.details,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (isOpen) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(
+                                        onClick = { onBanReportedUser(report) },
+                                        enabled = !isBusy,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = MaterialTheme.colorScheme.error,
+                                            contentColor = MaterialTheme.colorScheme.onError,
+                                        ),
+                                    ) {
+                                        Text("Ban User")
+                                    }
+                                    OutlinedButton(
+                                        onClick = { onUpdateReportStatus(report.id, "RESOLVED") },
+                                        enabled = !isBusy,
+                                    ) {
+                                        Text("Resolve")
+                                    }
+                                    TextButton(
+                                        onClick = { onUpdateReportStatus(report.id, "DISMISSED") },
+                                        enabled = !isBusy,
+                                    ) {
+                                        Text("Dismiss")
+                                    }
+                                }
                             }
                         }
                     }
@@ -413,13 +579,14 @@ private fun AdminUsersTab(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AdminMusicTab(
     tracks: List<CatalogTrack>,
     isBusy: Boolean,
     previewingUrl: String?,
     onPreviewUrl: (String) -> Unit,
-    onAddTrack: (String, String, String, String) -> Unit,
+    onAddTrack: (String, String, String, String, String) -> Unit,
     onToggleActive: (CatalogTrack) -> Unit,
     onDeleteTrack: (String) -> Unit,
 ) {
@@ -427,6 +594,7 @@ private fun AdminMusicTab(
     var artist by remember { mutableStateOf("") }
     var mood by remember { mutableStateOf("Romantic") }
     var mp3Url by remember { mutableStateOf("") }
+    var audienceScope by remember { mutableStateOf("BOTH") }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -443,7 +611,7 @@ private fun AdminMusicTab(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text("Add MP3 Song to All Private Rooms", style = MaterialTheme.typography.titleMedium)
+                    Text("Add MP3 Song to Rooms", style = MaterialTheme.typography.titleMedium)
                     Text(
                         text = "Paste any direct HTTPS .mp3 URL (e.g. Cloudflare R2, Firebase Storage, or CDN). Test-play before publishing.",
                         style = MaterialTheme.typography.bodySmall,
@@ -479,6 +647,23 @@ private fun AdminMusicTab(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("admin_song_url"),
                     )
+                    Text("Room Availability", style = MaterialTheme.typography.labelMedium)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf(
+                            "BOTH" to "All Rooms",
+                            "FAMILY_ONLY" to "Family Safe Only",
+                            "PRIVATE_ADULT" to "18+ Private Only",
+                        ).forEach { (scopeKey, lbl) ->
+                            FilterChip(
+                                selected = audienceScope == scopeKey,
+                                onClick = { audienceScope = scopeKey },
+                                label = { Text(lbl) },
+                            )
+                        }
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                         val isPreviewingThis = previewingUrl == mp3Url.trim() && mp3Url.isNotBlank()
                         OutlinedButton(
@@ -495,7 +680,7 @@ private fun AdminMusicTab(
                         }
                         Button(
                             onClick = {
-                                onAddTrack(title, artist, mood, mp3Url)
+                                onAddTrack(title, artist, mood, mp3Url, audienceScope)
                                 title = ""
                                 artist = ""
                                 mp3Url = ""
@@ -518,6 +703,11 @@ private fun AdminMusicTab(
 
         items(tracks, key = { it.trackId }) { track ->
             val playingThis = previewingUrl == track.mp3Url
+            val scopeLabel = when (track.audienceScope) {
+                "FAMILY_ONLY" -> "Family Safe"
+                "PRIVATE_ADULT" -> "18+ Private"
+                else -> "All Rooms"
+            }
             Card(
                 shape = RoundedCornerShape(18.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
@@ -531,7 +721,7 @@ private fun AdminMusicTab(
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(track.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(
-                            text = "${track.artist} • ${track.mood}",
+                            text = "${track.artist} • ${track.mood} • $scopeLabel",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -563,13 +753,14 @@ private fun AdminMusicTab(
 private fun AdminGamesTab(
     games: List<CatalogGame>,
     isBusy: Boolean,
-    onAddGame: (String, String, String, List<String>) -> Unit,
+    onAddGame: (String, String, String, List<String>, String) -> Unit,
     onToggleActive: (CatalogGame) -> Unit,
     onDeleteGame: (String) -> Unit,
 ) {
     var title by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
     var templateType by remember { mutableStateOf("TRUTH_OR_DARE") }
+    var audienceScope by remember { mutableStateOf("BOTH") }
     val prompts = remember { mutableStateListOf<String>() }
 
     // Builder fields per template
@@ -830,6 +1021,24 @@ private fun AdminGamesTab(
                         }
                     }
 
+                    Text("Room Availability (Audience Scope)", style = MaterialTheme.typography.labelMedium)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf(
+                            "BOTH" to "All Rooms",
+                            "FAMILY_ONLY" to "Family Safe Only",
+                            "PRIVATE_ADULT" to "18+ Private Only",
+                        ).forEach { (scopeKey, lbl) ->
+                            FilterChip(
+                                selected = audienceScope == scopeKey,
+                                onClick = { audienceScope = scopeKey },
+                                label = { Text(lbl) },
+                            )
+                        }
+                    }
+
                     val canPublish = if (templateType == "HTML_WEB_GAME") {
                         !isBusy && title.isNotBlank() && htmlGameUrl.trim().startsWith("https://")
                     } else {
@@ -842,7 +1051,7 @@ private fun AdminGamesTab(
                             } else {
                                 prompts.toList()
                             }
-                            onAddGame(title, description, templateType, finalList)
+                            onAddGame(title, description, templateType, finalList, audienceScope)
                             title = ""
                             description = ""
                             htmlGameUrl = ""
@@ -876,10 +1085,15 @@ private fun AdminGamesTab(
                 ) {
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(game.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val scopeLabel = when (game.audienceScope) {
+                            "FAMILY_ONLY" -> "Family Safe"
+                            "PRIVATE_ADULT" -> "18+ Private"
+                            else -> "All Rooms"
+                        }
                         val metaLabel = if (game.templateType == "HTML_WEB_GAME") {
-                            "HTML5 Web-App • ${game.prompts.firstOrNull().orEmpty()}"
+                            "$scopeLabel • HTML5 • ${game.prompts.firstOrNull().orEmpty()}"
                         } else {
-                            "${game.templateType.replace('_', ' ')} • ${game.prompts.size} items"
+                            "$scopeLabel • ${game.templateType.replace('_', ' ')} • ${game.prompts.size} items"
                         }
                         Text(
                             text = metaLabel,
