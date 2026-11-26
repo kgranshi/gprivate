@@ -3,6 +3,7 @@ package com.example.data
 import android.content.Context
 import com.example.R
 import com.example.crypto.RoomCrypto
+import com.example.media.ChatMediaLimits
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
@@ -144,6 +145,8 @@ class RoomRepository(
         key: SecretKeySpec,
         senderName: String,
         type: MessageType = MessageType.TEXT,
+        replyToId: String = "",
+        replyPreviewPlaintext: String = "",
     ): Result<Unit> {
         val roomId = room.roomCode
         val path = "rooms/$roomId/messages"
@@ -152,6 +155,10 @@ class RoomRepository(
             require(uid in room.memberUids) { "Not an authorized room member." }
             require(plaintext.isNotBlank()) { "Message cannot be empty." }
             val encrypted = RoomCrypto.encryptText(plaintext, key, roomId, room.epoch)
+            val encryptedReply = if (replyToId.isNotBlank() && replyPreviewPlaintext.isNotBlank()) {
+                RoomCrypto.encryptText(replyPreviewPlaintext.take(160), key, roomId, room.epoch)
+            } else null
+
             val msgRef = db.collection("rooms").document(roomId).collection("messages").document()
             val payload = mapOf(
                 "roomId" to roomId,
@@ -162,6 +169,15 @@ class RoomRepository(
                 "messageType" to type.name,
                 "ciphertext" to encrypted.ciphertextBase64,
                 "iv" to encrypted.ivBase64,
+                "replyToId" to replyToId.trim().take(128),
+                "replyCiphertext" to (encryptedReply?.ciphertextBase64 ?: ""),
+                "replyIv" to (encryptedReply?.ivBase64 ?: ""),
+                "reactions" to emptyMap<String, String>(),
+                "mediaId" to "",
+                "chunkCount" to 0,
+                "mimeType" to "",
+                "durationSec" to 0,
+                "sizeBytes" to 0L,
                 "createdAt" to FieldValue.serverTimestamp(),
             )
             msgRef.set(payload).await()
@@ -179,6 +195,8 @@ class RoomRepository(
         imageBytes: ByteArray,
         key: SecretKeySpec,
         senderName: String,
+        replyToId: String = "",
+        replyPreviewPlaintext: String = "",
     ): Result<Unit> {
         val roomId = room.roomCode
         val path = "rooms/$roomId/messages"
@@ -189,6 +207,10 @@ class RoomRepository(
                 "Compressed private photo must be under 240 KB."
             }
             val encrypted = RoomCrypto.encryptBytes(imageBytes, key, roomId, room.epoch)
+            val encryptedReply = if (replyToId.isNotBlank() && replyPreviewPlaintext.isNotBlank()) {
+                RoomCrypto.encryptText(replyPreviewPlaintext.take(160), key, roomId, room.epoch)
+            } else null
+
             val msgRef = db.collection("rooms").document(roomId).collection("messages").document()
             val payload = mapOf(
                 "roomId" to roomId,
@@ -199,6 +221,15 @@ class RoomRepository(
                 "messageType" to MessageType.IMAGE.name,
                 "ciphertext" to encrypted.ciphertextBase64,
                 "iv" to encrypted.ivBase64,
+                "replyToId" to replyToId.trim().take(128),
+                "replyCiphertext" to (encryptedReply?.ciphertextBase64 ?: ""),
+                "replyIv" to (encryptedReply?.ivBase64 ?: ""),
+                "reactions" to emptyMap<String, String>(),
+                "mediaId" to "",
+                "chunkCount" to 0,
+                "mimeType" to "image/jpeg",
+                "durationSec" to 0,
+                "sizeBytes" to imageBytes.size.toLong(),
                 "createdAt" to FieldValue.serverTimestamp(),
             )
             msgRef.set(payload).await()
@@ -207,6 +238,178 @@ class RoomRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun sendEncryptedMediaChunks(
+        room: PrivateRoom,
+        type: MessageType,
+        rawBytes: ByteArray,
+        mimeType: String,
+        durationSec: Int,
+        key: SecretKeySpec,
+        senderName: String,
+        replyToId: String = "",
+        replyPreviewPlaintext: String = "",
+    ): Result<Unit> {
+        val roomId = room.roomCode
+        val path = "rooms/$roomId/messages"
+        return try {
+            val uid = requireUserId()
+            require(uid in room.memberUids) { "Not an authorized room member." }
+            require(type == MessageType.VOICE || type == MessageType.VIDEO) { "Unsupported chunked media type." }
+            require(rawBytes.isNotEmpty() && rawBytes.size <= ChatMediaLimits.MAX_MEDIA_BYTES) {
+                "Private clip must be under 5 MB."
+            }
+            require(durationSec in 0..ChatMediaLimits.MAX_DURATION_SEC) {
+                "Private voice & video clips cannot exceed 15 seconds."
+            }
+
+            val mediaId = "rm_${System.currentTimeMillis()}_${(1000..9999).random()}"
+            val chunks = rawBytes.asList().chunked(ChatMediaLimits.CHUNK_RAW_BYTES)
+            val roomDoc = db.collection("rooms").document(roomId)
+
+            chunks.forEachIndexed { idx, slice ->
+                val encChunk = RoomCrypto.encryptBytes(slice.toByteArray(), key, roomId, room.epoch)
+                roomDoc.collection("media_chunks")
+                    .document("${mediaId}_$idx")
+                    .set(
+                        mapOf(
+                            "roomId" to roomId,
+                            "mediaId" to mediaId,
+                            "chunkIndex" to idx,
+                            "epoch" to room.epoch,
+                            "senderUid" to uid,
+                            "memberUids" to room.memberUids,
+                            "ciphertext" to encChunk.ciphertextBase64,
+                            "iv" to encChunk.ivBase64,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                        )
+                    )
+                    .await()
+            }
+
+            val label = if (type == MessageType.VOICE) "Private Voice (${durationSec}s)" else "Private Video (${durationSec}s)"
+            val encryptedLabel = RoomCrypto.encryptText(label, key, roomId, room.epoch)
+            val encryptedReply = if (replyToId.isNotBlank() && replyPreviewPlaintext.isNotBlank()) {
+                RoomCrypto.encryptText(replyPreviewPlaintext.take(160), key, roomId, room.epoch)
+            } else null
+
+            roomDoc.collection("messages").document().set(
+                mapOf(
+                    "roomId" to roomId,
+                    "senderUid" to uid,
+                    "senderName" to senderName.trim().ifBlank { "Member" }.take(60),
+                    "memberUids" to room.memberUids,
+                    "epoch" to room.epoch,
+                    "messageType" to type.name,
+                    "ciphertext" to encryptedLabel.ciphertextBase64,
+                    "iv" to encryptedLabel.ivBase64,
+                    "replyToId" to replyToId.trim().take(128),
+                    "replyCiphertext" to (encryptedReply?.ciphertextBase64 ?: ""),
+                    "replyIv" to (encryptedReply?.ivBase64 ?: ""),
+                    "reactions" to emptyMap<String, String>(),
+                    "mediaId" to mediaId,
+                    "chunkCount" to chunks.size,
+                    "mimeType" to mimeType.take(64),
+                    "durationSec" to durationSec.coerceIn(0, ChatMediaLimits.MAX_DURATION_SEC),
+                    "sizeBytes" to rawBytes.size.toLong(),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun loadEncryptedRoomMediaBytes(
+        room: PrivateRoom,
+        mediaId: String,
+        chunkCount: Int,
+        key: SecretKeySpec,
+    ): Result<ByteArray> {
+        val roomId = room.roomCode
+        val path = "rooms/$roomId/media_chunks"
+        return try {
+            requireUserId()
+            require(mediaId.isNotBlank() && chunkCount in 1..20) { "Invalid media reference." }
+            val roomDoc = db.collection("rooms").document(roomId)
+            val buffer = java.io.ByteArrayOutputStream()
+            for (idx in 0 until chunkCount) {
+                val snap = roomDoc.collection("media_chunks").document("${mediaId}_$idx").get().await()
+                val cipher = snap.getString("ciphertext")
+                val iv = snap.getString("iv")
+                val epoch = snap.getLong("epoch") ?: room.epoch
+                if (cipher.isNullOrBlank() || iv.isNullOrBlank()) {
+                    return Result.failure(IllegalStateException("Private media chunk missing or wiped."))
+                }
+                buffer.write(RoomCrypto.decryptBytes(cipher, iv, key, roomId, epoch))
+            }
+            Result.success(buffer.toByteArray())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleRoomMessageReaction(
+        roomId: String,
+        messageId: String,
+        currentReactions: Map<String, String>,
+        emoji: String,
+    ): Result<Unit> {
+        val path = "rooms/$roomId/messages/$messageId"
+        return try {
+            val uid = requireUserId()
+            val updated = currentReactions.toMutableMap()
+            if (updated[uid] == emoji || emoji.isBlank()) {
+                updated.remove(uid)
+            } else {
+                updated[uid] = emoji.take(8)
+            }
+            db.collection("rooms").document(roomId)
+                .collection("messages").document(messageId)
+                .update(mapOf("reactions" to updated))
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteRoomMessages(
+        roomId: String,
+        messages: List<DecryptedMessage>,
+    ): Result<Unit> {
+        val path = "rooms/$roomId/messages"
+        return try {
+            requireUserId()
+            val roomDoc = db.collection("rooms").document(roomId)
+            messages.forEach { msg ->
+                if (msg.mediaId.isNotBlank() && msg.chunkCount > 0) {
+                    for (idx in 0 until msg.chunkCount) {
+                        runCatching {
+                            roomDoc.collection("media_chunks").document("${msg.mediaId}_$idx").delete().await()
+                        }
+                    }
+                }
+                roomDoc.collection("messages").document(msg.id).delete().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
         }
     }
@@ -244,6 +447,28 @@ class RoomRepository(
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
             ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateWatchState(room: PrivateRoom, watch: WatchState, pauseMusic: Boolean = false): Result<Unit> {
+        val path = "rooms/${room.roomCode}"
+        return try {
+            val uid = requireUserId()
+            require(uid in room.memberUids) { "Not an authorized room member." }
+            val updates = mutableMapOf<String, Any>(
+                "watch" to watch.toMap(),
+                "updatedAt" to FieldValue.serverTimestamp(),
+            )
+            if (pauseMusic && room.music.playing) {
+                updates["music"] = room.music.copy(playing = false).toMap()
+            }
+            db.collection("rooms").document(room.roomCode).update(updates).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -422,6 +647,18 @@ class RoomRepository(
                 batch.commit().await()
             }
 
+            // 1b. Delete all encrypted media chunks in batches
+            val mediaSnapshots = db.collection("rooms").document(roomId)
+                .collection("media_chunks")
+                .whereArrayContains("memberUids", uid)
+                .get()
+                .await()
+            mediaSnapshots.documents.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { batch.delete(it.reference) }
+                batch.commit().await()
+            }
+
             // 2. Delete all signaling records in batches
             val sigSnapshots = db.collection("rooms").document(roomId)
                 .collection("call_signals")
@@ -434,7 +671,7 @@ class RoomRepository(
                 batch.commit().await()
             }
 
-            // 3. Increment epoch & reset shared music/call/game state atomically
+            // 3. Increment epoch & reset shared music/watch/call/game state atomically
             val defaultTrack = BuiltInTracks.all.first()
             val cleanMusic = MusicState(
                 trackId = defaultTrack.id,
@@ -450,6 +687,7 @@ class RoomRepository(
                     "epoch" to (room.epoch + 1L),
                     "lastResetByUid" to uid,
                     "music" to cleanMusic.toMap(),
+                    "watch" to WatchState().toMap(),
                     "call" to CallState().toMap(),
                     "game" to GameState().toMap(),
                     "updatedAt" to FieldValue.serverTimestamp(),
@@ -503,6 +741,18 @@ class RoomRepository(
                 batch.commit().await()
             }
 
+            // 1b. Delete all encrypted media chunks in batches
+            val mediaSnapshots = db.collection("rooms").document(roomId)
+                .collection("media_chunks")
+                .whereArrayContains("memberUids", uid)
+                .get()
+                .await()
+            mediaSnapshots.documents.chunked(400).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { batch.delete(it.reference) }
+                batch.commit().await()
+            }
+
             // 2. Delete all signaling packets in batches
             val sigSnapshots = db.collection("rooms").document(roomId)
                 .collection("call_signals")
@@ -542,6 +792,59 @@ class RoomRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observePartnerPresence(partnerUid: String?): Flow<UserPresence?> = flow {
+        if (partnerUid.isNullOrBlank()) {
+            emit(null)
+            return@flow
+        }
+        val path = "presence/$partnerUid"
+        emitAll(
+            db.collection("presence").document(partnerUid)
+                .snapshots()
+                .map { snapshot ->
+                    if (snapshot.exists()) {
+                        snapshot.toObject(
+                            UserPresence::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    } else null
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    emit(null)
+                }
+        )
+    }
+
+    suspend fun updatePresenceMoodAndTyping(
+        mood: String,
+        typingToId: String,
+        typingAtMs: Long,
+    ): Result<Unit> {
+        val uid = auth.currentUser?.uid ?: return Result.success(Unit)
+        val path = "presence/$uid"
+        return try {
+            db.collection("presence").document(uid).update(
+                mapOf(
+                    "mood" to mood.trim().take(40),
+                    "typingToId" to typingToId.trim().take(128),
+                    "typingAtMs" to typingAtMs.coerceAtLeast(0L),
+                    "lastSeenMs" to System.currentTimeMillis(),
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }

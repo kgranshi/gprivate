@@ -6,6 +6,7 @@ import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,8 +24,10 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AdminPanelSettings
@@ -33,7 +36,9 @@ import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Mood
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.ScreenshotMonitor
 import androidx.compose.material.icons.filled.Shield
@@ -43,6 +48,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -86,6 +92,9 @@ fun FriendHubScreen(
     currentUserName: String,
     screenShieldEnabled: Boolean,
     appLockEnabled: Boolean,
+    typingIndicatorEnabled: Boolean,
+    moodSharingEnabled: Boolean,
+    myMoodStatus: String,
     isBusy: Boolean,
     actionError: String?,
     statusBanner: String?,
@@ -93,6 +102,9 @@ fun FriendHubScreen(
     onClearBanner: () -> Unit,
     onToggleScreenShield: (Boolean) -> Unit,
     onToggleAppLock: (Boolean) -> Unit,
+    onToggleTypingIndicator: (Boolean) -> Unit,
+    onToggleMoodSharing: (Boolean) -> Unit,
+    onUpdateMyMood: (String) -> Unit,
     onSendFriendRequest: (String) -> Unit,
     onAcceptFriendRequest: (Friendship) -> Unit,
     onDeclineOrRemoveFriend: (Friendship) -> Unit,
@@ -222,36 +234,57 @@ fun FriendHubScreen(
                                         )
                                     }
                                     Spacer(Modifier.height(4.dp))
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .clickable {
-                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                                cm.setPrimaryClip(ClipData.newPlainText("Friend Code", data.myFriendCode))
-                                                scope.launch {
-                                                    snackbarHostState.showSnackbar("Friend Code ${data.myFriendCode} copied.")
-                                                }
-                                            }
-                                            .testTag("copy_my_friend_code"),
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .clickable {
+                                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                    cm.setPrimaryClip(ClipData.newPlainText("Friend Code", data.myFriendCode))
+                                                    scope.launch {
+                                                        snackbarHostState.showSnackbar("Friend Code ${data.myFriendCode} copied.")
+                                                    }
+                                                }
+                                                .testTag("copy_my_friend_code"),
                                         ) {
-                                            Text(
-                                                text = "My Code: ${data.myFriendCode}",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.primary,
-                                            )
-                                            Icon(
-                                                imageVector = Icons.Filled.ContentCopy,
-                                                contentDescription = "Copy friend code",
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(14.dp),
-                                            )
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                Text(
+                                                    text = "My Code: ${data.myFriendCode}",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                )
+                                                Icon(
+                                                    imageVector = Icons.Filled.ContentCopy,
+                                                    contentDescription = "Copy friend code",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(14.dp),
+                                                )
+                                            }
+                                        }
+                                        if (moodSharingEnabled && myMoodStatus.isNotBlank()) {
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                                modifier = Modifier.clickable { showPrivacyDialog = true },
+                                            ) {
+                                                Text(
+                                                    text = myMoodStatus,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -660,6 +693,15 @@ fun FriendHubScreen(
                                                         color = if (isOnlineNow) Color(0xFF34D399)
                                                         else MaterialTheme.colorScheme.onSurfaceVariant,
                                                     )
+                                                    if (!presence?.mood.isNullOrBlank()) {
+                                                        Text(
+                                                            text = "Mood: ${presence?.mood}",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.secondary,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                    }
                                                 }
                                             }
 
@@ -752,6 +794,9 @@ fun FriendHubScreen(
         }
 
         if (showPrivacyDialog) {
+            var moodDraft by remember(myMoodStatus) { mutableStateOf(myMoodStatus) }
+            val quickMoods = listOf("😊 Happy", "🎧 Vibing", "💼 Busy", "❤️ Missing You", "🌙 Late Night")
+
             AlertDialog(
                 onDismissRequest = { showPrivacyDialog = false },
                 icon = {
@@ -761,9 +806,12 @@ fun FriendHubScreen(
                         tint = MaterialTheme.colorScheme.primary,
                     )
                 },
-                title = { Text("Device Privacy Shield") },
+                title = { Text("Privacy & Chat Settings") },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Column(
+                        modifier = Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -823,6 +871,108 @@ fun FriendHubScreen(
                                 checked = appLockEnabled,
                                 onCheckedChange = onToggleAppLock,
                                 modifier = Modifier.testTag("hub_app_lock_switch"),
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.EditNote,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.secondary,
+                                )
+                                Column {
+                                    Text("Share Typing Indicator", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        "Show \"typing...\" to your friend while composing a message.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = typingIndicatorEnabled,
+                                onCheckedChange = onToggleTypingIndicator,
+                                modifier = Modifier.testTag("hub_typing_switch"),
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Mood,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                                Column {
+                                    Text("Share Live Mood Status", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        "Let friends see your quick mood badge in Normal & Private rooms.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            Switch(
+                                checked = moodSharingEnabled,
+                                onCheckedChange = onToggleMoodSharing,
+                                modifier = Modifier.testTag("hub_mood_switch"),
+                            )
+                        }
+
+                        if (moodSharingEnabled) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                quickMoods.forEach { presetMood ->
+                                    FilterChip(
+                                        selected = myMoodStatus == presetMood,
+                                        onClick = {
+                                            moodDraft = presetMood
+                                            onUpdateMyMood(presetMood)
+                                        },
+                                        label = { Text(presetMood) },
+                                    )
+                                }
+                                FilterChip(
+                                    selected = myMoodStatus.isBlank(),
+                                    onClick = {
+                                        moodDraft = ""
+                                        onUpdateMyMood("")
+                                    },
+                                    label = { Text("Clear") },
+                                )
+                            }
+                            OutlinedTextField(
+                                value = moodDraft,
+                                onValueChange = { moodDraft = it.take(40) },
+                                label = { Text("Custom mood (max 40 chars)") },
+                                singleLine = true,
+                                trailingIcon = {
+                                    TextButton(onClick = { onUpdateMyMood(moodDraft) }) {
+                                        Text("Save")
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
                     }

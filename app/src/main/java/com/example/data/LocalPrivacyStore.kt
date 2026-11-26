@@ -18,6 +18,9 @@ class LocalPrivacyStore(private val context: Context) {
     private fun verifiedEpochKey(roomId: String) = longPreferencesKey("verified_epoch_${roomId.uppercase()}")
     private val screenShieldKey = booleanPreferencesKey("privacy_screen_shield_enabled")
     private val appLockKey = booleanPreferencesKey("privacy_app_lock_enabled")
+    private val typingIndicatorKey = booleanPreferencesKey("chat_typing_indicator_enabled")
+    private val moodSharingKey = booleanPreferencesKey("chat_mood_sharing_enabled")
+    private val myMoodKey = stringPreferencesKey("chat_my_mood_status")
 
     val screenShieldEnabled: Flow<Boolean> = context.privacyDataStore.data.map { prefs ->
         prefs[screenShieldKey] ?: true
@@ -25,6 +28,18 @@ class LocalPrivacyStore(private val context: Context) {
 
     val appLockEnabled: Flow<Boolean> = context.privacyDataStore.data.map { prefs ->
         prefs[appLockKey] ?: false
+    }
+
+    val typingIndicatorEnabled: Flow<Boolean> = context.privacyDataStore.data.map { prefs ->
+        prefs[typingIndicatorKey] ?: true
+    }
+
+    val moodSharingEnabled: Flow<Boolean> = context.privacyDataStore.data.map { prefs ->
+        prefs[moodSharingKey] ?: true
+    }
+
+    val myMoodStatus: Flow<String> = context.privacyDataStore.data.map { prefs ->
+        prefs[myMoodKey] ?: ""
     }
 
     suspend fun setScreenShieldEnabled(enabled: Boolean) {
@@ -36,6 +51,24 @@ class LocalPrivacyStore(private val context: Context) {
     suspend fun setAppLockEnabled(enabled: Boolean) {
         context.privacyDataStore.edit { prefs ->
             prefs[appLockKey] = enabled
+        }
+    }
+
+    suspend fun setTypingIndicatorEnabled(enabled: Boolean) {
+        context.privacyDataStore.edit { prefs ->
+            prefs[typingIndicatorKey] = enabled
+        }
+    }
+
+    suspend fun setMoodSharingEnabled(enabled: Boolean) {
+        context.privacyDataStore.edit { prefs ->
+            prefs[moodSharingKey] = enabled
+        }
+    }
+
+    suspend fun setMyMoodStatus(mood: String) {
+        context.privacyDataStore.edit { prefs ->
+            prefs[myMoodKey] = mood.trim().take(40)
         }
     }
 

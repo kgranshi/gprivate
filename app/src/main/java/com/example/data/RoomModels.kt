@@ -52,6 +52,32 @@ data class CatalogGame(
 
 @Keep
 @IgnoreExtraProperties
+data class CatalogTheme(
+    @DocumentId val id: String = "",
+    val themeId: String = "",
+    val name: String = "",
+    val subtitle: String = "",
+    val seasonTag: String = "Festival",
+    val wallpaperUrl: String = "",
+    val ambientEffect: String = "SPARKLES", // NONE, SPARKLES, FESTIVAL_LIGHTS, HEARTS, SNOW
+    val isDark: Boolean = true,
+    val bgHex: String = "#0B0D14",
+    val bgGlowHex: String = "#1B1E36",
+    val primaryHex: String = "#A78BFA",
+    val secondaryHex: String = "#F472B6",
+    val myBubbleHex: String = "#4C1D95",
+    val myTextHex: String = "#FFFFFF",
+    val partnerBubbleHex: String = "#1E2235",
+    val partnerTextHex: String = "#F8FAFC",
+    val inputBarHex: String = "#141724",
+    val active: Boolean = true,
+    val addedByUid: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
 data class EmailLookup(
     @DocumentId val id: String = "",
     val emailHash: String = "",
@@ -80,6 +106,9 @@ data class UserPresence(
     val online: Boolean = false,
     val lastSeenMs: Long = 0L,
     val friendUids: List<String> = emptyList(),
+    val mood: String = "",
+    val typingToId: String = "",
+    val typingAtMs: Long = 0L,
     @ServerTimestamp val updatedAt: Timestamp? = null,
 )
 
@@ -98,6 +127,28 @@ data class MusicState(
         "trackId" to trackId,
         "trackTitle" to trackTitle,
         "artist" to artist,
+        "playing" to playing,
+        "positionSec" to positionSec,
+        "updatedByUid" to updatedByUid,
+        "updatedByName" to updatedByName,
+    )
+}
+
+@Keep
+@IgnoreExtraProperties
+data class WatchState(
+    val videoUrl: String = "",
+    val videoId: String = "",
+    val title: String = "",
+    val playing: Boolean = false,
+    val positionSec: Long = 0L,
+    val updatedByUid: String = "",
+    val updatedByName: String = "",
+) {
+    fun toMap(): Map<String, Any> = mapOf(
+        "videoUrl" to videoUrl,
+        "videoId" to videoId,
+        "title" to title,
         "playing" to playing,
         "positionSec" to positionSec,
         "updatedByUid" to updatedByUid,
@@ -176,6 +227,15 @@ data class FriendMessage(
     val senderName: String = "",
     val memberUids: List<String> = emptyList(),
     val text: String = "",
+    val messageType: String = "TEXT", // TEXT, IMAGE, VOICE, VIDEO
+    val replyToId: String = "",
+    val replyPreview: String = "",
+    val reactions: Map<String, String> = emptyMap(),
+    val mediaId: String = "",
+    val chunkCount: Int = 0,
+    val mimeType: String = "",
+    val durationSec: Int = 0,
+    val sizeBytes: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
 )
 
@@ -224,6 +284,7 @@ data class PrivateRoom(
     val themeId: String = "MIDNIGHT_OBSIDIAN",
     val notificationPreviewsEnabled: Boolean = false,
     val music: MusicState = MusicState(),
+    val watch: WatchState = WatchState(),
     val call: CallState = CallState(),
     val game: GameState = GameState(),
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -249,6 +310,8 @@ data class PrivateRoom(
 enum class MessageType {
     TEXT,
     IMAGE,
+    VOICE,
+    VIDEO,
     SYSTEM;
 
     companion object {
@@ -270,6 +333,15 @@ data class RoomMessage(
     val messageType: String = "TEXT",
     val ciphertext: String = "",
     val iv: String = "",
+    val replyToId: String = "",
+    val replyCiphertext: String = "",
+    val replyIv: String = "",
+    val reactions: Map<String, String> = emptyMap(),
+    val mediaId: String = "",
+    val chunkCount: Int = 0,
+    val mimeType: String = "",
+    val durationSec: Int = 0,
+    val sizeBytes: Long = 0L,
     @ServerTimestamp val createdAt: Timestamp? = null,
 )
 
@@ -283,6 +355,14 @@ data class DecryptedMessage(
     val imageBytes: ByteArray?,
     val createdAt: Timestamp?,
     val decryptionOk: Boolean,
+    val replyToId: String = "",
+    val replyPreview: String = "",
+    val reactions: Map<String, String> = emptyMap(),
+    val mediaId: String = "",
+    val chunkCount: Int = 0,
+    val mimeType: String = "",
+    val durationSec: Int = 0,
+    val sizeBytes: Long = 0L,
 )
 
 enum class SignalType {

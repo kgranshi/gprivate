@@ -381,6 +381,11 @@ private fun AppContent() {
                 val callTelemetry by friendViewModel.callTelemetry.collectAsStateWithLifecycle()
                 val friendAppLockEnabled by friendViewModel.appLockEnabled.collectAsStateWithLifecycle()
                 val friendScreenShieldEnabled by friendViewModel.screenShieldEnabled.collectAsStateWithLifecycle()
+                val mediaBytesCache by friendViewModel.mediaBytesCache.collectAsStateWithLifecycle()
+                val loadingMediaIds by friendViewModel.loadingMediaIds.collectAsStateWithLifecycle()
+                val typingIndicatorEnabled by friendViewModel.typingIndicatorEnabled.collectAsStateWithLifecycle()
+                val moodSharingEnabled by friendViewModel.moodSharingEnabled.collectAsStateWithLifecycle()
+                val myMoodStatus by friendViewModel.myMoodStatus.collectAsStateWithLifecycle()
 
                 val selectedFriendship = (friendUiState as? UiState.Success)?.data?.selectedFriendship
                 if (selectedFriendship != null) {
@@ -390,6 +395,8 @@ private fun AppContent() {
                         friendship = selectedFriendship,
                         partnerPresence = data.presenceByUid[partnerUid],
                         messages = data.chatMessages,
+                        mediaBytesCache = mediaBytesCache,
+                        loadingMediaIds = loadingMediaIds,
                         currentUserId = uid,
                         localSpeakerOn = localSpeakerOn,
                         localVideoTrack = localVideoTrack,
@@ -402,10 +409,53 @@ private fun AppContent() {
                         onClearError = friendViewModel::clearError,
                         onClearBanner = friendViewModel::clearBanner,
                         onBack = { friendViewModel.openFriendChat(null) },
-                        onSendMessage = { txt -> friendViewModel.sendFriendMessage(selectedFriendship, txt) },
-                        onDeleteOwnMessage = { msgId ->
-                            friendViewModel.deleteOwnFriendMessage(selectedFriendship.id, msgId)
+                        onTypingChanged = { hasText -> friendViewModel.onTypingPulse(selectedFriendship.id, hasText) },
+                        onSendMessage = { txt, replyId, replyPrev ->
+                            friendViewModel.sendFriendMessage(selectedFriendship, txt, replyId, replyPrev)
                         },
+                        onSendImage = { bytes, replyId, replyPrev ->
+                            friendViewModel.sendFriendMediaMessage(
+                                friendship = selectedFriendship,
+                                messageType = "IMAGE",
+                                bytes = bytes,
+                                mimeType = "image/jpeg",
+                                durationSec = 0,
+                                replyToId = replyId,
+                                replyPreview = replyPrev,
+                            )
+                        },
+                        onSendVoice = { bytes, dur, replyId, replyPrev ->
+                            friendViewModel.sendFriendMediaMessage(
+                                friendship = selectedFriendship,
+                                messageType = "VOICE",
+                                bytes = bytes,
+                                mimeType = "audio/mp4",
+                                durationSec = dur,
+                                replyToId = replyId,
+                                replyPreview = replyPrev,
+                            )
+                        },
+                        onSendVideo = { bytes, mime, dur, replyId, replyPrev ->
+                            friendViewModel.sendFriendMediaMessage(
+                                friendship = selectedFriendship,
+                                messageType = "VIDEO",
+                                bytes = bytes,
+                                mimeType = mime,
+                                durationSec = dur,
+                                replyToId = replyId,
+                                replyPreview = replyPrev,
+                            )
+                        },
+                        onLoadMedia = { msg, cb ->
+                            friendViewModel.loadFriendMedia(selectedFriendship.id, msg, cb)
+                        },
+                        onToggleReaction = { msg, emoji ->
+                            friendViewModel.toggleFriendReaction(selectedFriendship.id, msg, emoji)
+                        },
+                        onDeleteSelectedMessages = { msgs ->
+                            friendViewModel.deleteOwnFriendMessages(selectedFriendship.id, msgs)
+                        },
+                        onPostLocalBanner = friendViewModel::postStatusBanner,
                         onStartVoiceCall = { friendViewModel.startFriendCall(selectedFriendship, "VOICE") },
                         onStartVideoCall = { friendViewModel.startFriendCall(selectedFriendship, "VIDEO") },
                         onAcceptCall = { friendViewModel.acceptFriendCall(selectedFriendship) },
@@ -427,6 +477,9 @@ private fun AppContent() {
                         currentUserName = displayName,
                         screenShieldEnabled = friendScreenShieldEnabled,
                         appLockEnabled = friendAppLockEnabled,
+                        typingIndicatorEnabled = typingIndicatorEnabled,
+                        moodSharingEnabled = moodSharingEnabled,
+                        myMoodStatus = myMoodStatus,
                         isBusy = isBusy,
                         actionError = actionError,
                         statusBanner = statusBanner,
@@ -434,6 +487,9 @@ private fun AppContent() {
                         onClearBanner = friendViewModel::clearBanner,
                         onToggleScreenShield = friendViewModel::setScreenShieldEnabled,
                         onToggleAppLock = friendViewModel::setAppLockEnabled,
+                        onToggleTypingIndicator = friendViewModel::setTypingIndicatorEnabled,
+                        onToggleMoodSharing = friendViewModel::setMoodSharingEnabled,
+                        onUpdateMyMood = friendViewModel::setMyMoodStatus,
                         onSendFriendRequest = friendViewModel::sendFriendRequest,
                         onAcceptFriendRequest = friendViewModel::acceptFriendRequest,
                         onDeclineOrRemoveFriend = friendViewModel::declineOrRemoveFriend,

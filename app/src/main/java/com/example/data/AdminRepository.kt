@@ -388,6 +388,203 @@ class AdminRepository(
         }
     }
 
+    fun observeAllCatalogThemes(uid: String): Flow<List<CatalogTheme>> = flow {
+        if (uid.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "catalog_themes"
+        emitAll(
+            db.collection(path)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        CatalogTheme::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val toLog = firestoreError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    throw error
+                }
+        )
+    }
+
+    fun observeActiveCatalogThemes(uid: String): Flow<List<CatalogTheme>> = flow {
+        if (uid.isBlank()) {
+            emit(emptyList())
+            return@flow
+        }
+        val path = "catalog_themes"
+        emitAll(
+            db.collection(path)
+                .whereEqualTo("active", true)
+                .snapshots()
+                .map { snapshot ->
+                    snapshot.toObjects(
+                        CatalogTheme::class.java,
+                        DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                    ).sortedByDescending { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val toLog = firestoreError ?: (error as? Exception)
+                    if (toLog != null && auth.currentUser?.uid == uid) {
+                        handleFirestoreError(toLog, OperationType.LIST, path)
+                    }
+                    emit(emptyList())
+                }
+        )
+    }
+
+    suspend fun saveCatalogTheme(
+        existingThemeId: String?,
+        name: String,
+        subtitle: String,
+        seasonTag: String,
+        wallpaperUrl: String,
+        ambientEffect: String,
+        isDark: Boolean,
+        bgHex: String,
+        bgGlowHex: String,
+        primaryHex: String,
+        secondaryHex: String,
+        myBubbleHex: String,
+        myTextHex: String,
+        partnerBubbleHex: String,
+        partnerTextHex: String,
+        inputBarHex: String,
+        active: Boolean = true,
+    ): Result<String> {
+        val cleanName = name.trim().take(60)
+        val cleanSubtitle = subtitle.trim().ifBlank { "Curated room ambiance" }.take(80)
+        val cleanTag = seasonTag.trim().ifBlank { "Festival" }.take(24)
+        val cleanUrl = wallpaperUrl.trim()
+        val cleanEffect = ambientEffect.trim().uppercase()
+        val id = existingThemeId?.takeIf { it.isNotBlank() } ?: generateCatalogId("thm")
+        val path = "catalog_themes/$id"
+        return try {
+            val uid = requireUserId()
+            require(cleanName.isNotBlank()) { "Theme name is required." }
+            require(cleanUrl.isEmpty() || (cleanUrl.startsWith("https://") && cleanUrl.length in 10..500)) {
+                "Wallpaper URL must start with https:// or stay blank."
+            }
+            require(cleanEffect in listOf("NONE", "SPARKLES", "FESTIVAL_LIGHTS", "HEARTS", "SNOW")) {
+                "Invalid ambient sparkle effect."
+            }
+            val hexRegex = Regex("^#[0-9A-Fa-f]{6}$")
+            val hexes = listOf(
+                bgHex, bgGlowHex, primaryHex, secondaryHex,
+                myBubbleHex, myTextHex, partnerBubbleHex, partnerTextHex, inputBarHex
+            ).map { it.trim().uppercase() }
+            require(hexes.all { hexRegex.matches(it) }) {
+                "All theme colors must be valid 6-digit hex codes like #4C1D95."
+            }
+
+            val ref = db.collection("catalog_themes").document(id)
+            if (existingThemeId.isNullOrBlank()) {
+                ref.set(
+                    mapOf(
+                        "themeId" to id,
+                        "name" to cleanName,
+                        "subtitle" to cleanSubtitle,
+                        "seasonTag" to cleanTag,
+                        "wallpaperUrl" to cleanUrl,
+                        "ambientEffect" to cleanEffect,
+                        "isDark" to isDark,
+                        "bgHex" to hexes[0],
+                        "bgGlowHex" to hexes[1],
+                        "primaryHex" to hexes[2],
+                        "secondaryHex" to hexes[3],
+                        "myBubbleHex" to hexes[4],
+                        "myTextHex" to hexes[5],
+                        "partnerBubbleHex" to hexes[6],
+                        "partnerTextHex" to hexes[7],
+                        "inputBarHex" to hexes[8],
+                        "active" to active,
+                        "addedByUid" to uid,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            } else {
+                ref.update(
+                    mapOf(
+                        "name" to cleanName,
+                        "subtitle" to cleanSubtitle,
+                        "seasonTag" to cleanTag,
+                        "wallpaperUrl" to cleanUrl,
+                        "ambientEffect" to cleanEffect,
+                        "isDark" to isDark,
+                        "bgHex" to hexes[0],
+                        "bgGlowHex" to hexes[1],
+                        "primaryHex" to hexes[2],
+                        "secondaryHex" to hexes[3],
+                        "myBubbleHex" to hexes[4],
+                        "myTextHex" to hexes[5],
+                        "partnerBubbleHex" to hexes[6],
+                        "partnerTextHex" to hexes[7],
+                        "inputBarHex" to hexes[8],
+                        "active" to active,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                ).await()
+            }
+            Result.success(id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleThemeActive(theme: CatalogTheme): Result<Unit> {
+        return saveCatalogTheme(
+            existingThemeId = theme.themeId,
+            name = theme.name,
+            subtitle = theme.subtitle,
+            seasonTag = theme.seasonTag,
+            wallpaperUrl = theme.wallpaperUrl,
+            ambientEffect = theme.ambientEffect,
+            isDark = theme.isDark,
+            bgHex = theme.bgHex,
+            bgGlowHex = theme.bgGlowHex,
+            primaryHex = theme.primaryHex,
+            secondaryHex = theme.secondaryHex,
+            myBubbleHex = theme.myBubbleHex,
+            myTextHex = theme.myTextHex,
+            partnerBubbleHex = theme.partnerBubbleHex,
+            partnerTextHex = theme.partnerTextHex,
+            inputBarHex = theme.inputBarHex,
+            active = !theme.active,
+        ).map { Unit }
+    }
+
+    suspend fun deleteCatalogTheme(themeId: String): Result<Unit> {
+        val path = "catalog_themes/$themeId"
+        return try {
+            requireUserId()
+            db.collection("catalog_themes").document(themeId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
     fun observeWebRtcIceConfig(uid: String): Flow<WebRtcIceConfig?> = flow {
         if (uid.isBlank()) {
             emit(null)

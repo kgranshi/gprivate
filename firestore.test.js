@@ -540,3 +540,243 @@ test("Admin Cloudflare HTML_WEB_GAME catalog and in-room LUDO/CHESS/CARROM/POOL 
   );
 });
 
+test("Admin seasonal themes (catalog_themes), live mood/typing presence, friend/room media chunks, reactions, and watch sync", async () => {
+  const adminDb = testEnv
+    .authenticatedContext("admin_uid_001", {
+      email: "koiralagopalpd@gmail.com",
+      email_verified: true,
+    })
+    .firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const eveDb = testEnv.authenticatedContext(EVE_UID).firestore();
+  const now = new Date(Date.now() - 3000);
+
+  // 1. Admin creates seasonal wallpaper theme; non-admin cannot write
+  await assertSucceeds(
+    adminDb.collection("catalog_themes").doc("thm_tihar01").set({
+      themeId: "thm_tihar01",
+      name: "Tihar Gold Lights",
+      subtitle: "Warm golden glow & sparkles",
+      seasonTag: "Tihar",
+      wallpaperUrl: "https://cdn.example.com/tihar_wall.jpg",
+      ambientEffect: "FESTIVAL_LIGHTS",
+      isDark: true,
+      bgHex: "#0E0914",
+      bgGlowHex: "#31183D",
+      primaryHex: "#FBBF24",
+      secondaryHex: "#FB7185",
+      myBubbleHex: "#5B21B6",
+      myTextHex: "#FFFFFF",
+      partnerBubbleHex: "#201730",
+      partnerTextHex: "#FEF3C7",
+      inputBarHex: "#150F21",
+      active: true,
+      addedByUid: "admin_uid_001",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("catalog_themes").where("active", "==", true).get()
+  );
+  await assertFails(
+    aliceDb.collection("catalog_themes").doc("thm_hack").set({
+      themeId: "thm_hack",
+      name: "Hack",
+      subtitle: "No",
+      seasonTag: "No",
+      wallpaperUrl: "",
+      ambientEffect: "NONE",
+      isDark: true,
+      bgHex: "#000000",
+      bgGlowHex: "#000000",
+      primaryHex: "#FFFFFF",
+      secondaryHex: "#FFFFFF",
+      myBubbleHex: "#111111",
+      myTextHex: "#FFFFFF",
+      partnerBubbleHex: "#222222",
+      partnerTextHex: "#FFFFFF",
+      inputBarHex: "#111111",
+      active: true,
+      addedByUid: ALICE_UID,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // 2. Presence mood & typing indicator fields
+  await assertSucceeds(
+    aliceDb.collection("presence").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      online: true,
+      lastSeenMs: Date.now(),
+      friendUids: [BOB_UID],
+      mood: "Chilling",
+      typingToId: PAIR_ID,
+      typingAtMs: Date.now(),
+      updatedAt: now,
+    })
+  );
+
+  // 3. Accepted friendship + voice/video chunk + partner reaction update + own-only delete
+  await assertSucceeds(
+    aliceDb.collection("friendships").doc(PAIR_ID).set({
+      memberUids: [ALICE_UID, BOB_UID],
+      requesterUid: ALICE_UID,
+      requesterName: "Alice",
+      recipientUid: BOB_UID,
+      recipientName: "Bob",
+      status: "PENDING",
+      call: baseCall(),
+      privateInviteStatus: "NONE",
+      privateInviteByUid: "",
+      privateInviteByName: "",
+      privateRoomId: "",
+      privateAutoKey: "",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("friendships").doc(PAIR_ID).update({
+      status: "ACCEPTED",
+      updatedAt: new Date(Date.now() - 2000),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("friendships").doc(PAIR_ID).collection("media_chunks").doc("fm_1_0").set({
+      pairId: PAIR_ID,
+      mediaId: "fm_1",
+      chunkIndex: 0,
+      senderUid: ALICE_UID,
+      memberUids: [ALICE_UID, BOB_UID],
+      data: "SGVsbG8=",
+      createdAt: new Date(Date.now() - 1800),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("friendships").doc(PAIR_ID).collection("media_chunks").doc("fm_1_0").get()
+  );
+  await assertFails(
+    eveDb.collection("friendships").doc(PAIR_ID).collection("media_chunks").doc("fm_1_0").get()
+  );
+  await assertSucceeds(
+    aliceDb.collection("friendships").doc(PAIR_ID).collection("messages").doc("msg_v1").set({
+      pairId: PAIR_ID,
+      senderUid: ALICE_UID,
+      senderName: "Alice",
+      memberUids: [ALICE_UID, BOB_UID],
+      text: "Voice note (5s)",
+      messageType: "VOICE",
+      replyToId: "",
+      replyPreview: "",
+      reactions: {},
+      mediaId: "fm_1",
+      chunkCount: 1,
+      mimeType: "audio/mp4",
+      durationSec: 5,
+      sizeBytes: 1024,
+      createdAt: new Date(Date.now() - 1600),
+    })
+  );
+  // Bob can react to Alice's message, cannot delete Alice's chunk
+  await assertSucceeds(
+    bobDb.collection("friendships").doc(PAIR_ID).collection("messages").doc("msg_v1").update({
+      reactions: { [BOB_UID]: "❤️" },
+    })
+  );
+  await assertFails(
+    bobDb.collection("friendships").doc(PAIR_ID).collection("media_chunks").doc("fm_1_0").delete()
+  );
+  // Over 15s duration rejected
+  await assertFails(
+    aliceDb.collection("friendships").doc(PAIR_ID).collection("messages").doc("msg_bad_dur").set({
+      pairId: PAIR_ID,
+      senderUid: ALICE_UID,
+      senderName: "Alice",
+      memberUids: [ALICE_UID, BOB_UID],
+      text: "Too long",
+      messageType: "VIDEO",
+      durationSec: 20,
+      createdAt: new Date(Date.now() - 1500),
+    })
+  );
+
+  // 4. Room uses admin catalog theme, synced watch state, encrypted room media chunks, and reactions
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc(ROOM_ID).set({
+      roomCode: ROOM_ID,
+      roomName: "Festival Room",
+      ownerUid: ALICE_UID,
+      memberOneUid: ALICE_UID,
+      memberOneName: "Alice",
+      memberTwoUid: BOB_UID,
+      memberTwoName: "Bob",
+      memberUids: [ALICE_UID, BOB_UID],
+      passcodeHash: PASSCODE_HASH,
+      epoch: 1,
+      themeId: "thm_tihar01",
+      notificationPreviewsEnabled: false,
+      music: baseMusic(),
+      call: baseCall(),
+      game: baseGame(),
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("rooms").doc(ROOM_ID).update({
+      watch: {
+        videoUrl: "https://youtu.be/dQw4w9WgXcQ",
+        videoId: "dQw4w9WgXcQ",
+        title: "Watch Together",
+        playing: true,
+        positionSec: 12,
+        updatedByUid: BOB_UID,
+        updatedByName: "Bob",
+      },
+      updatedAt: new Date(Date.now() - 800),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc(ROOM_ID).collection("media_chunks").doc("rm_1_0").set({
+      roomId: ROOM_ID,
+      mediaId: "rm_1",
+      chunkIndex: 0,
+      epoch: 1,
+      senderUid: ALICE_UID,
+      memberUids: [ALICE_UID, BOB_UID],
+      ciphertext: "ZW5j",
+      iv: "aXYx",
+      createdAt: new Date(Date.now() - 700),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc(ROOM_ID).collection("messages").doc("rmsg_1").set({
+      roomId: ROOM_ID,
+      senderUid: ALICE_UID,
+      senderName: "Alice",
+      memberUids: [ALICE_UID, BOB_UID],
+      epoch: 1,
+      messageType: "VIDEO",
+      ciphertext: "ZW5j",
+      iv: "aXYx",
+      mediaId: "rm_1",
+      chunkCount: 1,
+      mimeType: "video/mp4",
+      durationSec: 10,
+      sizeBytes: 2048,
+      reactions: {},
+      createdAt: new Date(Date.now() - 600),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("rooms").doc(ROOM_ID).collection("messages").doc("rmsg_1").update({
+      reactions: { [BOB_UID]: "🔥" },
+    })
+  );
+});
+
+

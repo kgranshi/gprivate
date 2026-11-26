@@ -42,6 +42,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,15 +51,18 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.UiState
+import com.example.media.ChatMediaHelper
 import com.example.ui.theme.GPrivateRoomTheme
 import com.example.ui.theme.LocalRoomThemePreset
+import com.example.ui.theme.ResolvedRoomTheme
 import com.example.ui.theme.RoomThemePreset
 import kotlinx.coroutines.launch
 
@@ -70,6 +74,7 @@ fun RoomExperienceRoot(
     onPartnerExitedRoom: () -> Unit,
     onSignOut: () -> Unit,
 ) {
+    val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val isBusy by viewModel.isActionBusy.collectAsStateWithLifecycle()
     val actionError by viewModel.actionError.collectAsStateWithLifecycle()
@@ -81,14 +86,26 @@ fun RoomExperienceRoot(
     val remoteVideoTrack by viewModel.remoteVideoTrack.collectAsStateWithLifecycle()
     val callTelemetry by viewModel.callTelemetry.collectAsStateWithLifecycle()
     val appLockEnabled by viewModel.appLockEnabled.collectAsStateWithLifecycle()
+    val mediaBytesCache by viewModel.mediaBytesCache.collectAsStateWithLifecycle()
+    val loadingMediaIds by viewModel.loadingMediaIds.collectAsStateWithLifecycle()
+    val typingIndicatorEnabled by viewModel.typingIndicatorEnabled.collectAsStateWithLifecycle()
+    val moodSharingEnabled by viewModel.moodSharingEnabled.collectAsStateWithLifecycle()
+    val myMoodStatus by viewModel.myMoodStatus.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     var showExitConfirmDialog by remember { mutableStateOf(false) }
 
+    DisposableEffect(Unit) {
+        onDispose {
+            ChatMediaHelper.clearPrivateRoomMediaCache(context)
+        }
+    }
+
     LaunchedEffect(roomDeletedExitEvent) {
         if (roomDeletedExitEvent != null) {
             showExitConfirmDialog = false
+            ChatMediaHelper.clearPrivateRoomMediaCache(context)
             viewModel.consumeRoomDeletedExitEvent()
             viewModel.setActiveRoomId(null)
             onPartnerExitedRoom()
@@ -109,22 +126,25 @@ fun RoomExperienceRoot(
         }
     }
 
-    val roomPreset = when (val state = uiState) {
-        is UiState.Success -> RoomThemePreset.fromId(state.data.room?.themeId)
-        else -> RoomThemePreset.MIDNIGHT_OBSIDIAN
+    val successData = (uiState as? UiState.Success)?.data
+    val roomPreset = RoomThemePreset.fromId(successData?.room?.themeId)
+    val resolvedTheme = if (successData != null) {
+        ResolvedRoomTheme.resolve(successData.room?.themeId, successData.catalogThemes)
+    } else {
+        ResolvedRoomTheme.fromPreset(RoomThemePreset.MIDNIGHT_OBSIDIAN)
     }
 
-    GPrivateRoomTheme(preset = roomPreset) {
+    GPrivateRoomTheme(preset = roomPreset, resolvedTheme = resolvedTheme) {
         val preset = LocalRoomThemePreset.current
         when (val state = uiState) {
             is UiState.Loading -> {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(preset.background),
+                        .background(resolvedTheme.background),
                     contentAlignment = Alignment.Center,
                 ) {
-                    CircularProgressIndicator(color = preset.primary)
+                    CircularProgressIndicator(color = resolvedTheme.primary)
                 }
             }
 
@@ -132,7 +152,10 @@ fun RoomExperienceRoot(
                 PrivateRoomFallbackPane(
                     title = "Unable to Open Private Room",
                     message = state.message,
-                    onReturnToNormalChat = onPartnerExitedRoom,
+                    onReturnToNormalChat = {
+                        ChatMediaHelper.clearPrivateRoomMediaCache(context)
+                        onPartnerExitedRoom()
+                    },
                 )
             }
 
@@ -145,13 +168,19 @@ fun RoomExperienceRoot(
                     PrivateRoomFallbackPane(
                         title = "Private Room Cleared",
                         message = "All Private Room data has been cleared. You can continue chatting normally with your friend.",
-                        onReturnToNormalChat = onPartnerExitedRoom,
+                        onReturnToNormalChat = {
+                            ChatMediaHelper.clearPrivateRoomMediaCache(context)
+                            onPartnerExitedRoom()
+                        },
                     )
                 } else if (key == null && !data.offlineEpochLocked) {
                     PrivateRoomFallbackPane(
                         title = "Preparing Encryption Key...",
                         message = "Syncing auto-generated room key or waiting for partner invitation.",
-                        onReturnToNormalChat = onPartnerExitedRoom,
+                        onReturnToNormalChat = {
+                            ChatMediaHelper.clearPrivateRoomMediaCache(context)
+                            onPartnerExitedRoom()
+                        },
                         showSpinner = true,
                     )
                 } else {
@@ -171,55 +200,52 @@ fun RoomExperienceRoot(
                     val showCompactMusicStrip = (room.music.playing || room.music.updatedByUid.isNotBlank()) &&
                         selectedTab != RoomTab.MUSIC
 
-                    Scaffold(
-                        snackbarHost = { SnackbarHost(snackbarHostState) },
-                        contentWindowInsets = WindowInsets.navigationBars,
-                        containerColor = preset.background,
-                        bottomBar = {
-                            NavigationBar(
-                                containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                                windowInsets = WindowInsets.navigationBars,
-                            ) {
-                                RoomTab.entries.forEach { tab ->
-                                    val selected = selectedTab == tab
-                                    val icon = when (tab) {
-                                        RoomTab.CHAT -> if (selected) Icons.Filled.ChatBubble else Icons.Outlined.ChatBubbleOutline
-                                        RoomTab.CALL -> if (selected) Icons.Filled.Call else Icons.Outlined.Call
-                                        RoomTab.MUSIC -> if (selected) Icons.Filled.MusicNote else Icons.Outlined.MusicNote
-                                        RoomTab.GAMES -> if (selected) Icons.Filled.SportsEsports else Icons.Outlined.SportsEsports
-                                        RoomTab.ROOM -> if (selected) Icons.Filled.Tune else Icons.Outlined.Tune
-                                    }
-                                    NavigationBarItem(
-                                        selected = selected,
-                                        onClick = { viewModel.selectTab(tab) },
-                                        icon = { Icon(icon, contentDescription = tab.label) },
-                                        label = { Text(tab.label) },
-                                        modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}"),
-                                    )
-                                }
-                            }
-                        },
-                    ) { innerPadding ->
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(
-                                    Brush.verticalGradient(
-                                        listOf(
-                                            preset.ambientGlowTop,
-                                            preset.background,
-                                            preset.ambientGlowBottom,
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        RoomThemeBackdrop(
+                            theme = resolvedTheme,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+
+                        Scaffold(
+                            snackbarHost = { SnackbarHost(snackbarHostState) },
+                            contentWindowInsets = WindowInsets.navigationBars,
+                            containerColor = Color.Transparent,
+                            bottomBar = {
+                                NavigationBar(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.94f),
+                                    windowInsets = WindowInsets.navigationBars,
+                                ) {
+                                    RoomTab.entries.forEach { tab ->
+                                        val selected = selectedTab == tab
+                                        val icon = when (tab) {
+                                            RoomTab.CHAT -> if (selected) Icons.Filled.ChatBubble else Icons.Outlined.ChatBubbleOutline
+                                            RoomTab.CALL -> if (selected) Icons.Filled.Call else Icons.Outlined.Call
+                                            RoomTab.MUSIC -> if (selected) Icons.Filled.MusicNote else Icons.Outlined.MusicNote
+                                            RoomTab.GAMES -> if (selected) Icons.Filled.SportsEsports else Icons.Outlined.SportsEsports
+                                            RoomTab.ROOM -> if (selected) Icons.Filled.Tune else Icons.Outlined.Tune
+                                        }
+                                        NavigationBarItem(
+                                            selected = selected,
+                                            onClick = { viewModel.selectTab(tab) },
+                                            icon = { Icon(icon, contentDescription = tab.label) },
+                                            label = { Text(tab.label) },
+                                            modifier = Modifier.testTag("nav_tab_${tab.name.lowercase()}"),
                                         )
-                                    )
-                                )
-                                .padding(innerPadding)
-                                .statusBarsPadding(),
-                        ) {
-                            Column(modifier = Modifier.fillMaxSize()) {
+                                    }
+                                }
+                            },
+                        ) { innerPadding ->
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(innerPadding)
+                                    .statusBarsPadding(),
+                            ) {
                                 UnifiedRoomHeader(
                                     room = room,
                                     currentUserId = currentUserId,
                                     offlineEpochLocked = data.offlineEpochLocked,
+                                    partnerPresence = data.partnerPresence,
                                     onRoomCodeCopied = {
                                         scope.launch {
                                             snackbarHostState.showSnackbar("Room ID ${room.roomCode} copied.")
@@ -271,11 +297,36 @@ fun RoomExperienceRoot(
                                             currentUserId = currentUserId,
                                             offlineEpochLocked = data.offlineEpochLocked,
                                             messages = data.messages,
-                                            onSendText = { txt ->
-                                                if (key != null) viewModel.sendTextMessage(room, key, txt)
+                                            mediaBytesCache = mediaBytesCache,
+                                            loadingMediaIds = loadingMediaIds,
+                                            partnerPresence = data.partnerPresence,
+                                            isBusy = isBusy,
+                                            onTypingChanged = { hasText ->
+                                                viewModel.onRoomTypingPulse(room.roomCode, hasText)
                                             },
-                                            onSendImageBytes = { bytes ->
-                                                if (key != null) viewModel.sendPrivateImage(room, key, bytes)
+                                            onSendText = { txt, rId, rPrev ->
+                                                if (key != null) viewModel.sendTextMessage(room, key, txt, rId, rPrev)
+                                            },
+                                            onSendImageBytes = { bytes, rId, rPrev ->
+                                                if (key != null) viewModel.sendPrivateImage(room, key, bytes, rId, rPrev)
+                                            },
+                                            onSendVoice = { bytes, dur, rId, rPrev ->
+                                                if (key != null) viewModel.sendPrivateVoice(room, key, bytes, dur, rId, rPrev)
+                                            },
+                                            onSendVideo = { bytes, mime, dur, rId, rPrev ->
+                                                if (key != null) viewModel.sendPrivateVideo(room, key, bytes, mime, dur, rId, rPrev)
+                                            },
+                                            onLoadMedia = { msg, cb ->
+                                                if (key != null) viewModel.loadRoomMedia(room, key, msg, cb)
+                                            },
+                                            onToggleReaction = { msg, emoji ->
+                                                viewModel.toggleReaction(room, msg, emoji)
+                                            },
+                                            onDeleteSelectedMessages = { msgs ->
+                                                viewModel.deleteSelectedMessages(room, msgs)
+                                            },
+                                            onShowNotice = { note ->
+                                                scope.launch { snackbarHostState.showSnackbar(note) }
                                             },
                                         )
 
@@ -301,12 +352,25 @@ fun RoomExperienceRoot(
 
                                         RoomTab.MUSIC -> MusicTab(
                                             room = room,
+                                            currentUserId = currentUserId,
                                             catalogTracks = data.catalogTracks,
                                             onTogglePlayPause = { viewModel.toggleMusicPlayPause(room) },
                                             onStop = { viewModel.stopMusic(room) },
                                             onNextTrack = { viewModel.nextMusicTrack(room) },
                                             onSelectTrack = { track -> viewModel.selectMusicTrack(room, track) },
                                             onSelectCatalogTrack = { track -> viewModel.selectCatalogTrack(room, track) },
+                                            onStartWatchTogether = { urlOrId, title ->
+                                                viewModel.startWatchTogether(room, urlOrId, title)
+                                            },
+                                            onToggleWatchPlayPause = { playing, posSec ->
+                                                viewModel.toggleWatchPlayPause(room, playing, posSec)
+                                            },
+                                            onSeekWatch = { posSec ->
+                                                viewModel.seekWatchTo(room, posSec)
+                                            },
+                                            onStopWatch = {
+                                                viewModel.stopWatchTogether(room)
+                                            },
                                         )
 
                                         RoomTab.GAMES -> GamesTab(
@@ -340,8 +404,12 @@ fun RoomExperienceRoot(
 
                                         RoomTab.ROOM -> RoomSettingsTab(
                                             room = room,
+                                            catalogThemes = data.catalogThemes,
                                             keyFingerprint = data.keyFingerprint,
                                             appLockEnabled = appLockEnabled,
+                                            typingIndicatorEnabled = typingIndicatorEnabled,
+                                            moodSharingEnabled = moodSharingEnabled,
+                                            myMoodStatus = myMoodStatus,
                                             isBusy = isBusy,
                                             onRenameRoom = { name -> viewModel.renameRoom(room, name) },
                                             onSelectTheme = { themeId -> viewModel.updateTheme(room, themeId) },
@@ -349,11 +417,18 @@ fun RoomExperienceRoot(
                                                 viewModel.updateNotificationPreviews(room, enabled)
                                             },
                                             onToggleAppLock = viewModel::setAppLockEnabled,
+                                            onToggleTypingIndicator = viewModel::setTypingIndicatorEnabled,
+                                            onToggleMoodSharing = viewModel::setMoodSharingEnabled,
+                                            onUpdateMyMood = viewModel::setMyMoodStatus,
                                             onRequestExitPrivate = { showExitConfirmDialog = true },
                                             onInstantReset = {
+                                                ChatMediaHelper.clearPrivateRoomMediaCache(context)
                                                 viewModel.triggerInstantRoomReset(room, onSignOut)
                                             },
-                                            onSignOut = onSignOut,
+                                            onSignOut = {
+                                                ChatMediaHelper.clearPrivateRoomMediaCache(context)
+                                                onSignOut()
+                                            },
                                         )
                                     }
                                 }
@@ -374,13 +449,14 @@ fun RoomExperienceRoot(
                             title = { Text("Exit Private Room?") },
                             text = {
                                 Text(
-                                    "Warning: Exiting will permanently wipe ALL messages, photos, call/music/game history, and keys from this Private Room for BOTH of you.\n\nNothing will remain inside the Private Room, and both of you will return to Normal Friend Chat."
+                                    "Warning: Exiting will permanently wipe ALL messages, photos, voice, video clips, call/music/game history, and keys from this Private Room for BOTH of you.\n\nNothing will remain inside the Private Room, and both of you will return to Normal Friend Chat."
                                 )
                             },
                             confirmButton = {
                                 Button(
                                     onClick = {
                                         showExitConfirmDialog = false
+                                        ChatMediaHelper.clearPrivateRoomMediaCache(context)
                                         viewModel.exitAndClearPrivateRoom(room, onExitedToNormalChat)
                                     },
                                     enabled = !isBusy,

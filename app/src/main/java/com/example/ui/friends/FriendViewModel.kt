@@ -82,6 +82,12 @@ class FriendViewModel(
     private val _localSpeakerOn = MutableStateFlow(false)
     val localSpeakerOn: StateFlow<Boolean> = _localSpeakerOn.asStateFlow()
 
+    private val _mediaBytesCache = MutableStateFlow<Map<String, ByteArray>>(emptyMap())
+    val mediaBytesCache: StateFlow<Map<String, ByteArray>> = _mediaBytesCache.asStateFlow()
+
+    private val _loadingMediaIds = MutableStateFlow<Set<String>>(emptySet())
+    val loadingMediaIds: StateFlow<Set<String>> = _loadingMediaIds.asStateFlow()
+
     val localVideoTrack: StateFlow<VideoTrack?> = webRtcEngine.localVideoTrack
     val remoteVideoTrack: StateFlow<VideoTrack?> = webRtcEngine.remoteVideoTrack
     val callTelemetry: StateFlow<WebRtcTelemetryState> = webRtcEngine.telemetry
@@ -99,6 +105,31 @@ class FriendViewModel(
         initialValue = false,
     )
 
+    val typingIndicatorEnabled: StateFlow<Boolean> = privacyStore.typingIndicatorEnabled.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = true,
+    )
+
+    val moodSharingEnabled: StateFlow<Boolean> = privacyStore.moodSharingEnabled.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = true,
+    )
+
+    val myMoodStatus: StateFlow<String> = privacyStore.myMoodStatus.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = "",
+    )
+
+    private var lastTypingSentMs: Long = 0L
+    private var lastTypingTarget: String = ""
+
+    private fun currentVisibleMood(): String {
+        return if (moodSharingEnabled.value) myMoodStatus.value else ""
+    }
+
     init {
         viewModelScope.launch {
             repository.registerDirectory(currentUserName, currentUserEmail)
@@ -106,7 +137,12 @@ class FriendViewModel(
                 .onFailure { err ->
                     Log.w(TAG, "Directory registration warning", err)
                 }
-            repository.updatePresence(currentUserName, _foregroundOnline.value, _lastKnownFriendUids.value)
+            repository.updatePresence(
+                displayName = currentUserName,
+                online = _foregroundOnline.value,
+                friendUids = _lastKnownFriendUids.value,
+                mood = currentVisibleMood(),
+            )
         }
 
         // Foreground online heartbeat every 35s
@@ -114,7 +150,12 @@ class FriendViewModel(
             while (isActive) {
                 delay(35_000L)
                 if (_foregroundOnline.value) {
-                    repository.updatePresence(currentUserName, true, _lastKnownFriendUids.value)
+                    repository.updatePresence(
+                        displayName = currentUserName,
+                        online = true,
+                        friendUids = _lastKnownFriendUids.value,
+                        mood = currentVisibleMood(),
+                    )
                 }
             }
         }
@@ -130,7 +171,12 @@ class FriendViewModel(
                 if (acceptedUids != _lastKnownFriendUids.value) {
                     _lastKnownFriendUids.value = acceptedUids
                     viewModelScope.launch {
-                        repository.updatePresence(currentUserName, _foregroundOnline.value, acceptedUids)
+                        repository.updatePresence(
+                            displayName = currentUserName,
+                            online = _foregroundOnline.value,
+                            friendUids = acceptedUids,
+                            mood = currentVisibleMood(),
+                        )
                     }
                 }
 
@@ -336,7 +382,12 @@ class FriendViewModel(
     fun setForegroundOnline(online: Boolean) {
         _foregroundOnline.value = online
         viewModelScope.launch {
-            repository.updatePresence(currentUserName, online, _lastKnownFriendUids.value)
+            repository.updatePresence(
+                displayName = currentUserName,
+                online = online,
+                friendUids = _lastKnownFriendUids.value,
+                mood = currentVisibleMood(),
+            )
         }
     }
 
@@ -358,6 +409,9 @@ class FriendViewModel(
 
     fun openFriendChat(pairId: String?) {
         _selectedPairId.value = pairId
+        if (pairId == null && lastTypingTarget.isNotBlank()) {
+            clearTypingStatus()
+        }
     }
 
     fun toggleLocalSpeaker() {
@@ -385,6 +439,88 @@ class FriendViewModel(
     fun setAppLockEnabled(enabled: Boolean) {
         viewModelScope.launch {
             privacyStore.setAppLockEnabled(enabled)
+        }
+    }
+
+    fun setTypingIndicatorEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            privacyStore.setTypingIndicatorEnabled(enabled)
+            if (!enabled) {
+                repository.updatePresence(
+                    displayName = currentUserName,
+                    online = _foregroundOnline.value,
+                    friendUids = _lastKnownFriendUids.value,
+                    mood = currentVisibleMood(),
+                    typingToId = "",
+                    typingAtMs = 0L,
+                )
+            }
+        }
+    }
+
+    fun setMoodSharingEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            privacyStore.setMoodSharingEnabled(enabled)
+            repository.updatePresence(
+                displayName = currentUserName,
+                online = _foregroundOnline.value,
+                friendUids = _lastKnownFriendUids.value,
+                mood = if (enabled) myMoodStatus.value else "",
+            )
+        }
+    }
+
+    fun setMyMoodStatus(mood: String) {
+        viewModelScope.launch {
+            val clean = mood.trim().take(40)
+            privacyStore.setMyMoodStatus(clean)
+            if (moodSharingEnabled.value) {
+                repository.updatePresence(
+                    displayName = currentUserName,
+                    online = _foregroundOnline.value,
+                    friendUids = _lastKnownFriendUids.value,
+                    mood = clean,
+                )
+            }
+        }
+    }
+
+    fun onTypingPulse(targetId: String, hasText: Boolean) {
+        if (!typingIndicatorEnabled.value) return
+        val now = System.currentTimeMillis()
+        if (!hasText) {
+            if (lastTypingTarget == targetId) {
+                clearTypingStatus()
+            }
+            return
+        }
+        if (lastTypingTarget == targetId && (now - lastTypingSentMs) < 2500L) return
+        lastTypingTarget = targetId
+        lastTypingSentMs = now
+        viewModelScope.launch {
+            repository.updatePresence(
+                displayName = currentUserName,
+                online = _foregroundOnline.value,
+                friendUids = _lastKnownFriendUids.value,
+                mood = currentVisibleMood(),
+                typingToId = targetId,
+                typingAtMs = now,
+            )
+        }
+    }
+
+    private fun clearTypingStatus() {
+        lastTypingTarget = ""
+        lastTypingSentMs = 0L
+        viewModelScope.launch {
+            repository.updatePresence(
+                displayName = currentUserName,
+                online = _foregroundOnline.value,
+                friendUids = _lastKnownFriendUids.value,
+                mood = currentVisibleMood(),
+                typingToId = "",
+                typingAtMs = 0L,
+            )
         }
     }
 
@@ -431,22 +567,90 @@ class FriendViewModel(
         }
     }
 
-    fun sendFriendMessage(friendship: Friendship, text: String) {
+    fun sendFriendMessage(
+        friendship: Friendship,
+        text: String,
+        replyToId: String = "",
+        replyPreview: String = "",
+    ) {
         if (text.isBlank()) return
+        clearTypingStatus()
         viewModelScope.launch {
-            repository.sendFriendMessage(friendship, text, currentUserName)
+            repository.sendFriendMessage(friendship, text, currentUserName, replyToId, replyPreview)
                 .onFailure { err ->
                     _actionError.value = err.localizedMessage ?: "Failed to send message."
                 }
         }
     }
 
-    fun deleteOwnFriendMessage(pairId: String, messageId: String) {
+    fun sendFriendMediaMessage(
+        friendship: Friendship,
+        messageType: String,
+        bytes: ByteArray,
+        mimeType: String,
+        durationSec: Int = 0,
+        replyToId: String = "",
+        replyPreview: String = "",
+    ) {
+        clearTypingStatus()
         viewModelScope.launch {
-            repository.deleteOwnFriendMessage(pairId, messageId)
-                .onFailure { err ->
-                    _actionError.value = err.localizedMessage ?: "Could not delete message."
+            _isBusy.value = true
+            repository.sendFriendMediaMessage(
+                friendship = friendship,
+                myDisplayName = currentUserName,
+                messageType = messageType,
+                rawBytes = bytes,
+                mimeType = mimeType,
+                durationSec = durationSec,
+                replyToId = replyToId,
+                replyPreview = replyPreview,
+            ).onFailure { err ->
+                _actionError.value = err.localizedMessage ?: "Failed to upload media."
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun loadFriendMedia(pairId: String, msg: FriendMessage, onLoaded: ((ByteArray) -> Unit)? = null) {
+        val mediaId = msg.mediaId
+        if (mediaId.isBlank() || msg.chunkCount <= 0) return
+        val existing = _mediaBytesCache.value[mediaId]
+        if (existing != null) {
+            onLoaded?.invoke(existing)
+            return
+        }
+        if (mediaId in _loadingMediaIds.value) return
+        viewModelScope.launch {
+            _loadingMediaIds.value = _loadingMediaIds.value + mediaId
+            repository.loadFriendMediaBytes(pairId, mediaId, msg.chunkCount)
+                .onSuccess { bytes ->
+                    _mediaBytesCache.value = _mediaBytesCache.value + (mediaId to bytes)
+                    onLoaded?.invoke(bytes)
                 }
+                .onFailure { err ->
+                    _actionError.value = err.localizedMessage ?: "Could not load media."
+                }
+            _loadingMediaIds.value = _loadingMediaIds.value - mediaId
+        }
+    }
+
+    fun toggleFriendReaction(pairId: String, msg: FriendMessage, emoji: String) {
+        viewModelScope.launch {
+            repository.toggleFriendMessageReaction(pairId, msg.id, msg.reactions, emoji)
+                .onFailure { err ->
+                    _actionError.value = err.localizedMessage ?: "Could not update reaction."
+                }
+        }
+    }
+
+    fun deleteOwnFriendMessages(pairId: String, messages: List<FriendMessage>) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.deleteOwnFriendMessages(pairId, messages)
+                .onFailure { err ->
+                    _actionError.value = err.localizedMessage ?: "Could not delete selected messages."
+                }
+            _isBusy.value = false
         }
     }
 

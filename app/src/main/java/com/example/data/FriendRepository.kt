@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Base64
 import com.example.R
 import com.example.crypto.RoomCrypto
+import com.example.media.ChatMediaLimits
 import com.google.firebase.Firebase
 import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
@@ -154,6 +155,9 @@ class FriendRepository(
         displayName: String,
         online: Boolean,
         friendUids: List<String>,
+        mood: String = "",
+        typingToId: String = "",
+        typingAtMs: Long = 0L,
     ): Result<Unit> {
         val uid = auth.currentUser?.uid ?: return Result.success(Unit)
         val path = "presence/$uid"
@@ -166,6 +170,9 @@ class FriendRepository(
                     "online" to online,
                     "lastSeenMs" to System.currentTimeMillis(),
                     "friendUids" to friendUids.distinct().take(50),
+                    "mood" to mood.trim().take(40),
+                    "typingToId" to typingToId.trim().take(128),
+                    "typingAtMs" to typingAtMs.coerceAtLeast(0L),
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
             ).await()
@@ -388,6 +395,8 @@ class FriendRepository(
         friendship: Friendship,
         text: String,
         myDisplayName: String,
+        replyToId: String = "",
+        replyPreview: String = "",
     ): Result<Unit> {
         val path = "friendships/${friendship.id}/messages"
         return try {
@@ -408,6 +417,15 @@ class FriendRepository(
                     "senderName" to myDisplayName.trim().ifBlank { "Member" }.take(60),
                     "memberUids" to friendship.memberUids,
                     "text" to cleanText.take(4000),
+                    "messageType" to "TEXT",
+                    "replyToId" to replyToId.trim().take(128),
+                    "replyPreview" to replyPreview.trim().take(160),
+                    "reactions" to emptyMap<String, String>(),
+                    "mediaId" to "",
+                    "chunkCount" to 0,
+                    "mimeType" to "",
+                    "durationSec" to 0,
+                    "sizeBytes" to 0L,
                     "createdAt" to FieldValue.serverTimestamp(),
                 )
             ).await()
@@ -420,16 +438,164 @@ class FriendRepository(
         }
     }
 
-    suspend fun deleteOwnFriendMessage(pairId: String, messageId: String): Result<Unit> {
-        val path = "friendships/$pairId/messages/$messageId"
+    suspend fun sendFriendMediaMessage(
+        friendship: Friendship,
+        myDisplayName: String,
+        messageType: String,
+        rawBytes: ByteArray,
+        mimeType: String,
+        durationSec: Int = 0,
+        captionLabel: String = "",
+        replyToId: String = "",
+        replyPreview: String = "",
+    ): Result<Unit> {
+        val path = "friendships/${friendship.id}/messages"
+        return try {
+            val uid = requireUserId()
+            require(uid in friendship.memberUids && friendship.status == "ACCEPTED") {
+                "You must be friends to send media."
+            }
+            require(rawBytes.isNotEmpty() && rawBytes.size <= ChatMediaLimits.MAX_MEDIA_BYTES) {
+                "Media must be between 1 byte and 5 MB."
+            }
+            require(messageType in listOf("IMAGE", "VOICE", "VIDEO")) { "Unsupported media type." }
+            if (messageType in listOf("VOICE", "VIDEO")) {
+                require(durationSec in 0..ChatMediaLimits.MAX_DURATION_SEC) {
+                    "Audio & video clips cannot exceed 15 seconds."
+                }
+            }
+
+            val mediaId = "fm_${System.currentTimeMillis()}_${(1000..9999).random()}"
+            val chunks = rawBytes.asList().chunked(ChatMediaLimits.CHUNK_RAW_BYTES)
+            val pairDoc = db.collection("friendships").document(friendship.id)
+            chunks.forEachIndexed { idx, byteSlice ->
+                val chunkBytes = byteSlice.toByteArray()
+                val encoded = Base64.encodeToString(chunkBytes, Base64.NO_WRAP)
+                pairDoc.collection("media_chunks")
+                    .document("${mediaId}_$idx")
+                    .set(
+                        mapOf(
+                            "pairId" to friendship.id,
+                            "mediaId" to mediaId,
+                            "chunkIndex" to idx,
+                            "senderUid" to uid,
+                            "memberUids" to friendship.memberUids,
+                            "data" to encoded,
+                            "createdAt" to FieldValue.serverTimestamp(),
+                        )
+                    )
+                    .await()
+            }
+
+            val label = captionLabel.ifBlank {
+                when (messageType) {
+                    "IMAGE" -> "Photo"
+                    "VOICE" -> "Voice note (${durationSec}s)"
+                    "VIDEO" -> "Video clip (${durationSec}s)"
+                    else -> "Media"
+                }
+            }
+            pairDoc.collection("messages").document().set(
+                mapOf(
+                    "pairId" to friendship.id,
+                    "senderUid" to uid,
+                    "senderName" to myDisplayName.trim().ifBlank { "Member" }.take(60),
+                    "memberUids" to friendship.memberUids,
+                    "text" to label.take(200),
+                    "messageType" to messageType,
+                    "replyToId" to replyToId.trim().take(128),
+                    "replyPreview" to replyPreview.trim().take(160),
+                    "reactions" to emptyMap<String, String>(),
+                    "mediaId" to mediaId,
+                    "chunkCount" to chunks.size,
+                    "mimeType" to mimeType.take(64),
+                    "durationSec" to durationSec.coerceIn(0, ChatMediaLimits.MAX_DURATION_SEC),
+                    "sizeBytes" to rawBytes.size.toLong(),
+                    "createdAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun loadFriendMediaBytes(
+        pairId: String,
+        mediaId: String,
+        chunkCount: Int,
+    ): Result<ByteArray> {
+        val path = "friendships/$pairId/media_chunks"
         return try {
             requireUserId()
+            require(mediaId.isNotBlank() && chunkCount in 1..20) { "Invalid media reference." }
+            val pairDoc = db.collection("friendships").document(pairId)
+            val buffer = java.io.ByteArrayOutputStream()
+            for (idx in 0 until chunkCount) {
+                val snap = pairDoc.collection("media_chunks").document("${mediaId}_$idx").get().await()
+                val b64 = snap.getString("data")
+                    ?: return Result.failure(IllegalStateException("Media chunk missing or deleted."))
+                buffer.write(Base64.decode(b64, Base64.NO_WRAP))
+            }
+            Result.success(buffer.toByteArray())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleFriendMessageReaction(
+        pairId: String,
+        messageId: String,
+        currentReactions: Map<String, String>,
+        emoji: String,
+    ): Result<Unit> {
+        val path = "friendships/$pairId/messages/$messageId"
+        return try {
+            val uid = requireUserId()
+            val updated = currentReactions.toMutableMap()
+            if (updated[uid] == emoji || emoji.isBlank()) {
+                updated.remove(uid)
+            } else {
+                updated[uid] = emoji.take(8)
+            }
             db.collection("friendships")
                 .document(pairId)
                 .collection("messages")
                 .document(messageId)
-                .delete()
+                .update(mapOf("reactions" to updated))
                 .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteOwnFriendMessages(pairId: String, messages: List<FriendMessage>): Result<Unit> {
+        val path = "friendships/$pairId/messages"
+        return try {
+            val uid = requireUserId()
+            val pairDoc = db.collection("friendships").document(pairId)
+            val ownMsgs = messages.filter { it.senderUid == uid }
+            if (ownMsgs.isEmpty()) return Result.failure(IllegalStateException("Only your own messages can be deleted in Normal Chat."))
+            ownMsgs.forEach { msg ->
+                if (msg.mediaId.isNotBlank() && msg.chunkCount > 0) {
+                    for (idx in 0 until msg.chunkCount) {
+                        runCatching {
+                            pairDoc.collection("media_chunks").document("${msg.mediaId}_$idx").delete().await()
+                        }
+                    }
+                }
+                pairDoc.collection("messages").document(msg.id).delete().await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

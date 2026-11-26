@@ -33,8 +33,7 @@ service cloud.firestore {
 
     function isNotBanned() {
       return !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
-             !('banned' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) ||
-             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.banned != true;
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('banned', false) != true;
     }
 
     function isValidId(id) {
@@ -47,6 +46,10 @@ service cloud.firestore {
 
     function isValidRoomId(id) {
       return id is string && id.size() >= 6 && id.size() <= 32 && id.matches('^[A-Z0-9_\\-]+$');
+    }
+
+    function isHexColor(c) {
+      return c is string && c.matches('^#[0-9A-Fa-f]{6}$');
     }
 
     // --- ENTITY VALIDATION HELPERS ---
@@ -107,6 +110,42 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidCatalogTheme(data, themeId) {
+      return data.keys().hasAll([
+               'themeId', 'name', 'subtitle', 'seasonTag', 'wallpaperUrl', 'ambientEffect',
+               'isDark', 'bgHex', 'bgGlowHex', 'primaryHex', 'secondaryHex',
+               'myBubbleHex', 'myTextHex', 'partnerBubbleHex', 'partnerTextHex', 'inputBarHex',
+               'active', 'addedByUid', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'themeId', 'name', 'subtitle', 'seasonTag', 'wallpaperUrl', 'ambientEffect',
+               'isDark', 'bgHex', 'bgGlowHex', 'primaryHex', 'secondaryHex',
+               'myBubbleHex', 'myTextHex', 'partnerBubbleHex', 'partnerTextHex', 'inputBarHex',
+               'active', 'addedByUid', 'createdAt', 'updatedAt'
+             ]) &&
+             data.themeId == themeId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+             data.subtitle is string && data.subtitle.size() >= 1 && data.subtitle.size() <= 80 &&
+             data.seasonTag is string && data.seasonTag.size() >= 1 && data.seasonTag.size() <= 24 &&
+             data.wallpaperUrl is string &&
+             (data.wallpaperUrl == '' || (data.wallpaperUrl.size() >= 10 && data.wallpaperUrl.size() <= 500 && data.wallpaperUrl.matches('^https://.*$'))) &&
+             data.ambientEffect in ['NONE', 'SPARKLES', 'FESTIVAL_LIGHTS', 'HEARTS', 'SNOW'] &&
+             data.isDark is bool &&
+             isHexColor(data.bgHex) &&
+             isHexColor(data.bgGlowHex) &&
+             isHexColor(data.primaryHex) &&
+             isHexColor(data.secondaryHex) &&
+             isHexColor(data.myBubbleHex) &&
+             isHexColor(data.myTextHex) &&
+             isHexColor(data.partnerBubbleHex) &&
+             isHexColor(data.partnerTextHex) &&
+             isHexColor(data.inputBarHex) &&
+             data.active is bool &&
+             data.addedByUid is string && data.addedByUid.size() >= 1 && data.addedByUid.size() <= 128 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     function isValidEmailLookup(data, emailHash) {
       return data.keys().hasAll(['emailHash', 'userId', 'displayName', 'friendCode', 'updatedAt']) &&
              data.keys().hasOnly(['emailHash', 'userId', 'displayName', 'friendCode', 'updatedAt']) &&
@@ -128,23 +167,22 @@ service cloud.firestore {
 
     function isValidPresence(data) {
       return data.keys().hasAll(['userId', 'displayName', 'online', 'lastSeenMs', 'friendUids', 'updatedAt']) &&
-             data.keys().hasOnly(['userId', 'displayName', 'online', 'lastSeenMs', 'friendUids', 'updatedAt']) &&
+             data.keys().hasOnly(['userId', 'displayName', 'online', 'lastSeenMs', 'friendUids', 'mood', 'typingToId', 'typingAtMs', 'updatedAt']) &&
              data.userId is string && data.userId == request.auth.uid &&
              data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
              data.online is bool &&
              data.lastSeenMs is int && data.lastSeenMs >= 0 &&
              data.friendUids is list && data.friendUids.size() <= 50 &&
              (data.friendUids.size() == 0 || data.friendUids[0] is string) &&
+             (!('mood' in data) || (data.mood is string && data.mood.size() <= 40)) &&
+             (!('typingToId' in data) || (data.typingToId is string && data.typingToId.size() <= 128)) &&
+             (!('typingAtMs' in data) || (data.typingAtMs is int && data.typingAtMs >= 0)) &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
     function isValidCallState(c) {
       return c is map &&
-             c.keys().hasAll([
-               'callStatus', 'callType', 'callerUid', 'callerName',
-               'callerMuted', 'calleeMuted', 'cameraOn',
-               'videoPausedForGame', 'wasVideoBeforeGame', 'startedEpochMillis'
-             ]) &&
+             c.keys().size() == 10 &&
              c.keys().hasOnly([
                'callStatus', 'callType', 'callerUid', 'callerName',
                'callerMuted', 'calleeMuted', 'cameraOn',
@@ -194,21 +232,48 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
-    function isValidFriendMessage(data, pairId) {
+    function isValidFriendMessagePayload(data, pairId) {
       return data.keys().hasAll(['pairId', 'senderUid', 'senderName', 'memberUids', 'text', 'createdAt']) &&
-             data.keys().hasOnly(['pairId', 'senderUid', 'senderName', 'memberUids', 'text', 'createdAt']) &&
+             data.keys().hasOnly([
+               'pairId', 'senderUid', 'senderName', 'memberUids', 'text',
+               'messageType', 'replyToId', 'replyPreview', 'reactions',
+               'mediaId', 'chunkCount', 'mimeType', 'durationSec', 'sizeBytes',
+               'createdAt'
+             ]) &&
              data.pairId == pairId &&
-             data.senderUid is string && data.senderUid == request.auth.uid &&
+             data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 &&
              data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60 &&
              data.memberUids is list && data.memberUids.size() == 2 &&
              request.auth.uid in data.memberUids &&
              data.text is string && data.text.size() >= 1 && data.text.size() <= 4000 &&
+             (!('messageType' in data) || data.messageType in ['TEXT', 'IMAGE', 'VOICE', 'VIDEO']) &&
+             (!('replyToId' in data) || (data.replyToId is string && data.replyToId.size() <= 128)) &&
+             (!('replyPreview' in data) || (data.replyPreview is string && data.replyPreview.size() <= 160)) &&
+             (!('reactions' in data) || (data.reactions is map && data.reactions.size() <= 5)) &&
+             (!('mediaId' in data) || (data.mediaId is string && data.mediaId.size() <= 128)) &&
+             (!('chunkCount' in data) || (data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 20)) &&
+             (!('mimeType' in data) || (data.mimeType is string && data.mimeType.size() <= 64)) &&
+             (!('durationSec' in data) || (data.durationSec is int && data.durationSec >= 0 && data.durationSec <= 15)) &&
+             (!('sizeBytes' in data) || (data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 5242880)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidFriendMediaChunk(data, pairId) {
+      return data.keys().hasAll(['pairId', 'mediaId', 'chunkIndex', 'senderUid', 'memberUids', 'data', 'createdAt']) &&
+             data.keys().hasOnly(['pairId', 'mediaId', 'chunkIndex', 'senderUid', 'memberUids', 'data', 'createdAt']) &&
+             data.pairId == pairId &&
+             data.mediaId is string && data.mediaId.size() >= 1 && data.mediaId.size() <= 128 &&
+             data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex <= 20 &&
+             data.senderUid is string && data.senderUid == request.auth.uid &&
+             data.memberUids is list && data.memberUids.size() == 2 &&
+             request.auth.uid in data.memberUids &&
+             data.data is string && data.data.size() >= 1 && data.data.size() <= 850000 &&
              data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
     function isValidMusicState(m) {
       return m is map &&
-             m.keys().hasAll(['trackId', 'trackTitle', 'artist', 'playing', 'positionSec', 'updatedByUid', 'updatedByName']) &&
+             m.keys().size() == 7 &&
              m.keys().hasOnly(['trackId', 'trackTitle', 'artist', 'playing', 'positionSec', 'updatedByUid', 'updatedByName']) &&
              m.trackId is string && m.trackId.size() >= 1 && m.trackId.size() <= 64 &&
              m.trackTitle is string && m.trackTitle.size() >= 1 && m.trackTitle.size() <= 80 &&
@@ -219,12 +284,22 @@ service cloud.firestore {
              m.updatedByName is string && m.updatedByName.size() <= 60;
     }
 
+    function isValidWatchState(w) {
+      return w is map &&
+             w.keys().size() == 7 &&
+             w.keys().hasOnly(['videoUrl', 'videoId', 'title', 'playing', 'positionSec', 'updatedByUid', 'updatedByName']) &&
+             w.videoUrl is string && w.videoUrl.size() <= 300 &&
+             w.videoId is string && w.videoId.size() <= 32 &&
+             w.title is string && w.title.size() <= 80 &&
+             w.playing is bool &&
+             w.positionSec is int && w.positionSec >= 0 && w.positionSec <= 86400 &&
+             w.updatedByUid is string && w.updatedByUid.size() <= 128 &&
+             w.updatedByName is string && w.updatedByName.size() <= 60;
+    }
+
     function isValidGameState(g) {
       return g is map &&
-             g.keys().hasAll([
-               'gameType', 'gameStatus', 'proposedByUid', 'proposedByName',
-               'turnUid', 'board', 'winnerUid', 'playerOneScore', 'playerTwoScore'
-             ]) &&
+             g.keys().size() == 9 &&
              g.keys().hasOnly([
                'gameType', 'gameStatus', 'proposedByUid', 'proposedByName',
                'turnUid', 'board', 'winnerUid', 'playerOneScore', 'playerTwoScore'
@@ -251,7 +326,7 @@ service cloud.firestore {
                'roomCode', 'roomName', 'ownerUid', 'memberOneUid', 'memberOneName',
                'memberTwoUid', 'memberTwoName', 'memberUids', 'passcodeHash',
                'lastJoinVerifier', 'epoch', 'lastResetByUid', 'themeId',
-               'notificationPreviewsEnabled', 'music', 'call', 'game',
+               'notificationPreviewsEnabled', 'music', 'watch', 'call', 'game',
                'createdAt', 'updatedAt'
              ]) &&
              data.roomCode is string && data.roomCode.size() >= 6 && data.roomCode.size() <= 32 &&
@@ -268,26 +343,57 @@ service cloud.firestore {
              (!('lastJoinVerifier' in data) || (data.lastJoinVerifier is string && data.lastJoinVerifier.size() == 64)) &&
              data.epoch is int && data.epoch >= 1 &&
              (!('lastResetByUid' in data) || (data.lastResetByUid is string && data.lastResetByUid.size() <= 128)) &&
-             data.themeId in ['MIDNIGHT_OBSIDIAN', 'VELVET_ROSE', 'EMERALD_SANCTUARY', 'SUNSET_EMBER', 'ARCTIC_SLATE'] &&
+             data.themeId is string && data.themeId.size() >= 1 && data.themeId.size() <= 64 &&
+             data.themeId.matches('^[A-Za-z0-9_\\-]+$') &&
              data.notificationPreviewsEnabled is bool &&
              isValidMusicState(data.music) &&
+             (!('watch' in data) || isValidWatchState(data.watch)) &&
              isValidCallState(data.call) &&
              isValidGameState(data.game) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
-    function isValidRoomMessage(data, roomId) {
+    function isValidRoomMessagePayload(data, roomId) {
       return data.keys().hasAll(['roomId', 'senderUid', 'senderName', 'memberUids', 'epoch', 'messageType', 'ciphertext', 'iv', 'createdAt']) &&
-             data.keys().hasOnly(['roomId', 'senderUid', 'senderName', 'memberUids', 'epoch', 'messageType', 'ciphertext', 'iv', 'createdAt']) &&
+             data.keys().hasOnly([
+               'roomId', 'senderUid', 'senderName', 'memberUids', 'epoch', 'messageType', 'ciphertext', 'iv',
+               'replyToId', 'replyCiphertext', 'replyIv', 'reactions',
+               'mediaId', 'chunkCount', 'mimeType', 'durationSec', 'sizeBytes',
+               'createdAt'
+             ]) &&
              data.roomId == roomId &&
-             data.senderUid is string && data.senderUid == request.auth.uid &&
+             data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 &&
              data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60 &&
              data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 2 &&
              request.auth.uid in data.memberUids &&
              data.epoch is int && data.epoch >= 1 &&
-             data.messageType in ['TEXT', 'IMAGE', 'SYSTEM'] &&
+             data.messageType in ['TEXT', 'IMAGE', 'VOICE', 'VIDEO', 'SYSTEM'] &&
              data.ciphertext is string && data.ciphertext.size() >= 1 && data.ciphertext.size() <= 400000 &&
+             data.iv is string && data.iv.size() >= 1 && data.iv.size() <= 64 &&
+             (!('replyToId' in data) || (data.replyToId is string && data.replyToId.size() <= 128)) &&
+             (!('replyCiphertext' in data) || (data.replyCiphertext is string && data.replyCiphertext.size() <= 1024)) &&
+             (!('replyIv' in data) || (data.replyIv is string && data.replyIv.size() <= 64)) &&
+             (!('reactions' in data) || (data.reactions is map && data.reactions.size() <= 5)) &&
+             (!('mediaId' in data) || (data.mediaId is string && data.mediaId.size() <= 128)) &&
+             (!('chunkCount' in data) || (data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 20)) &&
+             (!('mimeType' in data) || (data.mimeType is string && data.mimeType.size() <= 64)) &&
+             (!('durationSec' in data) || (data.durationSec is int && data.durationSec >= 0 && data.durationSec <= 15)) &&
+             (!('sizeBytes' in data) || (data.sizeBytes is int && data.sizeBytes >= 0 && data.sizeBytes <= 5242880)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidRoomMediaChunk(data, roomId) {
+      return data.keys().hasAll(['roomId', 'mediaId', 'chunkIndex', 'epoch', 'senderUid', 'memberUids', 'ciphertext', 'iv', 'createdAt']) &&
+             data.keys().hasOnly(['roomId', 'mediaId', 'chunkIndex', 'epoch', 'senderUid', 'memberUids', 'ciphertext', 'iv', 'createdAt']) &&
+             data.roomId == roomId &&
+             data.mediaId is string && data.mediaId.size() >= 1 && data.mediaId.size() <= 128 &&
+             data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex <= 20 &&
+             data.epoch is int && data.epoch >= 1 &&
+             data.senderUid is string && data.senderUid == request.auth.uid &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 2 &&
+             request.auth.uid in data.memberUids &&
+             data.ciphertext is string && data.ciphertext.size() >= 1 && data.ciphertext.size() <= 850000 &&
              data.iv is string && data.iv.size() >= 1 && data.iv.size() <= 64 &&
              data.createdAt is timestamp && data.createdAt <= request.time;
     }
@@ -401,6 +507,22 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(gameId);
     }
 
+    // Admin-curated seasonal & wallpaper themes
+    match /catalog_themes/{themeId} {
+      allow get: if isSignedIn() && isValidId(themeId) && (existing().active == true || isAdmin());
+      allow list: if isSignedIn() && (resource.data.active == true || isTokenAdmin());
+      allow create: if isAdmin() &&
+                       isValidId(themeId) &&
+                       incoming().addedByUid == request.auth.uid &&
+                       isValidCatalogTheme(incoming(), themeId);
+      allow update: if isAdmin() &&
+                       isValidId(themeId) &&
+                       isValidCatalogTheme(incoming(), themeId) &&
+                       incoming().themeId == existing().themeId &&
+                       incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(themeId);
+    }
+
     // Admin-configured Free TURN / ICE server settings for authenticated users
     match /app_config/{docId} {
       allow get: if isSignedIn() && docId == 'webrtc_ice' && isNotBanned();
@@ -430,7 +552,7 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidRoomId(friendCode) && (existing().userId == request.auth.uid || isAdmin());
     }
 
-    // Friend-only presence status
+    // Friend-only presence status (online + optional live mood + typing indicator)
     match /presence/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || request.auth.uid in existing().friendUids || isAdmin());
       allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || request.auth.uid in resource.data.friendUids);
@@ -486,7 +608,38 @@ service cloud.firestore {
                          isValidId(pairId) &&
                          isValidId(messageId) &&
                          isNotBanned() &&
-                         isValidFriendMessage(incoming(), pairId) &&
+                         incoming().senderUid == request.auth.uid &&
+                         isValidFriendMessagePayload(incoming(), pairId) &&
+                         exists(/databases/$(database)/documents/friendships/$(pairId)) &&
+                         request.auth.uid in get(/databases/$(database)/documents/friendships/$(pairId)).data.memberUids &&
+                         get(/databases/$(database)/documents/friendships/$(pairId)).data.status == 'ACCEPTED' &&
+                         incoming().memberUids == get(/databases/$(database)/documents/friendships/$(pairId)).data.memberUids;
+        allow update: if isSignedIn() &&
+                         isValidId(pairId) &&
+                         isValidId(messageId) &&
+                         isNotBanned() &&
+                         request.auth.uid in existing().memberUids &&
+                         isValidFriendMessagePayload(incoming(), pairId) &&
+                         incoming().pairId == existing().pairId &&
+                         incoming().senderUid == existing().senderUid &&
+                         incoming().memberUids == existing().memberUids &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['reactions']);
+        allow delete: if isSignedIn() &&
+                         isValidId(pairId) &&
+                         isValidId(messageId) &&
+                         request.auth.uid in existing().memberUids &&
+                         existing().senderUid == request.auth.uid;
+      }
+
+      match /media_chunks/{chunkId} {
+        allow get: if isSignedIn() && isValidId(pairId) && isValidId(chunkId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+        allow create: if isSignedIn() &&
+                         isValidId(pairId) &&
+                         isValidId(chunkId) &&
+                         isNotBanned() &&
+                         isValidFriendMediaChunk(incoming(), pairId) &&
                          exists(/databases/$(database)/documents/friendships/$(pairId)) &&
                          request.auth.uid in get(/databases/$(database)/documents/friendships/$(pairId)).data.memberUids &&
                          get(/databases/$(database)/documents/friendships/$(pairId)).data.status == 'ACCEPTED' &&
@@ -494,7 +647,7 @@ service cloud.firestore {
         allow update: if false;
         allow delete: if isSignedIn() &&
                          isValidId(pairId) &&
-                         isValidId(messageId) &&
+                         isValidId(chunkId) &&
                          request.auth.uid in existing().memberUids &&
                          existing().senderUid == request.auth.uid;
       }
@@ -516,6 +669,34 @@ service cloud.firestore {
       }
     }
 
+    function canUpdatePrivateRoom(changed) {
+      return (!changed.hasAny(['roomName']) || (incoming().roomName is string && incoming().roomName.size() >= 1 && incoming().roomName.size() <= 50)) &&
+             (!changed.hasAny(['themeId']) || (incoming().themeId is string && incoming().themeId.size() >= 1 && incoming().themeId.size() <= 64 && incoming().themeId.matches('^[A-Za-z0-9_\\-]+$'))) &&
+             (!changed.hasAny(['notificationPreviewsEnabled']) || incoming().notificationPreviewsEnabled is bool) &&
+             (!changed.hasAny(['music']) || isValidMusicState(incoming().music)) &&
+             (!changed.hasAny(['watch']) || isValidWatchState(incoming().watch)) &&
+             (!changed.hasAny(['call']) || isValidCallState(incoming().call)) &&
+             (!changed.hasAny(['game']) || isValidGameState(incoming().game)) &&
+             incoming().updatedAt is timestamp && incoming().updatedAt <= request.time &&
+             (
+               (
+                 incoming().epoch == existing().epoch &&
+                 changed.hasOnly([
+                   'roomName', 'themeId', 'notificationPreviewsEnabled',
+                   'music', 'watch', 'call', 'game', 'updatedAt'
+                 ])
+               ) ||
+               (
+                 incoming().epoch == existing().epoch + 1 &&
+                 incoming().lastResetByUid is string &&
+                 incoming().lastResetByUid == request.auth.uid &&
+                 changed.hasOnly([
+                   'epoch', 'lastResetByUid', 'music', 'watch', 'call', 'game', 'updatedAt'
+                 ])
+               )
+             );
+    }
+
     match /rooms/{roomId} {
       allow get: if isSignedIn() && isValidRoomId(roomId) && request.auth.uid in existing().memberUids;
       allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
@@ -534,30 +715,14 @@ service cloud.firestore {
       allow update: if isSignedIn() &&
                        isValidRoomId(roomId) &&
                        isNotBanned() &&
-                       isValidPrivateRoom(incoming()) &&
+                       request.auth.uid in existing().memberUids &&
                        incoming().roomCode == existing().roomCode &&
                        incoming().ownerUid == existing().ownerUid &&
                        incoming().memberOneUid == existing().memberOneUid &&
                        incoming().passcodeHash == existing().passcodeHash &&
                        incoming().createdAt == existing().createdAt &&
-                       request.auth.uid in existing().memberUids &&
                        incoming().memberUids == existing().memberUids &&
-                       (
-                         (
-                           incoming().epoch == existing().epoch &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'roomName', 'themeId', 'notificationPreviewsEnabled',
-                             'music', 'call', 'game', 'updatedAt'
-                           ])
-                         ) ||
-                         (
-                           incoming().epoch == existing().epoch + 1 &&
-                           incoming().lastResetByUid == request.auth.uid &&
-                           incoming().diff(existing()).affectedKeys().hasOnly([
-                             'epoch', 'lastResetByUid', 'music', 'call', 'game', 'updatedAt'
-                           ])
-                         )
-                       );
+                       canUpdatePrivateRoom(incoming().diff(existing()).affectedKeys());
 
       allow delete: if isSignedIn() && isValidRoomId(roomId) && request.auth.uid in existing().memberUids;
 
@@ -568,7 +733,8 @@ service cloud.firestore {
                          isValidRoomId(roomId) &&
                          isValidId(messageId) &&
                          isNotBanned() &&
-                         isValidRoomMessage(incoming(), roomId) &&
+                         incoming().senderUid == request.auth.uid &&
+                         isValidRoomMessagePayload(incoming(), roomId) &&
                          exists(/databases/$(database)/documents/rooms/$(roomId)) &&
                          request.auth.uid in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids &&
                          incoming().memberUids == get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids;
@@ -576,12 +742,30 @@ service cloud.firestore {
                          isValidRoomId(roomId) &&
                          isValidId(messageId) &&
                          request.auth.uid in existing().memberUids &&
-                         isValidRoomMessage(incoming(), roomId) &&
+                         isValidRoomMessagePayload(incoming(), roomId) &&
                          incoming().roomId == existing().roomId &&
                          incoming().senderUid == existing().senderUid &&
                          incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['memberUids']);
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['memberUids']) ||
+                           incoming().diff(existing()).affectedKeys().hasOnly(['reactions'])
+                         );
         allow delete: if isSignedIn() && isValidRoomId(roomId) && isValidId(messageId) && request.auth.uid in existing().memberUids;
+      }
+
+      match /media_chunks/{chunkId} {
+        allow get: if isSignedIn() && isValidRoomId(roomId) && isValidId(chunkId) && request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in existing().memberUids;
+        allow create: if isSignedIn() &&
+                         isValidRoomId(roomId) &&
+                         isValidId(chunkId) &&
+                         isNotBanned() &&
+                         isValidRoomMediaChunk(incoming(), roomId) &&
+                         exists(/databases/$(database)/documents/rooms/$(roomId)) &&
+                         request.auth.uid in get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids &&
+                         incoming().memberUids == get(/databases/$(database)/documents/rooms/$(roomId)).data.memberUids;
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidRoomId(roomId) && isValidId(chunkId) && request.auth.uid in existing().memberUids;
       }
 
       match /call_signals/{signalId} {

@@ -31,6 +31,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.ManageAccounts
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SettingsInputAntenna
 import androidx.compose.material.icons.filled.SportsEsports
@@ -132,6 +133,7 @@ fun AdminPanelScreen(
                         AdminTab.USERS -> Icons.Filled.ManageAccounts
                         AdminTab.MUSIC -> Icons.Filled.LibraryMusic
                         AdminTab.GAMES -> Icons.Filled.SportsEsports
+                        AdminTab.THEMES -> Icons.Filled.Palette
                         AdminTab.CALL_TURN -> Icons.Filled.SettingsInputAntenna
                     }
                     NavigationBarItem(
@@ -181,7 +183,7 @@ fun AdminPanelScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Admin Control Studio", style = MaterialTheme.typography.titleLarge)
                         Text(
-                            text = "${state.users.size} users • ${state.tracks.size} MP3s • ${state.games.size} custom games",
+                            text = "${state.users.size} users • ${state.tracks.size} MP3s • ${state.games.size} games • ${state.themes.size} themes",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -214,6 +216,14 @@ fun AdminPanelScreen(
                             onAddGame = viewModel::addCustomGame,
                             onToggleActive = viewModel::toggleGameActive,
                             onDeleteGame = viewModel::deleteGame,
+                        )
+
+                        AdminTab.THEMES -> AdminThemesTab(
+                            themes = state.themes,
+                            isBusy = isBusy,
+                            onAddTheme = viewModel::saveCustomTheme,
+                            onToggleActive = viewModel::toggleThemeActive,
+                            onDeleteTheme = viewModel::deleteTheme,
                         )
 
                         AdminTab.CALL_TURN -> AdminCallTurnTab(
@@ -921,26 +931,30 @@ private fun AdminCallTurnTab(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text("Free Video Call & TURN Relay Setup", style = MaterialTheme.typography.titleMedium)
+                    Text("Cloudflare TURN & Free Call Relay", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        text = "Built-in Cloudflare & Google STUN servers handle 80%+ calls P2P for free. Add a free Metered.ca API URL (20 GB/mo free) or Cloudflare TURN credentials below so calls connect reliably even on strict mobile carrier CGNAT.",
+                        text = "Built-in Cloudflare & Google STUN connect most calls P2P for free. Add Cloudflare Realtime TURN (1,000 GB/month FREE) below — either paste static TURN credentials/URLs or a Cloudflare Worker ICE JSON endpoint.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
 
-                    OutlinedTextField(
-                        value = meteredApiUrl,
-                        onValueChange = { meteredApiUrl = it },
-                        label = { Text("Metered.ca Free ICE API URL (https://...)") },
-                        placeholder = { Text("https://yourapp.metered.live/api/v1/turn/credentials?apiKey=...") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("admin_metered_url"),
-                    )
+                    OutlinedButton(
+                        onClick = {
+                            turnUrlsRaw = listOf(
+                                "turn:turn.cloudflare.com:3478?transport=udp",
+                                "turn:turn.cloudflare.com:3478?transport=tcp",
+                                "turns:turn.cloudflare.com:443?transport=tcp",
+                            ).joinToString("\n")
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("1-Tap Fill Cloudflare TURN URLs")
+                    }
 
                     OutlinedTextField(
                         value = turnUrlsRaw,
                         onValueChange = { turnUrlsRaw = it },
-                        label = { Text("Custom TURN URLs (optional, one per line)") },
+                        label = { Text("Primary TURN URLs (Cloudflare / Coturn, one per line)") },
                         placeholder = { Text("turn:turn.cloudflare.com:3478?transport=udp") },
                         minLines = 2,
                         maxLines = 4,
@@ -964,15 +978,24 @@ private fun AdminCallTurnTab(
                         )
                     }
 
+                    OutlinedTextField(
+                        value = meteredApiUrl,
+                        onValueChange = { meteredApiUrl = it },
+                        label = { Text("Dynamic ICE JSON URL (Cloudflare Worker / Backup, optional)") },
+                        placeholder = { Text("https://your-turn-worker.workers.dev/ice") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("admin_metered_url"),
+                    )
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Built-in OpenRelay Free Fallback", style = MaterialTheme.typography.bodyLarge)
+                            Text("Free Public Relay Backup", style = MaterialTheme.typography.bodyLarge)
                             Text(
-                                text = "Use free public TURN relay automatically if custom URL is blank.",
+                                text = "Automatic public TURN fallback if primary relay is unreachable.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

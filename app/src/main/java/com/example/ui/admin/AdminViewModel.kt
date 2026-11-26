@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AdminRepository
 import com.example.data.CatalogGame
+import com.example.data.CatalogTheme
 import com.example.data.CatalogTrack
 import com.example.data.UserProfile
 import com.example.data.WebRtcIceConfig
@@ -21,13 +22,15 @@ enum class AdminTab(val label: String) {
     USERS("Users"),
     MUSIC("MP3s"),
     GAMES("Games"),
-    CALL_TURN("Call / TURN"),
+    THEMES("Themes"),
+    CALL_TURN("TURN"),
 }
 
 data class AdminDashboardUiState(
     val users: List<UserProfile> = emptyList(),
     val tracks: List<CatalogTrack> = emptyList(),
     val games: List<CatalogGame> = emptyList(),
+    val themes: List<CatalogTheme> = emptyList(),
     val iceConfig: WebRtcIceConfig? = null,
 )
 
@@ -56,12 +59,14 @@ class AdminViewModel(
         repository.observeAllUsers(currentUserId).catch { emit(emptyList()) },
         repository.observeAllCatalogTracks(currentUserId).catch { emit(emptyList()) },
         repository.observeAllCatalogGames(currentUserId).catch { emit(emptyList()) },
+        repository.observeAllCatalogThemes(currentUserId).catch { emit(emptyList()) },
         repository.observeWebRtcIceConfig(currentUserId).catch { emit(null) },
-    ) { users, tracks, games, iceConfig ->
+    ) { users, tracks, games, themes, iceConfig ->
         AdminDashboardUiState(
             users = users,
             tracks = tracks,
             games = games,
+            themes = themes,
             iceConfig = iceConfig,
         )
     }.stateIn(
@@ -183,6 +188,67 @@ class AdminViewModel(
         viewModelScope.launch {
             repository.deleteCatalogGame(gameId)
                 .onSuccess { _statusBanner.value = "Game removed from catalog." }
+                .onFailure { _actionError.value = it.localizedMessage }
+        }
+    }
+
+    fun saveCustomTheme(
+        name: String,
+        subtitle: String,
+        seasonTag: String,
+        wallpaperUrl: String,
+        ambientEffect: String,
+        isDark: Boolean,
+        bgHex: String,
+        bgGlowHex: String,
+        primaryHex: String,
+        secondaryHex: String,
+        myBubbleHex: String,
+        myTextHex: String,
+        partnerBubbleHex: String,
+        partnerTextHex: String,
+        inputBarHex: String,
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.saveCatalogTheme(
+                existingThemeId = null,
+                name = name,
+                subtitle = subtitle,
+                seasonTag = seasonTag,
+                wallpaperUrl = wallpaperUrl,
+                ambientEffect = ambientEffect,
+                isDark = isDark,
+                bgHex = bgHex,
+                bgGlowHex = bgGlowHex,
+                primaryHex = primaryHex,
+                secondaryHex = secondaryHex,
+                myBubbleHex = myBubbleHex,
+                myTextHex = myTextHex,
+                partnerBubbleHex = partnerBubbleHex,
+                partnerTextHex = partnerTextHex,
+                inputBarHex = inputBarHex,
+                active = true,
+            ).onSuccess {
+                _statusBanner.value = "Theme \"$name\" published to all Private Rooms."
+            }.onFailure {
+                _actionError.value = it.localizedMessage ?: "Failed to publish theme."
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun toggleThemeActive(theme: CatalogTheme) {
+        viewModelScope.launch {
+            repository.toggleThemeActive(theme)
+                .onFailure { _actionError.value = it.localizedMessage }
+        }
+    }
+
+    fun deleteTheme(themeId: String) {
+        viewModelScope.launch {
+            repository.deleteCatalogTheme(themeId)
+                .onSuccess { _statusBanner.value = "Theme removed from catalog." }
                 .onFailure { _actionError.value = it.localizedMessage }
         }
     }

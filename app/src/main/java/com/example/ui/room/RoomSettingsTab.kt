@@ -3,6 +3,7 @@ package com.example.ui.room
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,10 +20,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Mood
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PhotoLibrary
@@ -32,6 +36,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -49,30 +54,42 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.CatalogTheme
 import com.example.data.PrivateRoom
+import com.example.ui.theme.ResolvedRoomTheme
 import com.example.ui.theme.RoomThemePreset
 
 @Composable
 fun RoomSettingsTab(
     room: PrivateRoom,
+    catalogThemes: List<CatalogTheme>,
     keyFingerprint: String,
     appLockEnabled: Boolean,
+    typingIndicatorEnabled: Boolean,
+    moodSharingEnabled: Boolean,
+    myMoodStatus: String,
     isBusy: Boolean,
     onRenameRoom: (String) -> Unit,
     onSelectTheme: (String) -> Unit,
     onToggleNotificationPreviews: (Boolean) -> Unit,
     onToggleAppLock: (Boolean) -> Unit,
+    onToggleTypingIndicator: (Boolean) -> Unit,
+    onToggleMoodSharing: (Boolean) -> Unit,
+    onUpdateMyMood: (String) -> Unit,
     onRequestExitPrivate: () -> Unit,
     onInstantReset: () -> Unit,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     var roomNameDraft by remember(room.roomName) { mutableStateOf(room.roomName) }
+    var moodDraft by remember(myMoodStatus) { mutableStateOf(myMoodStatus) }
     var showResetConfirm by remember { mutableStateOf(false) }
 
     Column(
@@ -82,10 +99,10 @@ fun RoomSettingsTab(
             .padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
-        // 1. Shared Room Themes
+        // 1. Shared Room Themes (Admin Seasonal + Wallpaper Themes + Built-in Presets)
         Card(
             shape = RoundedCornerShape(22.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.94f)),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(
@@ -104,11 +121,126 @@ fun RoomSettingsTab(
                     Column {
                         Text("Shared Room Theme", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "Selecting a theme updates both devices live.",
+                            "Selecting a theme updates wallpaper, chat bubbles & sparkle effects live on both devices.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                }
+
+                if (catalogThemes.isNotEmpty()) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AutoAwesome,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "Seasonal & Admin Curated Themes",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+
+                    catalogThemes.forEach { theme ->
+                        val selected = room.themeId == theme.themeId
+                        val bgCol = ResolvedRoomTheme.parseHexColor(theme.bgHex, MaterialTheme.colorScheme.background)
+                        val primCol = ResolvedRoomTheme.parseHexColor(theme.primaryHex, MaterialTheme.colorScheme.primary)
+                        val secCol = ResolvedRoomTheme.parseHexColor(theme.secondaryHex, MaterialTheme.colorScheme.secondary)
+                        val bubbleCol = ResolvedRoomTheme.parseHexColor(theme.myBubbleHex, MaterialTheme.colorScheme.primaryContainer)
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
+                            else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { onSelectTheme(theme.themeId) }
+                                .minimumInteractiveComponentSize()
+                                .testTag("catalog_theme_option_${theme.themeId}"),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy((-6).dp)) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(22.dp)
+                                                .background(bgCol, CircleShape)
+                                                .border(1.dp, primCol, CircleShape)
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .size(22.dp)
+                                                .background(bubbleCol, CircleShape)
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .size(22.dp)
+                                                .background(secCol, CircleShape)
+                                        )
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            Text(
+                                                text = theme.name,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                            ) {
+                                                Text(
+                                                    text = theme.seasonTag,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                )
+                                            }
+                                        }
+                                        val fxLabel = if (theme.ambientEffect == "NONE") "Crisp Theme" else theme.ambientEffect.replace("_", " ")
+                                        val wpLabel = if (theme.wallpaperUrl.isNotBlank()) "Wallpaper • " else ""
+                                        Text(
+                                            text = "${theme.subtitle} ($wpLabel$fxLabel)",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                                if (selected) {
+                                    Icon(
+                                        imageVector = Icons.Filled.CheckCircle,
+                                        contentDescription = "Selected theme",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = "Built-in Classic Presets",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
 
                 RoomThemePreset.entries.forEach { preset ->
@@ -176,7 +308,7 @@ fun RoomSettingsTab(
         // 2. Room Name & Identity
         Card(
             shape = RoundedCornerShape(22.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.94f)),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(
@@ -201,10 +333,10 @@ fun RoomSettingsTab(
             }
         }
 
-        // 3. E2EE & Privacy Guarantees
+        // 3. E2EE, Live Status Toggles & Privacy Guarantees
         Card(
             shape = RoundedCornerShape(22.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.94f)),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(
@@ -227,6 +359,106 @@ fun RoomSettingsTab(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
                         )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.EditNote,
+                            contentDescription = "Typing indicator",
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Column {
+                            Text("Typing Indicator", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                "Show \"typing...\" while composing in chat.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = typingIndicatorEnabled,
+                        onCheckedChange = onToggleTypingIndicator,
+                        modifier = Modifier.testTag("room_typing_indicator_switch"),
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Mood,
+                            contentDescription = "Live mood sharing",
+                            tint = MaterialTheme.colorScheme.secondary,
+                        )
+                        Column {
+                            Text("Share Live Mood Status", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                "Display your short vibe/mood pill to partner.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = moodSharingEnabled,
+                        onCheckedChange = onToggleMoodSharing,
+                        modifier = Modifier.testTag("room_mood_sharing_switch"),
+                    )
+                }
+
+                if (moodSharingEnabled) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        listOf("Happy 😊", "Chilling 🎧", "Missing You ❤️", "Game Time 🎮", "Busy ⚡", "Clear").forEach { chip ->
+                            FilterChip(
+                                selected = chip != "Clear" && myMoodStatus == chip,
+                                onClick = {
+                                    val next = if (chip == "Clear") "" else chip
+                                    moodDraft = next
+                                    onUpdateMyMood(next)
+                                },
+                                label = { Text(chip) },
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = moodDraft,
+                            onValueChange = { if (it.length <= 40) moodDraft = it },
+                            label = { Text("Custom mood (max 40)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(
+                            onClick = { onUpdateMyMood(moodDraft) },
+                            modifier = Modifier.minimumInteractiveComponentSize(),
+                        ) {
+                            Text("Save")
+                        }
                     }
                 }
 
@@ -272,9 +504,9 @@ fun RoomSettingsTab(
                         tint = MaterialTheme.colorScheme.tertiary,
                     )
                     Column {
-                        Text("Public Gallery Auto-Save: OFF", style = MaterialTheme.typography.bodyLarge)
+                        Text("Public Gallery Auto-Save & Download: OFF", style = MaterialTheme.typography.bodyLarge)
                         Text(
-                            "Private photos are encrypted in-room and never exported to public device albums.",
+                            "Private photos, voice & video clips stay encrypted inside this room and can never be saved to Downloads or Gallery.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -338,7 +570,7 @@ fun RoomSettingsTab(
         Card(
             shape = RoundedCornerShape(22.dp),
             colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.10f)
+                containerColor = MaterialTheme.colorScheme.error.copy(alpha = 0.14f)
             ),
             modifier = Modifier
                 .fillMaxWidth()

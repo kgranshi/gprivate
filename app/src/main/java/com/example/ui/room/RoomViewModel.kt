@@ -9,6 +9,7 @@ import com.example.data.BuiltInTracks
 import com.example.data.CallSignal
 import com.example.data.CallState
 import com.example.data.CatalogGame
+import com.example.data.CatalogTheme
 import com.example.data.CatalogTrack
 import com.example.data.CuratedTrack
 import com.example.data.DecryptedMessage
@@ -21,6 +22,8 @@ import com.example.data.RoomRepository
 import com.example.data.RoomSnapshotPayload
 import com.example.data.SignalType
 import com.example.data.UiState
+import com.example.data.UserPresence
+import com.example.data.WatchState
 import com.example.media.AmbientMusicEngine
 import com.example.media.CallQualityMode
 import com.example.media.IncomingCallSignal
@@ -36,6 +39,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -64,6 +68,8 @@ data class RoomShellUiData(
     val callSignals: List<CallSignal>,
     val catalogTracks: List<CatalogTrack>,
     val catalogGames: List<CatalogGame>,
+    val catalogThemes: List<CatalogTheme>,
+    val partnerPresence: UserPresence?,
     val resetNotice: String?,
 )
 
@@ -107,15 +113,41 @@ class RoomViewModel(
     val callTelemetry: StateFlow<WebRtcTelemetryState> = webRtcEngine.telemetry
     val eglContext: EglBase.Context get() = webRtcEngine.eglContext
 
+    private val _mediaBytesCache = MutableStateFlow<Map<String, ByteArray>>(emptyMap())
+    val mediaBytesCache: StateFlow<Map<String, ByteArray>> = _mediaBytesCache.asStateFlow()
+
+    private val _loadingMediaIds = MutableStateFlow<Set<String>>(emptySet())
+    val loadingMediaIds: StateFlow<Set<String>> = _loadingMediaIds.asStateFlow()
+
     val appLockEnabled: StateFlow<Boolean> = privacyStore.appLockEnabled.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
         initialValue = false,
     )
 
+    val typingIndicatorEnabled: StateFlow<Boolean> = privacyStore.typingIndicatorEnabled.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = true,
+    )
+
+    val moodSharingEnabled: StateFlow<Boolean> = privacyStore.moodSharingEnabled.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = true,
+    )
+
+    val myMoodStatus: StateFlow<String> = privacyStore.myMoodStatus.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = "",
+    )
+
     private var _loadedRoomIdInSession: String? = null
     private var _exitingSelfRoomId: String? = null
     private var _cachedCatalogTracks: List<CatalogTrack> = emptyList()
+    private var lastTypingSentMs: Long = 0L
+    private var lastTypingTarget: String = ""
 
     fun setActiveRoomId(roomId: String?) {
         val normalized = roomId?.trim()?.takeIf { it.isNotBlank() }
@@ -124,6 +156,11 @@ class RoomViewModel(
             _loadedRoomIdInSession = null
             _selectedTab.value = RoomTab.CHAT
             _resetNotice.value = null
+            _mediaBytesCache.value = emptyMap()
+            _loadingMediaIds.value = emptySet()
+            if (lastTypingTarget.isNotBlank()) {
+                clearRoomTypingStatus()
+            }
             if (normalized == null) {
                 musicEngine.syncPlayback("midnight_lofi", false)
                 webRtcEngine.endSession()
@@ -149,6 +186,14 @@ class RoomViewModel(
 
     private val catalogGamesStream: StateFlow<List<CatalogGame>> =
         adminRepository.observeActiveCatalogGames(currentUserId)
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+                initialValue = emptyList(),
+            )
+
+    private val catalogThemesStream: StateFlow<List<CatalogTheme>> =
+        adminRepository.observeActiveCatalogThemes(currentUserId)
             .stateIn(
                 scope = viewModelScope,
                 started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
@@ -237,6 +282,18 @@ class RoomViewModel(
             initialValue = emptyList(),
         )
 
+    private val partnerPresenceStream: StateFlow<UserPresence?> = roomStream
+        .map { (it as? UiState.Success)?.data?.room?.partnerUidFor(currentUserId) }
+        .distinctUntilChanged()
+        .flatMapLatest { partnerUid ->
+            repository.observePartnerPresence(partnerUid)
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = null,
+        )
+
     private val iceConfigStream = adminRepository.observeWebRtcIceConfig(currentUserId)
         .catch { emit(null) }
         .stateIn(
@@ -304,6 +361,8 @@ class RoomViewModel(
         _resetNotice,
         catalogTracksStream,
         catalogGamesStream,
+        catalogThemesStream,
+        partnerPresenceStream,
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val rState = values[0] as UiState<RoomSnapshotPayload>
@@ -320,6 +379,9 @@ class RoomViewModel(
         val catalogTracks = values[6] as List<CatalogTrack>
         @Suppress("UNCHECKED_CAST")
         val catalogGames = values[7] as List<CatalogGame>
+        @Suppress("UNCHECKED_CAST")
+        val catalogThemes = values[8] as List<CatalogTheme>
+        val partnerPresence = values[9] as UserPresence?
 
         when (rState) {
             is UiState.Loading -> UiState.Loading
@@ -340,12 +402,15 @@ class RoomViewModel(
                             callSignals = emptyList(),
                             catalogTracks = catalogTracks,
                             catalogGames = catalogGames,
+                            catalogThemes = catalogThemes,
+                            partnerPresence = null,
                             resetNotice = resetNote,
                         )
                     )
                 } else {
                     val mp3Url = catalogTracks.firstOrNull { it.trackId == room.music.trackId }?.mp3Url
-                    musicEngine.syncPlayback(room.music.trackId, room.music.playing, mp3Url)
+                    val watchActive = room.watch.videoId.isNotBlank() && room.watch.playing
+                    musicEngine.syncPlayback(room.music.trackId, room.music.playing && !watchActive, mp3Url)
 
                     val passcode = passcodes[room.roomCode]
                     val verifiedInSession = verifiedEpochs[room.roomCode] == room.epoch
@@ -375,6 +440,8 @@ class RoomViewModel(
                             callSignals = signals,
                             catalogTracks = catalogTracks,
                             catalogGames = catalogGames,
+                            catalogThemes = catalogThemes,
+                            partnerPresence = partnerPresence,
                             resetNotice = resetNote,
                         )
                     )
@@ -418,7 +485,8 @@ class RoomViewModel(
         }
 
         val mp3Url = catalogTracks.firstOrNull { it.trackId == room.music.trackId }?.mp3Url
-        musicEngine.syncPlayback(room.music.trackId, room.music.playing, mp3Url)
+        val watchActive = room.watch.videoId.isNotBlank() && room.watch.playing
+        musicEngine.syncPlayback(room.music.trackId, room.music.playing && !watchActive, mp3Url)
     }
 
     private fun decryptMessages(
@@ -430,6 +498,11 @@ class RoomViewModel(
             .filter { it.epoch == room.epoch }
             .map { msg ->
                 val type = MessageType.fromRaw(msg.messageType)
+                val replyText = if (msg.replyToId.isNotBlank() && msg.replyCiphertext.isNotBlank() && msg.replyIv.isNotBlank()) {
+                    runCatching {
+                        RoomCrypto.decryptText(msg.replyCiphertext, msg.replyIv, key, room.roomCode, msg.epoch)
+                    }.getOrDefault("")
+                } else ""
                 try {
                     if (type == MessageType.IMAGE) {
                         val bytes = RoomCrypto.decryptBytes(
@@ -449,6 +522,14 @@ class RoomViewModel(
                             imageBytes = bytes,
                             createdAt = msg.createdAt,
                             decryptionOk = true,
+                            replyToId = msg.replyToId,
+                            replyPreview = replyText,
+                            reactions = msg.reactions,
+                            mediaId = msg.mediaId,
+                            chunkCount = msg.chunkCount,
+                            mimeType = msg.mimeType,
+                            durationSec = msg.durationSec,
+                            sizeBytes = msg.sizeBytes,
                         )
                     } else {
                         val text = RoomCrypto.decryptText(
@@ -468,6 +549,14 @@ class RoomViewModel(
                             imageBytes = null,
                             createdAt = msg.createdAt,
                             decryptionOk = true,
+                            replyToId = msg.replyToId,
+                            replyPreview = replyText,
+                            reactions = msg.reactions,
+                            mediaId = msg.mediaId,
+                            chunkCount = msg.chunkCount,
+                            mimeType = msg.mimeType,
+                            durationSec = msg.durationSec,
+                            sizeBytes = msg.sizeBytes,
                         )
                     }
                 } catch (_: Exception) {
@@ -481,6 +570,14 @@ class RoomViewModel(
                         imageBytes = null,
                         createdAt = msg.createdAt,
                         decryptionOk = false,
+                        replyToId = msg.replyToId,
+                        replyPreview = replyText,
+                        reactions = msg.reactions,
+                        mediaId = msg.mediaId,
+                        chunkCount = msg.chunkCount,
+                        mimeType = msg.mimeType,
+                        durationSec = msg.durationSec,
+                        sizeBytes = msg.sizeBytes,
                     )
                 }
             }
@@ -517,19 +614,217 @@ class RoomViewModel(
         }
     }
 
-    fun sendTextMessage(room: PrivateRoom, key: SecretKeySpec, text: String) {
-        if (text.isBlank()) return
+    fun setTypingIndicatorEnabled(enabled: Boolean) {
         viewModelScope.launch {
-            val res = repository.sendEncryptedMessage(room, text.trim(), key, currentUserName, MessageType.TEXT)
+            privacyStore.setTypingIndicatorEnabled(enabled)
+            if (!enabled) {
+                clearRoomTypingStatus()
+            }
+        }
+    }
+
+    fun setMoodSharingEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            privacyStore.setMoodSharingEnabled(enabled)
+            repository.updatePresenceMoodAndTyping(
+                mood = if (enabled) myMoodStatus.value else "",
+                typingToId = lastTypingTarget,
+                typingAtMs = if (lastTypingTarget.isNotBlank()) lastTypingSentMs else 0L,
+            )
+        }
+    }
+
+    fun setMyMoodStatus(mood: String) {
+        viewModelScope.launch {
+            val clean = mood.trim().take(40)
+            privacyStore.setMyMoodStatus(clean)
+            if (moodSharingEnabled.value) {
+                repository.updatePresenceMoodAndTyping(
+                    mood = clean,
+                    typingToId = lastTypingTarget,
+                    typingAtMs = if (lastTypingTarget.isNotBlank()) lastTypingSentMs else 0L,
+                )
+            }
+        }
+    }
+
+    fun onRoomTypingPulse(roomCode: String, hasText: Boolean) {
+        if (!typingIndicatorEnabled.value) return
+        val now = System.currentTimeMillis()
+        if (!hasText) {
+            if (lastTypingTarget == roomCode) {
+                clearRoomTypingStatus()
+            }
+            return
+        }
+        if (lastTypingTarget == roomCode && (now - lastTypingSentMs) < 2500L) return
+        lastTypingTarget = roomCode
+        lastTypingSentMs = now
+        val mood = if (moodSharingEnabled.value) myMoodStatus.value else ""
+        viewModelScope.launch {
+            repository.updatePresenceMoodAndTyping(
+                mood = mood,
+                typingToId = roomCode,
+                typingAtMs = now,
+            )
+        }
+    }
+
+    private fun clearRoomTypingStatus() {
+        lastTypingTarget = ""
+        lastTypingSentMs = 0L
+        val mood = if (moodSharingEnabled.value) myMoodStatus.value else ""
+        viewModelScope.launch {
+            repository.updatePresenceMoodAndTyping(
+                mood = mood,
+                typingToId = "",
+                typingAtMs = 0L,
+            )
+        }
+    }
+
+    fun sendTextMessage(
+        room: PrivateRoom,
+        key: SecretKeySpec,
+        text: String,
+        replyToId: String = "",
+        replyPreview: String = "",
+    ) {
+        if (text.isBlank()) return
+        clearRoomTypingStatus()
+        viewModelScope.launch {
+            val res = repository.sendEncryptedMessage(
+                room = room,
+                plaintext = text.trim(),
+                key = key,
+                senderName = currentUserName,
+                type = MessageType.TEXT,
+                replyToId = replyToId,
+                replyPreviewPlaintext = replyPreview,
+            )
             res.onFailure { _actionError.value = it.localizedMessage ?: "Failed to send message." }
         }
     }
 
-    fun sendPrivateImage(room: PrivateRoom, key: SecretKeySpec, bytes: ByteArray) {
+    fun sendPrivateImage(
+        room: PrivateRoom,
+        key: SecretKeySpec,
+        bytes: ByteArray,
+        replyToId: String = "",
+        replyPreview: String = "",
+    ) {
+        clearRoomTypingStatus()
         viewModelScope.launch {
             _isActionBusy.value = true
-            val res = repository.sendEncryptedImage(room, bytes, key, currentUserName)
+            val res = repository.sendEncryptedImage(
+                room = room,
+                imageBytes = bytes,
+                key = key,
+                senderName = currentUserName,
+                replyToId = replyToId,
+                replyPreviewPlaintext = replyPreview,
+            )
             res.onFailure { _actionError.value = it.localizedMessage ?: "Failed to send private photo." }
+            _isActionBusy.value = false
+        }
+    }
+
+    fun sendPrivateVoice(
+        room: PrivateRoom,
+        key: SecretKeySpec,
+        bytes: ByteArray,
+        durationSec: Int,
+        replyToId: String = "",
+        replyPreview: String = "",
+    ) {
+        clearRoomTypingStatus()
+        viewModelScope.launch {
+            _isActionBusy.value = true
+            val res = repository.sendEncryptedMediaChunks(
+                room = room,
+                type = MessageType.VOICE,
+                rawBytes = bytes,
+                mimeType = "audio/mp4",
+                durationSec = durationSec,
+                key = key,
+                senderName = currentUserName,
+                replyToId = replyToId,
+                replyPreviewPlaintext = replyPreview,
+            )
+            res.onFailure { _actionError.value = it.localizedMessage ?: "Failed to send private voice note." }
+            _isActionBusy.value = false
+        }
+    }
+
+    fun sendPrivateVideo(
+        room: PrivateRoom,
+        key: SecretKeySpec,
+        bytes: ByteArray,
+        mimeType: String,
+        durationSec: Int,
+        replyToId: String = "",
+        replyPreview: String = "",
+    ) {
+        clearRoomTypingStatus()
+        viewModelScope.launch {
+            _isActionBusy.value = true
+            val res = repository.sendEncryptedMediaChunks(
+                room = room,
+                type = MessageType.VIDEO,
+                rawBytes = bytes,
+                mimeType = mimeType,
+                durationSec = durationSec,
+                key = key,
+                senderName = currentUserName,
+                replyToId = replyToId,
+                replyPreviewPlaintext = replyPreview,
+            )
+            res.onFailure { _actionError.value = it.localizedMessage ?: "Failed to send private video clip." }
+            _isActionBusy.value = false
+        }
+    }
+
+    fun loadRoomMedia(
+        room: PrivateRoom,
+        key: SecretKeySpec,
+        msg: DecryptedMessage,
+        onLoaded: ((ByteArray) -> Unit)? = null,
+    ) {
+        val mediaId = msg.mediaId
+        if (mediaId.isBlank() || msg.chunkCount <= 0) return
+        val existing = _mediaBytesCache.value[mediaId]
+        if (existing != null) {
+            onLoaded?.invoke(existing)
+            return
+        }
+        if (mediaId in _loadingMediaIds.value) return
+        viewModelScope.launch {
+            _loadingMediaIds.value = _loadingMediaIds.value + mediaId
+            repository.loadEncryptedRoomMediaBytes(room, mediaId, msg.chunkCount, key)
+                .onSuccess { bytes ->
+                    _mediaBytesCache.value = _mediaBytesCache.value + (mediaId to bytes)
+                    onLoaded?.invoke(bytes)
+                }
+                .onFailure { err ->
+                    _actionError.value = err.localizedMessage ?: "Could not decrypt private media."
+                }
+            _loadingMediaIds.value = _loadingMediaIds.value - mediaId
+        }
+    }
+
+    fun toggleReaction(room: PrivateRoom, msg: DecryptedMessage, emoji: String) {
+        viewModelScope.launch {
+            repository.toggleRoomMessageReaction(room.roomCode, msg.id, msg.reactions, emoji)
+                .onFailure { _actionError.value = it.localizedMessage ?: "Could not update reaction." }
+        }
+    }
+
+    fun deleteSelectedMessages(room: PrivateRoom, messages: List<DecryptedMessage>) {
+        if (messages.isEmpty()) return
+        viewModelScope.launch {
+            _isActionBusy.value = true
+            repository.deleteRoomMessages(room.roomCode, messages)
+                .onFailure { _actionError.value = it.localizedMessage ?: "Could not delete selected messages." }
             _isActionBusy.value = false
         }
     }
@@ -540,6 +835,62 @@ class RoomViewModel(
             viewModelScope.launch {
                 repository.backfillPreJoinMessages(room, raw)
             }
+        }
+    }
+
+    // --- WATCH TOGETHER (YOUTUBE EMBED INSIDE ROOM) ---
+    fun startWatchTogether(room: PrivateRoom, urlOrId: String, title: String = "") {
+        val vid = WatchUrlParser.extractYouTubeId(urlOrId)
+        if (vid.isNullOrBlank()) {
+            _actionError.value = "Please paste a valid YouTube link (youtube.com/watch?v=... or youtu.be/...)."
+            return
+        }
+        val nextWatch = WatchState(
+            videoUrl = urlOrId.trim().take(300),
+            videoId = vid,
+            title = title.trim().ifBlank { "YouTube Together" }.take(80),
+            playing = true,
+            positionSec = 0L,
+            updatedByUid = currentUserId,
+            updatedByName = currentUserName,
+        )
+        viewModelScope.launch {
+            repository.updateWatchState(room, nextWatch, pauseMusic = true)
+                .onFailure { _actionError.value = it.localizedMessage }
+        }
+    }
+
+    fun toggleWatchPlayPause(room: PrivateRoom, playing: Boolean, posSec: Long) {
+        if (room.watch.videoId.isBlank()) return
+        val nextWatch = room.watch.copy(
+            playing = playing,
+            positionSec = posSec.coerceAtLeast(0L),
+            updatedByUid = currentUserId,
+            updatedByName = currentUserName,
+        )
+        viewModelScope.launch {
+            repository.updateWatchState(room, nextWatch, pauseMusic = playing)
+                .onFailure { _actionError.value = it.localizedMessage }
+        }
+    }
+
+    fun seekWatchTo(room: PrivateRoom, posSec: Long) {
+        if (room.watch.videoId.isBlank()) return
+        val nextWatch = room.watch.copy(
+            positionSec = posSec.coerceAtLeast(0L),
+            updatedByUid = currentUserId,
+            updatedByName = currentUserName,
+        )
+        viewModelScope.launch {
+            repository.updateWatchState(room, nextWatch)
+                .onFailure { _actionError.value = it.localizedMessage }
+        }
+    }
+
+    fun stopWatchTogether(room: PrivateRoom) {
+        viewModelScope.launch {
+            repository.updateWatchState(room, WatchState())
+                .onFailure { _actionError.value = it.localizedMessage }
         }
     }
 
@@ -1201,6 +1552,8 @@ class RoomViewModel(
             if (res.isSuccess) {
                 privacyStore.clearRoomSecrets(room.roomCode)
                 _unlockedPasscodes.value = _unlockedPasscodes.value - room.roomCode
+                _mediaBytesCache.value = emptyMap()
+                _loadingMediaIds.value = emptySet()
                 _isActionBusy.value = false
                 onResetCompleteSignOut()
             } else {
@@ -1223,6 +1576,8 @@ class RoomViewModel(
                 _unlockedPasscodes.value = _unlockedPasscodes.value - room.roomCode
                 _lastSeenEpochs.value = _lastSeenEpochs.value - room.roomCode
                 _serverVerifiedEpochs.value = _serverVerifiedEpochs.value - room.roomCode
+                _mediaBytesCache.value = emptyMap()
+                _loadingMediaIds.value = emptySet()
                 _loadedRoomIdInSession = null
                 _activeRoomId.value = null
                 _exitingSelfRoomId = null

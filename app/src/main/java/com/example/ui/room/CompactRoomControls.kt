@@ -11,11 +11,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -44,7 +42,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -58,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.CallState
 import com.example.data.MusicState
 import com.example.data.PrivateRoom
+import com.example.data.UserPresence
 import kotlinx.coroutines.delay
 
 @Composable
@@ -65,11 +63,27 @@ fun UnifiedRoomHeader(
     room: PrivateRoom,
     currentUserId: String,
     offlineEpochLocked: Boolean,
+    partnerPresence: UserPresence? = null,
     onRoomCodeCopied: () -> Unit,
     onRequestExitPrivate: () -> Unit,
 ) {
     val context = LocalContext.current
     val partnerName = room.partnerNameFor(currentUserId)
+
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(partnerPresence?.typingAtMs, partnerPresence?.typingToId) {
+        nowMs = System.currentTimeMillis()
+        if (partnerPresence?.typingToId == room.roomCode) {
+            while (System.currentTimeMillis() - (partnerPresence.typingAtMs) < 9000L) {
+                delay(1500L)
+                nowMs = System.currentTimeMillis()
+            }
+        }
+    }
+    val partnerIsTyping = partnerPresence != null &&
+        partnerPresence.typingToId == room.roomCode &&
+        (nowMs - partnerPresence.typingAtMs) in 0L..8000L
+    val partnerMood = partnerPresence?.mood?.trim().orEmpty()
 
     Column(
         modifier = Modifier
@@ -107,7 +121,7 @@ fun UnifiedRoomHeader(
                     )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Box(
                             modifier = Modifier
@@ -118,11 +132,17 @@ fun UnifiedRoomHeader(
                                     CircleShape,
                                 )
                         )
+                        val subtitleText = when {
+                            partnerIsTyping -> "${partnerName ?: "Partner"} is typing..."
+                            partnerName != null && partnerMood.isNotBlank() -> "$partnerName • $partnerMood"
+                            partnerName != null -> "Shared with $partnerName"
+                            else -> "Waiting for partner to join"
+                        }
                         Text(
-                            text = if (partnerName != null) "Shared with $partnerName"
-                            else "Waiting for partner to join",
+                            text = subtitleText,
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (partnerIsTyping) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
