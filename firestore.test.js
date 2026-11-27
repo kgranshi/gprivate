@@ -1051,12 +1051,12 @@ test("User moderation reports, catalog audienceScope, custom private wallpaper, 
     })
   );
 
-  // 3. Kid-Safe Family Room: create, join by code, unfiltered list denied, Truth or Dare blocked, own-only delete
+  // 3. Kid-Safe Family Room: create, add member by existing member, unfiltered list denied, Truth or Dare blocked, own-only delete
   const famCode = "FAM7K2P9Q";
   await assertSucceeds(
     aliceDb.collection("family_rooms").doc(famCode).set({
       roomCode: famCode,
-      roomName: "Koirala Home",
+      roomName: "G Chat Family Home",
       ownerUid: ALICE_UID,
       memberUids: [ALICE_UID],
       memberNames: { [ALICE_UID]: "Alice" },
@@ -1118,6 +1118,38 @@ test("User moderation reports, catalog audienceScope, custom private wallpaper, 
   );
   await assertSucceeds(
     aliceDb.collection("family_rooms").doc(famCode).collection("messages").doc("fm_1").delete()
+  );
+
+  // Existing member Alice adds Eve directly to Family Room using G Code lookup
+  await assertSucceeds(
+    aliceDb.collection("family_rooms").doc(famCode).update({
+      memberUids: [ALICE_UID, BOB_UID, EVE_UID],
+      memberNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob", [EVE_UID]: "Eve" },
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertSucceeds(
+    eveDb.collection("family_rooms").where("memberUids", "array-contains", EVE_UID).get()
+  );
+
+  // Unified short @username G Code (3+ chars) works in users, usernames, and friend_codes
+  await assertSucceeds(
+    bobDb.collection("users").doc(BOB_UID).set({
+      userId: BOB_UID,
+      displayName: "Bob",
+      username: "bob",
+      friendCode: "bob",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("friend_codes").doc("bob").set({
+      friendCode: "bob",
+      userId: BOB_UID,
+      displayName: "Bob",
+      updatedAt: now,
+    })
   );
 });
 

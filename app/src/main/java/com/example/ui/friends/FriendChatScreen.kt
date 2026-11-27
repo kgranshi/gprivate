@@ -22,8 +22,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -32,13 +30,15 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -54,7 +54,6 @@ import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
@@ -65,7 +64,6 @@ import androidx.compose.material.icons.filled.VideoFile
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
 import androidx.compose.material.icons.filled.VolumeUp
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -128,7 +126,7 @@ import org.webrtc.VideoTrack
 import java.text.SimpleDateFormat
 import java.util.Locale
 
-@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun FriendChatScreen(
     friendship: Friendship,
@@ -158,7 +156,6 @@ fun FriendChatScreen(
     onLoadMedia: (FriendMessage, ((ByteArray) -> Unit)?) -> Unit,
     onToggleReaction: (FriendMessage, String) -> Unit,
     onDeleteSelectedMessages: (List<FriendMessage>) -> Unit,
-    onReportUser: (reason: String, details: String) -> Unit,
     onPostLocalBanner: (String) -> Unit,
     onStartVoiceCall: () -> Unit,
     onStartVideoCall: () -> Unit,
@@ -188,7 +185,6 @@ fun FriendChatScreen(
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var previewImage by remember { mutableStateOf<Pair<FriendMessage, Bitmap>?>(null) }
     var videoPlayerData by remember { mutableStateOf<Triple<String, String, ByteArray>?>(null) }
-    var showReportDialog by remember { mutableStateOf(false) }
 
     var pendingCallAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var pendingMicAction by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -424,7 +420,7 @@ fun FriendChatScreen(
 
         Scaffold(
             snackbarHost = { SnackbarHost(snackbarHostState) },
-            contentWindowInsets = WindowInsets.navigationBars,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
             containerColor = Color.Transparent,
         ) { innerPadding ->
             Box(
@@ -432,7 +428,7 @@ fun FriendChatScreen(
                     .fillMaxSize()
                     .padding(innerPadding)
                     .statusBarsPadding()
-                    .imePadding(),
+                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
                 // Top Bar OR Long-Press Selection Bar
@@ -653,18 +649,6 @@ fun FriendChatScreen(
                                         modifier = Modifier.minimumInteractiveComponentSize().testTag("friend_video_call_btn"),
                                     ) {
                                         Icon(Icons.Filled.Videocam, contentDescription = "Video call")
-                                    }
-                                }
-                                if (!friendship.isAdminSupport) {
-                                    IconButton(
-                                        onClick = { showReportDialog = true },
-                                        modifier = Modifier.minimumInteractiveComponentSize().testTag("friend_report_user_btn"),
-                                    ) {
-                                        Icon(
-                                            Icons.Filled.Flag,
-                                            contentDescription = "Report user",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
                                     }
                                 }
                                 if (canUsePrivateRoom) {
@@ -1175,61 +1159,6 @@ fun FriendChatScreen(
             bytes = bytes,
             isPrivateRoom = false,
             onDismiss = { videoPlayerData = null },
-        )
-    }
-
-    if (showReportDialog) {
-        var selectedReason by remember { mutableStateOf("Spam") }
-        var details by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showReportDialog = false },
-            icon = { Icon(Icons.Filled.Flag, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-            title = { Text("Report $partnerName") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = "Reports go directly to the app Admin for review.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        listOf("Spam", "Harassment", "Inappropriate Content", "Fake Account").forEach { reason ->
-                            FilterChip(
-                                selected = selectedReason == reason,
-                                onClick = { selectedReason = reason },
-                                label = { Text(reason) },
-                            )
-                        }
-                    }
-                    OutlinedTextField(
-                        value = details,
-                        onValueChange = { details = it.take(300) },
-                        label = { Text("Extra details (optional)") },
-                        maxLines = 3,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onReportUser(selectedReason, details)
-                        showReportDialog = false
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError,
-                    ),
-                ) {
-                    Text("Submit Report")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showReportDialog = false }) { Text("Cancel") }
-            },
         )
     }
 }

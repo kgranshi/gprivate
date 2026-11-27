@@ -1,9 +1,6 @@
 package com.example.ui.friends
 
 import android.Manifest
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -52,7 +49,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FamilyRestroom
@@ -64,6 +60,7 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircleFilled
@@ -145,6 +142,7 @@ private enum class FamilyRoomTab(val label: String) {
 fun FamilyRoomScreen(
     uiData: FamilyUiData,
     currentUserId: String,
+    availableFriends: List<Pair<String, String>> = emptyList(),
     isBusy: Boolean,
     actionError: String?,
     statusBanner: String?,
@@ -154,8 +152,8 @@ fun FamilyRoomScreen(
     onClearBanner: () -> Unit,
     onPostBanner: (String) -> Unit,
     onOpenRoom: (String?) -> Unit,
-    onCreateRoom: (String) -> Unit,
-    onJoinRoom: (String) -> Unit,
+    onCreateRoom: (String, List<Pair<String, String>>, List<String>) -> Unit,
+    onAddMember: (FamilyRoom, String, String?) -> Unit,
     onLeaveRoom: (FamilyRoom) -> Unit,
     onSendMessage: (FamilyRoom, String, String, String) -> Unit,
     onSendMediaMessage: (FamilyRoom, String, ByteArray, String, Int, String, String) -> Unit,
@@ -193,9 +191,9 @@ fun FamilyRoomScreen(
         FamilyLobbyView(
             rooms = uiData.rooms,
             currentUserId = currentUserId,
+            availableFriends = availableFriends,
             isBusy = isBusy,
             onCreateRoom = onCreateRoom,
-            onJoinRoom = onJoinRoom,
             onEnterRoom = { onOpenRoom(it.roomCode) },
             modifier = modifier,
         )
@@ -205,10 +203,12 @@ fun FamilyRoomScreen(
             room = room,
             uiData = uiData,
             currentUserId = currentUserId,
+            availableFriends = availableFriends,
             isBusy = isBusy,
             mediaBytesCache = mediaBytesCache,
             loadingMediaIds = loadingMediaIds,
             onBackToLobby = { onOpenRoom(null) },
+            onAddMember = { queryOrUid, knownName -> onAddMember(room, queryOrUid, knownName) },
             onLeaveRoom = { onLeaveRoom(room) },
             onPostBanner = onPostBanner,
             onSendMessage = { txt, rId, rPrev -> onSendMessage(room, txt, rId, rPrev) },
@@ -240,18 +240,18 @@ fun FamilyRoomScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FamilyLobbyView(
     rooms: List<FamilyRoom>,
     currentUserId: String,
+    availableFriends: List<Pair<String, String>>,
     isBusy: Boolean,
-    onCreateRoom: (String) -> Unit,
-    onJoinRoom: (String) -> Unit,
+    onCreateRoom: (String, List<Pair<String, String>>, List<String>) -> Unit,
     onEnterRoom: (FamilyRoom) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var createName by remember { mutableStateOf("") }
-    var joinCode by remember { mutableStateOf("") }
+    var showCreateDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = modifier
@@ -261,95 +261,47 @@ private fun FamilyLobbyView(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            Card(
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.94f)),
-                modifier = Modifier.fillMaxWidth(),
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.FamilyRestroom,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
+                    Icon(
+                        imageVector = Icons.Filled.FamilyRestroom,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                    )
+                    Column {
+                        Text(
+                            text = "Family Rooms (${rooms.size})",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onBackground,
                         )
-                        Column {
-                            Text("Family Living Room", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text(
-                                text = "Kid-safe space for up to 12 family members. Adult games & bold themes are automatically filtered.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = joinCode,
-                            onValueChange = { joinCode = it.uppercase().take(12) },
-                            placeholder = { Text("Enter Family Code (FAM...)") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f).testTag("family_join_code_input"),
+                        Text(
+                            text = "Kid-safe rooms with up to 12 members via G Code.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        Button(
-                            onClick = {
-                                onJoinRoom(joinCode)
-                                joinCode = ""
-                            },
-                            enabled = !isBusy && joinCode.isNotBlank(),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.height(50.dp).testTag("family_join_button"),
-                        ) {
-                            Text("Join")
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = createName,
-                            onValueChange = { createName = it },
-                            placeholder = { Text("New Room Name (e.g. Home)") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f).testTag("family_create_name_input"),
-                        )
-                        OutlinedButton(
-                            onClick = {
-                                onCreateRoom(createName)
-                                createName = ""
-                            },
-                            enabled = !isBusy && createName.isNotBlank(),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.height(50.dp).testTag("family_create_button"),
-                        ) {
-                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Create")
-                        }
                     }
                 }
+                Button(
+                    onClick = { showCreateDialog = true },
+                    enabled = !isBusy,
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                    modifier = Modifier.minimumInteractiveComponentSize().testTag("family_new_room_button"),
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = "Create Family Room", modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("New")
+                }
             }
-        }
-
-        item {
-            Text(
-                text = "Your Family Rooms (${rooms.size})",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
         }
 
         if (rooms.isEmpty()) {
@@ -360,7 +312,7 @@ private fun FamilyLobbyView(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        text = "No Family Rooms yet. Create one above and share the FAM code with family members!",
+                        text = "No Family Rooms yet. Tap + New above to create a room and add members with their G Code.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(18.dp),
@@ -408,7 +360,7 @@ private fun FamilyLobbyView(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = "Code: ${room.roomCode} • ${room.memberUids.size}/12 members" +
+                                    text = "${room.memberUids.size}/12 members" +
                                         if (room.ownerUid == currentUserId) " • Host" else "",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -425,6 +377,106 @@ private fun FamilyLobbyView(
             }
         }
     }
+
+    if (showCreateDialog) {
+        var roomNameInput by remember { mutableStateOf("") }
+        var selectedFriends by remember { mutableStateOf<Set<Pair<String, String>>>(emptySet()) }
+        var gCodeDraft by remember { mutableStateOf("") }
+        var gCodeList by remember { mutableStateOf<List<String>>(emptyList()) }
+
+        AlertDialog(
+            onDismissRequest = { showCreateDialog = false },
+            icon = { Icon(Icons.Filled.FamilyRestroom, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            title = { Text("Create Family Room") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    OutlinedTextField(
+                        value = roomNameInput,
+                        onValueChange = { roomNameInput = it.take(50) },
+                        label = { Text("Room Name (e.g. Home)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("family_create_name_input"),
+                    )
+                    Text(
+                        text = "Add initial members (optional, or add inside room with +):",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = gCodeDraft,
+                            onValueChange = { gCodeDraft = it },
+                            label = { Text("G Code (@username)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f).testTag("family_create_gcode_input"),
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                val clean = gCodeDraft.trim()
+                                if (clean.isNotBlank() && clean !in gCodeList) {
+                                    gCodeList = gCodeList + clean
+                                }
+                                gCodeDraft = ""
+                            },
+                            enabled = gCodeDraft.isNotBlank(),
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = "Add G Code", modifier = Modifier.size(16.dp))
+                        }
+                    }
+                    if (gCodeList.isNotEmpty()) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            gCodeList.forEach { code ->
+                                FilterChip(
+                                    selected = true,
+                                    onClick = { gCodeList = gCodeList - code },
+                                    label = { Text(code) },
+                                    trailingIcon = { Icon(Icons.Filled.Close, contentDescription = "Remove", modifier = Modifier.size(14.dp)) },
+                                )
+                            }
+                        }
+                    }
+                    if (availableFriends.isNotEmpty()) {
+                        Text("Quick pick friends:", style = MaterialTheme.typography.labelMedium)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            availableFriends.forEach { pair ->
+                                val picked = pair in selectedFriends
+                                FilterChip(
+                                    selected = picked,
+                                    onClick = {
+                                        selectedFriends = if (picked) selectedFriends - pair else selectedFriends + pair
+                                    },
+                                    label = { Text(pair.second) },
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val pendingTyped = gCodeDraft.trim().takeIf { it.isNotBlank() }
+                        val allGCodes = if (pendingTyped != null && pendingTyped !in gCodeList) gCodeList + pendingTyped else gCodeList
+                        onCreateRoom(roomNameInput, selectedFriends.toList(), allGCodes)
+                        showCreateDialog = false
+                    },
+                    enabled = !isBusy && roomNameInput.isNotBlank(),
+                    modifier = Modifier.testTag("family_create_button"),
+                ) {
+                    Text("Create Room")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateDialog = false }) { Text("Cancel") }
+            },
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
@@ -433,10 +485,12 @@ private fun ActiveFamilyRoomView(
     room: FamilyRoom,
     uiData: FamilyUiData,
     currentUserId: String,
+    availableFriends: List<Pair<String, String>>,
     isBusy: Boolean,
     mediaBytesCache: Map<String, ByteArray>,
     loadingMediaIds: Set<String>,
     onBackToLobby: () -> Unit,
+    onAddMember: (String, String?) -> Unit,
     onLeaveRoom: () -> Unit,
     onPostBanner: (String) -> Unit,
     onSendMessage: (String, String, String) -> Unit,
@@ -459,10 +513,9 @@ private fun ActiveFamilyRoomView(
     onUpdateFamilyTheme: (CatalogTheme?, String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     var activeTab by remember { mutableStateOf(FamilyRoomTab.CHAT) }
     var showLeaveDialog by remember { mutableStateOf(false) }
+    var showAddMemberDialog by remember { mutableStateOf(false) }
 
     val safeThemes = remember(uiData.catalogThemes) {
         uiData.catalogThemes.filter { it.isAllowedInFamily() }
@@ -514,28 +567,24 @@ private fun ActiveFamilyRoomView(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = "${room.roomCode} • ${room.memberUids.size}/12 members",
+                                    text = "${room.memberUids.size}/12 members • Kid-safe room",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.clickable {
-                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                        cm.setPrimaryClip(ClipData.newPlainText("Family Code", room.roomCode))
-                                        onPostBanner("Copied Family Code ${room.roomCode}")
-                                    },
                                 )
                             }
                         }
 
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(
-                                onClick = {
-                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    cm.setPrimaryClip(ClipData.newPlainText("Family Code", room.roomCode))
-                                    onPostBanner("Copied Family Code ${room.roomCode}")
-                                },
-                                modifier = Modifier.minimumInteractiveComponentSize(),
+                                onClick = { showAddMemberDialog = true },
+                                enabled = !isBusy && room.memberUids.size < 12,
+                                modifier = Modifier.minimumInteractiveComponentSize().testTag("family_add_member_button"),
                             ) {
-                                Icon(Icons.Filled.ContentCopy, contentDescription = "Copy Family Code")
+                                Icon(
+                                    Icons.Filled.PersonAdd,
+                                    contentDescription = "Add family member",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
                             }
                             IconButton(
                                 onClick = { showLeaveDialog = true },
@@ -614,11 +663,73 @@ private fun ActiveFamilyRoomView(
                         room = room,
                         safeCatalogThemes = safeThemes,
                         currentUserId = currentUserId,
+                        onOpenAddMember = { showAddMemberDialog = true },
                         onSelectTheme = onUpdateFamilyTheme,
                     )
                 }
             }
         }
+    }
+
+    if (showAddMemberDialog) {
+        var gCodeInput by remember { mutableStateOf("") }
+        val inviteableFriends = remember(availableFriends, room.memberUids) {
+            availableFriends.filter { (uid, _) -> uid !in room.memberUids }
+        }
+        AlertDialog(
+            onDismissRequest = { showAddMemberDialog = false },
+            icon = { Icon(Icons.Filled.PersonAdd, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+            title = { Text("Add Family Member") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Enter a family member's G Code (@username) or Gmail:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = gCodeInput,
+                        onValueChange = { gCodeInput = it },
+                        label = { Text("G Code (@username) or Gmail") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("family_add_member_input"),
+                    )
+                    if (inviteableFriends.isNotEmpty()) {
+                        Text("Or tap a friend to add:", style = MaterialTheme.typography.labelMedium)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            inviteableFriends.forEach { (uid, name) ->
+                                FilterChip(
+                                    selected = false,
+                                    onClick = {
+                                        onAddMember(uid, name)
+                                        showAddMemberDialog = false
+                                    },
+                                    label = { Text("+ $name") },
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onAddMember(gCodeInput, null)
+                        showAddMemberDialog = false
+                    },
+                    enabled = !isBusy && gCodeInput.isNotBlank(),
+                    modifier = Modifier.testTag("family_add_member_confirm"),
+                ) {
+                    Text("Add Member")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddMemberDialog = false }) { Text("Cancel") }
+            },
+        )
     }
 
     if (showLeaveDialog) {
@@ -631,7 +742,7 @@ private fun ActiveFamilyRoomView(
                     if (isHost) {
                         "Closing \"${room.roomName}\" removes the room for all family members."
                     } else {
-                        "You can rejoin later with code ${room.roomCode}."
+                        "Ask any member to add your G Code again if you want to rejoin \"${room.roomName}\"."
                     }
                 )
             },
@@ -1627,6 +1738,7 @@ private fun FamilyThemeAndMembersPane(
     room: FamilyRoom,
     safeCatalogThemes: List<CatalogTheme>,
     currentUserId: String,
+    onOpenAddMember: () -> Unit,
     onSelectTheme: (CatalogTheme?, String) -> Unit,
 ) {
     Column(
@@ -1638,9 +1750,26 @@ private fun FamilyThemeAndMembersPane(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.94f)),
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Filled.Group, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Text("Family Members (${room.memberUids.size}/12)", style = MaterialTheme.typography.titleMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Filled.Group, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text("Family Members (${room.memberUids.size}/12)", style = MaterialTheme.typography.titleMedium)
+                    }
+                    if (room.memberUids.size < 12) {
+                        OutlinedButton(
+                            onClick = onOpenAddMember,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.testTag("family_pane_add_member_button"),
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Add")
+                        }
+                    }
                 }
                 room.memberUids.forEach { uid ->
                     val name = room.memberNames[uid] ?: "Family Member"

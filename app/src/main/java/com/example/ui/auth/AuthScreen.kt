@@ -12,29 +12,41 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
@@ -57,6 +69,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.credentials.ClearCredentialStateRequest
@@ -66,6 +80,8 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import com.example.R
+import com.example.crypto.RoomCrypto
+import com.example.data.FriendRepository
 import com.example.ui.theme.LocalRoomThemePreset
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -210,6 +226,9 @@ fun performSafeSignOut(
 
 @Composable
 fun AuthScreen(
+    localUsername: String = "",
+    localPasswordSalt: String = "",
+    localPasswordHash: String = "",
     onAuthSuccess: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -220,6 +239,10 @@ fun AuthScreen(
     var isAutoChecking by remember { mutableStateOf(true) }
     var isSigningIn by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    var usernameInput by remember(localUsername) { mutableStateOf(localUsername) }
+    var passwordInput by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         attemptAutoSignIn(
@@ -236,6 +259,60 @@ fun AuthScreen(
         )
     }
 
+    fun triggerGoogleSignIn() {
+        errorMessage = null
+        isSigningIn = true
+        onGoogleSignInClicked(
+            context = context,
+            credentialManager = credentialManager,
+            onAuthSuccess = {
+                isSigningIn = false
+                onAuthSuccess()
+            },
+            onAuthError = { msg ->
+                isSigningIn = false
+                errorMessage = msg
+            },
+            scope = scope,
+            onAuthCancelled = {
+                isSigningIn = false
+            },
+        )
+    }
+
+    fun triggerUsernamePasswordLogin() {
+        val cleanTypedUser = FriendRepository.normalizeUsername(usernameInput)
+        if (cleanTypedUser.isBlank() || passwordInput.isBlank()) {
+            errorMessage = "Enter your G Code (@username) and password."
+            return
+        }
+        if (localPasswordHash.isBlank() || localUsername.isBlank()) {
+            errorMessage = "First time on this device? Tap Continue with Google below to sign in and set your G Code."
+            return
+        }
+        val expectedUser = FriendRepository.normalizeUsername(localUsername)
+        val userMatches = cleanTypedUser == expectedUser
+        val passMatches = RoomCrypto.verifyAppPassword(passwordInput, localPasswordSalt, localPasswordHash)
+        if (!userMatches || !passMatches) {
+            errorMessage = "Incorrect G Code (@username) or App Password."
+            return
+        }
+        errorMessage = null
+        isSigningIn = true
+        attemptAutoSignIn(
+            context = context,
+            credentialManager = credentialManager,
+            onAuthSuccess = {
+                isSigningIn = false
+                onAuthSuccess()
+            },
+            onUnauthenticated = {
+                triggerGoogleSignIn()
+            },
+            scope = scope,
+        )
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -244,7 +321,8 @@ fun AuthScreen(
                     listOf(preset.ambientGlowTop, preset.background, preset.ambientGlowBottom)
                 )
             )
-            .safeDrawingPadding(),
+            .safeDrawingPadding()
+            .imePadding(),
         contentAlignment = Alignment.Center,
     ) {
         Column(
@@ -252,71 +330,31 @@ fun AuthScreen(
                 .widthIn(max = 520.dp)
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 28.dp),
+                .padding(horizontal = 24.dp, vertical = 22.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             SanctuaryEmblem(
                 primary = preset.primary,
                 secondary = preset.secondary,
-                modifier = Modifier.size(96.dp),
+                modifier = Modifier.size(78.dp),
             )
-            Spacer(Modifier.height(20.dp))
-            Text(
-                text = stringResource(R.string.app_name),
-                style = MaterialTheme.typography.displaySmall,
-                color = MaterialTheme.colorScheme.onBackground,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = stringResource(R.string.auth_tagline),
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
-
-            Spacer(Modifier.height(28.dp))
-
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(
-                        width = 1.dp,
-                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
-                        shape = RoundedCornerShape(24.dp),
-                    ),
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.88f)
-                ),
-            ) {
-                Column(
-                    modifier = Modifier.padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    FeatureRow(
-                        icon = Icons.Filled.Lock,
-                        tint = preset.primary,
-                        title = "End-to-End Encrypted Room",
-                        subtitle = "AES-256-GCM keys derived per epoch; instant reset rotates keys.",
-                    )
-                    FeatureRow(
-                        icon = Icons.Filled.Videocam,
-                        tint = preset.secondary,
-                        title = "Calls, Music & Games Inside One Room",
-                        subtitle = "Play games or share music together without leaving your room.",
-                    )
-                    FeatureRow(
-                        icon = Icons.Filled.MusicNote,
-                        tint = preset.tertiary,
-                        title = "Two-Member Shared Controls",
-                        subtitle = "Either member controls playback; video pauses smoothly for games.",
-                    )
-                }
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = stringResource(R.string.app_name),
+                    style = MaterialTheme.typography.headlineLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = stringResource(R.string.auth_tagline),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
             }
-
-            Spacer(Modifier.height(24.dp))
 
             if (errorMessage != null) {
                 Card(
@@ -326,7 +364,6 @@ fun AuthScreen(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 14.dp)
                         .testTag("auth_error_card"),
                 ) {
                     Text(
@@ -341,55 +378,151 @@ fun AuthScreen(
                 }
             }
 
-            Button(
-                onClick = {
-                    errorMessage = null
-                    isSigningIn = true
-                    onGoogleSignInClicked(
-                        context = context,
-                        credentialManager = credentialManager,
-                        onAuthSuccess = {
-                            isSigningIn = false
-                            onAuthSuccess()
-                        },
-                        onAuthError = { msg ->
-                            isSigningIn = false
-                            errorMessage = msg
-                        },
-                        scope = scope,
-                        onAuthCancelled = {
-                            isSigningIn = false
-                        },
-                    )
-                },
-                enabled = !isSigningIn && !isAutoChecking,
-                shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                ),
+            // Primary Login Card at Top: G Code (@username) + Password
+            Card(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(54.dp)
-                    .minimumInteractiveComponentSize()
-                    .testTag("google_sign_in_button"),
+                    .border(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(24.dp),
+                    ),
+                shape = RoundedCornerShape(24.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f)
+                ),
             ) {
-                if (isSigningIn || isAutoChecking) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(22.dp),
-                        color = MaterialTheme.colorScheme.onPrimary,
-                        strokeWidth = 2.dp,
-                    )
-                } else {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
                     Text(
-                        text = stringResource(R.string.auth_google_button),
+                        text = "Sign In with G Code",
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    OutlinedTextField(
+                        value = usernameInput,
+                        onValueChange = { usernameInput = it },
+                        label = { Text("G Code / @username") },
+                        placeholder = { Text("e.g. g_chat") },
+                        leadingIcon = { Icon(Icons.Filled.AlternateEmail, contentDescription = null) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("auth_username_input"),
+                    )
+                    OutlinedTextField(
+                        value = passwordInput,
+                        onValueChange = { passwordInput = it },
+                        label = { Text("App Password") },
+                        leadingIcon = { Icon(Icons.Filled.Lock, contentDescription = null) },
+                        trailingIcon = {
+                            IconButton(onClick = { showPassword = !showPassword }) {
+                                Icon(
+                                    imageVector = if (showPassword) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                                    contentDescription = "Toggle password visibility",
+                                )
+                            }
+                        },
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("auth_password_input"),
+                    )
+                    Button(
+                        onClick = { triggerUsernamePasswordLogin() },
+                        enabled = !isSigningIn && !isAutoChecking && usernameInput.isNotBlank() && passwordInput.isNotBlank(),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .minimumInteractiveComponentSize()
+                            .testTag("auth_login_button"),
+                    ) {
+                        if (isSigningIn || isAutoChecking) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                strokeWidth = 2.dp,
+                            )
+                        } else {
+                            Text(
+                                text = "Login",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                    ) {
+                        HorizontalDivider(modifier = Modifier.weight(1f))
+                        Text(
+                            text = "OR",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        HorizontalDivider(modifier = Modifier.weight(1f))
+                    }
+
+                    OutlinedButton(
+                        onClick = { triggerGoogleSignIn() },
+                        enabled = !isSigningIn && !isAutoChecking,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .minimumInteractiveComponentSize()
+                            .testTag("google_sign_in_button"),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.auth_google_button),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    Text(
+                        text = "First-time users: tap Continue with Google to verify & create your G Code.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth(),
                     )
                 }
             }
 
-            Spacer(Modifier.height(16.dp))
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
+                        shape = RoundedCornerShape(22.dp),
+                    ),
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.80f)
+                ),
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    FeatureRow(
+                        icon = Icons.Filled.Lock,
+                        tint = preset.primary,
+                        title = "Private, Normal & Family Rooms",
+                        subtitle = "One @username works everywhere — encrypted private rooms, normal chats & family spaces.",
+                    )
+                    FeatureRow(
+                        icon = Icons.Filled.Videocam,
+                        tint = preset.secondary,
+                        title = "Calls, Music & Games Inside",
+                        subtitle = "Play games or listen together inside your room without leaving.",
+                    )
+                }
+            }
 
             Text(
                 text = stringResource(R.string.auth_privacy_note),

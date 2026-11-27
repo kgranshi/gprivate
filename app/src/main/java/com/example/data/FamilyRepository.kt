@@ -100,7 +100,63 @@ class FamilyRepository(
         )
     }
 
-    suspend fun createFamilyRoom(roomName: String, myDisplayName: String): Result<FamilyRoom> {
+    suspend fun resolveUserIdentity(rawQuery: String): Result<Pair<String, String>> {
+        val query = rawQuery.trim()
+        return try {
+            requireUserId()
+            require(query.isNotBlank()) { "Enter a G Code (@username) or Gmail." }
+            val looksLikeEmail = query.contains("@") &&
+                !query.startsWith("@") &&
+                query.substringAfter("@").contains(".")
+            val targetUid: String
+            val targetName: String
+            if (looksLikeEmail) {
+                val hash = com.example.crypto.RoomCrypto.sha256Hex(query.lowercase())
+                val snap = db.collection("email_lookup").document(hash).get().await()
+                if (!snap.exists()) {
+                    return Result.failure(IllegalArgumentException("No account found with that Gmail."))
+                }
+                targetUid = snap.getString("userId").orEmpty()
+                targetName = snap.getString("displayName").orEmpty().ifBlank { "Family Member" }
+            } else {
+                val clean = FriendRepository.normalizeUsername(query)
+                val uSnap = if (clean.matches(FriendRepository.USERNAME_REGEX)) {
+                    db.collection("usernames").document(clean).get().await()
+                } else null
+                if (uSnap != null && uSnap.exists()) {
+                    targetUid = uSnap.getString("userId").orEmpty()
+                    targetName = uSnap.getString("displayName").orEmpty().ifBlank { "Family Member" }
+                } else {
+                    val code = query.removePrefix("@")
+                    require(code.matches(Regex("^[a-zA-Z0-9_.-]{3,32}$"))) {
+                        "Enter a valid G Code (@username) or Gmail."
+                    }
+                    val snap = db.collection("friend_codes").document(code).get().await()
+                        .let { if (it.exists()) it else db.collection("friend_codes").document(code.uppercase()).get().await() }
+                    if (!snap.exists()) {
+                        return Result.failure(IllegalArgumentException("No user found with G Code $code."))
+                    }
+                    targetUid = snap.getString("userId").orEmpty()
+                    targetName = snap.getString("displayName").orEmpty().ifBlank { "Family Member" }
+                }
+            }
+            if (targetUid.isBlank()) {
+                return Result.failure(IllegalStateException("Invalid user lookup record."))
+            }
+            Result.success(targetUid to targetName.trim().ifBlank { "Family Member" }.take(60))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun createFamilyRoom(
+        roomName: String,
+        myDisplayName: String,
+        initialMembers: List<Pair<String, String>> = emptyList(),
+        initialGCodeQueries: List<String> = emptyList(),
+    ): Result<FamilyRoom> {
         val cleanName = roomName.trim().ifBlank { "Family Room" }.take(50)
         val roomCode = generateFamilyCode()
         val path = "family_rooms/$roomCode"
@@ -118,8 +174,21 @@ class FamilyRepository(
                 updatedByName = safeMyName,
             )
             val game = GameState()
-            val members = listOf(uid)
-            val names = mapOf(uid to safeMyName)
+            val names = linkedMapOf(uid to safeMyName)
+            initialMembers.forEach { (mUid, mName) ->
+                if (mUid.isNotBlank() && mUid != uid && names.size < 12) {
+                    names[mUid] = mName.trim().ifBlank { "Family Member" }.take(60)
+                }
+            }
+            for (q in initialGCodeQueries) {
+                if (q.isNotBlank() && names.size < 12) {
+                    val resolved = resolveUserIdentity(q).getOrElse { return Result.failure(it) }
+                    if (resolved.first != uid) {
+                        names[resolved.first] = resolved.second
+                    }
+                }
+            }
+            val members = names.keys.toList()
             db.collection("family_rooms").document(roomCode).set(
                 mapOf(
                     "roomCode" to roomCode,
@@ -155,20 +224,77 @@ class FamilyRepository(
         }
     }
 
+    suspend fun addMemberByGCode(
+        room: FamilyRoom,
+        rawQueryOrUid: String,
+        knownDisplayName: String? = null,
+    ): Result<String> {
+        val path = "family_rooms/${room.roomCode}"
+        return try {
+            requireUserId()
+            val (targetUid, targetName) = if (!knownDisplayName.isNullOrBlank()) {
+                rawQueryOrUid.trim() to knownDisplayName.trim().ifBlank { "Family Member" }.take(60)
+            } else {
+                resolveUserIdentity(rawQueryOrUid).getOrElse { return Result.failure(it) }
+            }
+            if (targetUid in room.memberUids) {
+                return Result.failure(IllegalStateException("$targetName is already in this Family Room."))
+            }
+            val ref = db.collection("family_rooms").document(room.roomCode)
+            db.runTransaction { tx ->
+                val snap = tx.get(ref)
+                if (!snap.exists()) {
+                    throw IllegalArgumentException("Family Room no longer exists.")
+                }
+                val currentMembers = (snap.get("memberUids") as? List<*>)
+                    ?.filterIsInstance<String>()
+                    ?.toMutableList() ?: mutableListOf()
+                if (targetUid in currentMembers) {
+                    throw IllegalStateException("$targetName is already in this Family Room.")
+                }
+                if (currentMembers.size >= 12) {
+                    throw IllegalStateException("Family Room already has the maximum 12 members.")
+                }
+                currentMembers.add(targetUid)
+                val existingNames = (snap.get("memberNames") as? Map<*, *>)
+                    ?.entries
+                    ?.mapNotNull { (k, v) -> if (k is String && v is String) k to v else null }
+                    ?.toMap()
+                    ?.toMutableMap() ?: mutableMapOf()
+                existingNames[targetUid] = targetName
+
+                tx.update(
+                    ref,
+                    mapOf(
+                        "memberUids" to currentMembers,
+                        "memberNames" to existingNames,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                )
+            }.await()
+            Result.success(targetName)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun joinFamilyRoomByCode(rawCode: String, myDisplayName: String): Result<String> {
         val code = rawCode.trim().uppercase()
         val path = "family_rooms/$code"
         return try {
             val uid = requireUserId()
             require(code.matches(Regex("^FAM[A-Z0-9]{6}$"))) {
-                "Enter a valid Family Code (e.g. FAM123ABC)."
+                "Invalid Family Room reference."
             }
             val safeMyName = myDisplayName.trim().ifBlank { "Member" }.take(60)
             val ref = db.collection("family_rooms").document(code)
             db.runTransaction { tx ->
                 val snap = tx.get(ref)
                 if (!snap.exists()) {
-                    throw IllegalArgumentException("No Family Room found with code $code.")
+                    throw IllegalArgumentException("No Family Room found.")
                 }
                 val currentMembers = (snap.get("memberUids") as? List<*>)
                     ?.filterIsInstance<String>()

@@ -58,8 +58,12 @@ class FriendRepository(
             val normalizedEmail = email?.trim()?.lowercase().orEmpty().take(120)
             val userRef = db.collection("users").document(resolvedUid)
             val existingUser = userRef.get().await()
-            val friendCode = existingUser.getString("friendCode")
-                ?.takeIf { it.matches(Regex("^[A-Z0-9_-]{6,32}$")) }
+            val friendCode = existingUser.getString("username")
+                ?.trim()
+                ?.lowercase()
+                ?.takeIf { it.matches(USERNAME_REGEX) }
+                ?: existingUser.getString("friendCode")
+                    ?.takeIf { it.matches(Regex("^[a-zA-Z0-9_.-]{3,32}$")) }
                 ?: friendCodeForUid(resolvedUid)
 
             val persistedName = existingUser.getString("displayName")
@@ -181,12 +185,11 @@ class FriendRepository(
                 val userSnap = tx.get(userRef)
                 val claimSnap = tx.get(usernameRef)
                 if (claimSnap.exists() && claimSnap.getString("userId") != resolvedUid) {
-                    throw IllegalStateException("Username @$cleanUsername is already taken. Try another one.")
+                    throw IllegalStateException("G Code @$cleanUsername is already taken. Try another one.")
                 }
-                val code = userSnap.getString("friendCode")
-                    ?.takeIf { it.matches(Regex("^[A-Z0-9_-]{6,32}$")) }
-                    ?: friendCodeForUid(resolvedUid)
+                val code = cleanUsername
                 val oldUsername = userSnap.getString("username").orEmpty().trim().lowercase()
+                val oldFriendCode = userSnap.getString("friendCode").orEmpty().trim()
 
                 if (!userSnap.exists()) {
                     tx.set(
@@ -212,6 +215,7 @@ class FriendRepository(
                     val updates = mutableMapOf<String, Any>(
                         "displayName" to safeName,
                         "username" to cleanUsername,
+                        "friendCode" to code,
                         "ageVerified18Plus" to ageVerified18Plus,
                         "acceptedTerms" to true,
                         "onboardingCompleted" to true,
@@ -227,6 +231,9 @@ class FriendRepository(
 
                 if (oldUsername.isNotBlank() && oldUsername != cleanUsername) {
                     tx.delete(db.collection("usernames").document(oldUsername))
+                }
+                if (oldFriendCode.isNotBlank() && oldFriendCode != code && oldFriendCode.matches(Regex("^[a-zA-Z0-9_.-]{3,32}$"))) {
+                    tx.delete(db.collection("friend_codes").document(oldFriendCode))
                 }
                 tx.set(
                     usernameRef,
@@ -594,14 +601,14 @@ class FriendRepository(
         val query = rawQuery.trim()
         return try {
             val myUid = requireUserId()
-            require(query.isNotBlank()) { "Enter your friend's @username, Gmail, or Friend Code." }
+            require(query.isNotBlank()) { "Enter your friend's G Code (@username) or Gmail." }
 
             val targetUid: String
             val targetName: String
             val looksLikeEmail = query.contains("@") &&
                 !query.startsWith("@") &&
                 query.substringAfter("@").contains(".")
-            val looksLikeFriendCode = query.uppercase().matches(Regex("^G-[A-Z0-9]{6}$"))
+            val looksLikeLegacyCode = query.uppercase().matches(Regex("^G-[A-Z0-9]{6}$"))
 
             if (looksLikeEmail) {
                 val hash = RoomCrypto.sha256Hex(query.lowercase())
@@ -611,11 +618,11 @@ class FriendRepository(
                 }
                 targetUid = snap.getString("userId").orEmpty()
                 targetName = snap.getString("displayName").orEmpty().ifBlank { "Friend" }
-            } else if (looksLikeFriendCode) {
+            } else if (looksLikeLegacyCode) {
                 val code = query.uppercase()
                 val snap = db.collection("friend_codes").document(code).get().await()
                 if (!snap.exists()) {
-                    return Result.failure(IllegalArgumentException("No user found with Friend Code $code."))
+                    return Result.failure(IllegalArgumentException("No user found with G Code $code."))
                 }
                 targetUid = snap.getString("userId").orEmpty()
                 targetName = snap.getString("displayName").orEmpty().ifBlank { "Friend" }
@@ -627,25 +634,32 @@ class FriendRepository(
                         targetUid = uSnap.getString("userId").orEmpty()
                         targetName = uSnap.getString("displayName").orEmpty().ifBlank { "Friend" }
                     } else {
-                        val code = query.uppercase()
-                        val codeSnap = if (code.matches(Regex("^[A-Z0-9_-]{6,32}$"))) {
-                            db.collection("friend_codes").document(code).get().await()
+                        val fcSnap = db.collection("friend_codes").document(cleanUsername).get().await()
+                        val codeUpper = query.uppercase()
+                        val upperSnap = if (!fcSnap.exists() && codeUpper.matches(Regex("^[a-zA-Z0-9_.-]{3,32}$"))) {
+                            db.collection("friend_codes").document(codeUpper).get().await()
                         } else null
-                        if (codeSnap != null && codeSnap.exists()) {
-                            targetUid = codeSnap.getString("userId").orEmpty()
-                            targetName = codeSnap.getString("displayName").orEmpty().ifBlank { "Friend" }
+                        val resolvedSnap = when {
+                            fcSnap.exists() -> fcSnap
+                            upperSnap != null && upperSnap.exists() -> upperSnap
+                            else -> null
+                        }
+                        if (resolvedSnap != null) {
+                            targetUid = resolvedSnap.getString("userId").orEmpty()
+                            targetName = resolvedSnap.getString("displayName").orEmpty().ifBlank { "Friend" }
                         } else {
-                            return Result.failure(IllegalArgumentException("No user found with @$cleanUsername."))
+                            return Result.failure(IllegalArgumentException("No user found with G Code @$cleanUsername."))
                         }
                     }
                 } else {
-                    val code = query.uppercase()
-                    require(code.matches(Regex("^[A-Z0-9_-]{6,32}$"))) {
-                        "Enter a valid @username, Gmail, or Friend Code (e.g. G-XXXXXX)."
+                    val code = query.trim().removePrefix("@")
+                    require(code.matches(Regex("^[a-zA-Z0-9_.-]{3,32}$"))) {
+                        "Enter a valid G Code (@username) or Gmail."
                     }
                     val snap = db.collection("friend_codes").document(code).get().await()
+                        .let { if (it.exists()) it else db.collection("friend_codes").document(code.uppercase()).get().await() }
                     if (!snap.exists()) {
-                        return Result.failure(IllegalArgumentException("No user found with Friend Code $code."))
+                        return Result.failure(IllegalArgumentException("No user found with G Code $code."))
                     }
                     targetUid = snap.getString("userId").orEmpty()
                     targetName = snap.getString("displayName").orEmpty().ifBlank { "Friend" }

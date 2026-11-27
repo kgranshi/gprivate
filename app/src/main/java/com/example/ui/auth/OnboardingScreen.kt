@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -24,7 +25,6 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.FamilyRestroom
 import androidx.compose.material.icons.filled.GppGood
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
@@ -40,8 +40,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -82,7 +80,6 @@ fun OnboardingScreen(
     val preset = LocalRoomThemePreset.current
 
     var acceptedTerms by remember { mutableStateOf(false) }
-    var ageVerified18Plus by remember { mutableStateOf<Boolean?>(null) }
 
     var usernameInput by remember { mutableStateOf("") }
     var checkingUsername by remember { mutableStateOf(false) }
@@ -120,7 +117,6 @@ fun OnboardingScreen(
     val displayNameUnlocked = passwordValid
     val canSubmit = !isBusy &&
         acceptedTerms &&
-        ageVerified18Plus != null &&
         usernameSyntaxValid &&
         usernameAvailable == true &&
         passwordValid &&
@@ -134,7 +130,8 @@ fun OnboardingScreen(
                     listOf(preset.ambientGlowTop, preset.background, preset.ambientGlowBottom)
                 )
             )
-            .safeDrawingPadding(),
+            .safeDrawingPadding()
+            .imePadding(),
         contentAlignment = Alignment.Center,
     ) {
         Column(
@@ -153,6 +150,7 @@ fun OnboardingScreen(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.weight(1f),
                 ) {
                     Box(
                         modifier = Modifier
@@ -210,7 +208,7 @@ fun OnboardingScreen(
                 }
             }
 
-            // 1. Terms + 18+ Verification
+            // 1. Unified Community Terms & Room Rules Agreement
             Card(
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
@@ -220,12 +218,12 @@ fun OnboardingScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        text = "1. Community Terms & Age Check",
+                        text = "1. Terms & Room Rules",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Your real email is hidden from friends for privacy and visible only to you & the app administrator for safety, moderation, and support. Abusive accounts reported by users may be suspended.",
+                        text = "Room rules adapt automatically inside each space: Family Room stays kid-safe for everyone, Normal Chat follows community guidelines, and Private Room allows full freedom and clears all chat & media when you exit. Your real Gmail stays hidden from friends for privacy.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -239,97 +237,14 @@ fun OnboardingScreen(
                             modifier = Modifier.testTag("onboarding_terms_checkbox"),
                         )
                         Text(
-                            text = "I accept the G Chat Terms & Privacy Rules",
+                            text = "I accept the G Chat Terms, Privacy & Room Rules",
                             style = MaterialTheme.typography.bodyMedium,
                         )
-                    }
-
-                    Text(
-                        text = "Select your age group:",
-                        style = MaterialTheme.typography.labelLarge,
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Surface(
-                            onClick = { ageVerified18Plus = true },
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (ageVerified18Plus == true) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = if (ageVerified18Plus == true) {
-                                BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
-                            } else null,
-                            modifier = Modifier.weight(1f).testTag("onboarding_age_18plus"),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                RadioButton(selected = ageVerified18Plus == true, onClick = { ageVerified18Plus = true })
-                                Column {
-                                    Text("18+ Adult", style = MaterialTheme.typography.titleSmall)
-                                    Text(
-                                        "All rooms & Private",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                        }
-
-                        Surface(
-                            onClick = { ageVerified18Plus = false },
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (ageVerified18Plus == false) {
-                                MaterialTheme.colorScheme.secondaryContainer
-                            } else MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = if (ageVerified18Plus == false) {
-                                BorderStroke(1.5.dp, MaterialTheme.colorScheme.secondary)
-                            } else null,
-                            modifier = Modifier.weight(1f).testTag("onboarding_age_under18"),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                RadioButton(selected = ageVerified18Plus == false, onClick = { ageVerified18Plus = false })
-                                Column {
-                                    Text("Under 18", style = MaterialTheme.typography.titleSmall)
-                                    Text(
-                                        "Family & Safe Chat",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (ageVerified18Plus == false) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(
-                                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
-                                    RoundedCornerShape(12.dp),
-                                )
-                                .padding(10.dp),
-                        ) {
-                            Icon(Icons.Filled.FamilyRestroom, contentDescription = null)
-                            Text(
-                                text = "Kid-safe mode enabled: Family Room, Normal Chat & family-friendly games/themes will be available; Private 18+ rooms stay locked.",
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
                     }
                 }
             }
 
-            // 2. Unique Username
+            // 2. Unified G Code (@username)
             Card(
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
@@ -339,19 +254,19 @@ fun OnboardingScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
-                        text = "2. Choose Unique User ID (@username)",
+                        text = "2. Choose Your G Code (@username)",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Must be unique (3-24 lowercase letters, numbers, dots, or underscores). Friends can find you with this ID without seeing your Gmail.",
+                        text = "Your unique @username IS your G Code across Normal, Family & Private rooms (3-24 lowercase letters, numbers, dots, or underscores).",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     OutlinedTextField(
                         value = usernameInput,
                         onValueChange = { usernameInput = it.lowercase().filter { c -> c.isLetterOrDigit() || c == '.' || c == '_' } },
-                        label = { Text("Unique Username (e.g. gopal_01)") },
+                        label = { Text("G Code / Username (e.g. g_chat)") },
                         leadingIcon = { Icon(Icons.Filled.AlternateEmail, contentDescription = null) },
                         trailingIcon = {
                             when {
@@ -375,7 +290,7 @@ fun OnboardingScreen(
                         val helperText = when {
                             !usernameSyntaxValid -> "Use 3-24 characters (a-z, 0-9, . or _) and avoid reserved names."
                             checkingUsername -> "Checking availability..."
-                            usernameAvailable == true -> "@$normalizedUsername is available!"
+                            usernameAvailable == true -> "@$normalizedUsername is available as your G Code!"
                             usernameAvailable == false -> "@$normalizedUsername is already taken. Try another."
                             else -> ""
                         }
@@ -407,7 +322,7 @@ fun OnboardingScreen(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Your App auto-locks after 10 minutes of inactivity (changeable in Settings). Unlock anytime with Fingerprint OR your Username + App Password.",
+                        text = "Your App auto-locks after 10 minutes of inactivity (changeable in Settings). Unlock anytime with Fingerprint OR your G Code + App Password.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -459,7 +374,7 @@ fun OnboardingScreen(
                         label = {
                             Text(
                                 if (displayNameUnlocked) {
-                                    "Display Name (Shown to friends for privacy)"
+                                    "Display Name (e.g. G Chat Member)"
                                 } else {
                                     "Set & confirm password above to unlock Display Name"
                                 }
@@ -472,34 +387,53 @@ fun OnboardingScreen(
                 }
             }
 
-            Button(
-                onClick = {
-                    onCompleteOnboarding(
-                        displayNameInput.trim(),
-                        normalizedUsername,
-                        ageVerified18Plus == true,
-                        passwordInput,
-                    )
-                },
-                enabled = canSubmit,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(52.dp)
-                    .testTag("onboarding_submit_button"),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                if (isBusy) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(22.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                    )
-                } else {
+                OutlinedButton(
+                    onClick = onSignOut,
+                    enabled = !isBusy,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(52.dp)
+                        .testTag("onboarding_cancel_button"),
+                ) {
                     Text(
-                        text = "Finish & Enter G Chat",
+                        text = "Cancel",
                         style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
                     )
+                }
+                Button(
+                    onClick = {
+                        onCompleteOnboarding(
+                            displayNameInput.trim(),
+                            normalizedUsername,
+                            true,
+                            passwordInput,
+                        )
+                    },
+                    enabled = canSubmit,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .weight(1.4f)
+                        .height(52.dp)
+                        .testTag("onboarding_submit_button"),
+                ) {
+                    if (isBusy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(22.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                        )
+                    } else {
+                        Text(
+                            text = "Save & Enter",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                 }
             }
 

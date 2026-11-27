@@ -1,11 +1,15 @@
 package com.example.ui.friends
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -13,12 +17,15 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -29,14 +36,18 @@ import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.ChatBubble
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FamilyRestroom
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SupportAgent
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -82,6 +93,7 @@ import com.example.ui.room.RoomThemeBackdrop
 import com.example.ui.theme.LocalResolvedRoomTheme
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun FriendHubScreen(
     uiState: UiState<FriendHubUiData>,
@@ -118,14 +130,15 @@ fun FriendHubScreen(
     onSendFriendRequest: (String) -> Unit,
     onAcceptFriendRequest: (Friendship) -> Unit,
     onDeclineOrRemoveFriend: (Friendship) -> Unit,
+    onReportUser: (Friendship, String, String) -> Unit,
     onOpenFriendChat: (Friendship) -> Unit,
     onAcceptPrivateRoomInvite: (Friendship) -> Unit,
     onDeclinePrivateRoomInvite: (Friendship) -> Unit,
     onClearFamilyError: () -> Unit,
     onClearFamilyBanner: () -> Unit,
     onOpenFamilyRoom: (String?) -> Unit,
-    onCreateFamilyRoom: (String) -> Unit,
-    onJoinFamilyRoom: (String) -> Unit,
+    onCreateFamilyRoom: (String, List<Pair<String, String>>, List<String>) -> Unit,
+    onAddFamilyMember: (FamilyRoom, String, String?) -> Unit,
     onLeaveFamilyRoom: (FamilyRoom) -> Unit,
     onSendFamilyMessage: (FamilyRoom, String, String, String) -> Unit,
     onSendFamilyMedia: (FamilyRoom, String, ByteArray, String, Int, String, String) -> Unit,
@@ -152,6 +165,8 @@ fun FriendHubScreen(
     var searchInput by remember { mutableStateOf("") }
     var showProfileSettings by remember { mutableStateOf(false) }
     var hubTabIndex by remember { mutableIntStateOf(0) } // 0 = Friends, 1 = Family Room
+    var longPressedFriend by remember { mutableStateOf<Friendship?>(null) }
+    var reportingFriend by remember { mutableStateOf<Friendship?>(null) }
 
     LaunchedEffect(statusBanner) {
         statusBanner?.let {
@@ -175,14 +190,15 @@ fun FriendHubScreen(
 
         Scaffold(
             snackbarHost = { SnackbarHost(snackbarHostState) },
-            contentWindowInsets = WindowInsets.navigationBars,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
             containerColor = Color.Transparent,
         ) { innerPadding ->
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
-                    .statusBarsPadding(),
+                    .statusBarsPadding()
+                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime)),
             ) {
                 when (uiState) {
                     is UiState.Loading -> {
@@ -261,6 +277,7 @@ fun FriendHubScreen(
                                                     .weight(1f)
                                                     .clip(RoundedCornerShape(14.dp))
                                                     .clickable { showProfileSettings = true }
+                                                    .padding(vertical = 2.dp, horizontal = 2.dp)
                                                     .testTag("profile_header_button"),
                                             ) {
                                                 Box(contentAlignment = Alignment.BottomEnd) {
@@ -271,36 +288,54 @@ fun FriendHubScreen(
                                                     )
                                                     Box(
                                                         modifier = Modifier
-                                                            .size(13.dp)
-                                                            .background(
-                                                                if (data.myOnline) Color(0xFF34D399) else Color.Gray,
-                                                                CircleShape,
-                                                            )
-                                                            .border(2.dp, MaterialTheme.colorScheme.surfaceContainer, CircleShape)
-                                                    )
+                                                            .size(18.dp)
+                                                            .background(MaterialTheme.colorScheme.primaryContainer, CircleShape)
+                                                            .border(1.5.dp, MaterialTheme.colorScheme.surfaceContainer, CircleShape),
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Filled.Settings,
+                                                            contentDescription = "Profile & App Settings",
+                                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                            modifier = Modifier.size(11.dp),
+                                                        )
+                                                    }
                                                 }
                                                 Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = effectiveName,
-                                                        style = MaterialTheme.typography.titleMedium,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = MaterialTheme.colorScheme.onSurface,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                    ) {
+                                                        Text(
+                                                            text = effectiveName,
+                                                            style = MaterialTheme.typography.titleMedium,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = MaterialTheme.colorScheme.onSurface,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(8.dp)
+                                                                .background(
+                                                                    if (data.myOnline) Color(0xFF34D399) else Color.Gray,
+                                                                    CircleShape,
+                                                                )
+                                                        )
+                                                    }
                                                     Row(
                                                         verticalAlignment = Alignment.CenterVertically,
                                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                     ) {
                                                         if (!myProfile?.username.isNullOrBlank()) {
                                                             Text(
-                                                                text = "@${myProfile?.username}",
+                                                                text = "@${myProfile?.username} • Settings",
                                                                 style = MaterialTheme.typography.labelMedium,
                                                                 color = MaterialTheme.colorScheme.primary,
                                                             )
                                                         } else {
                                                             Text(
-                                                                text = "Tap to set photo & settings",
+                                                                text = "Tap for Profile & Settings",
                                                                 style = MaterialTheme.typography.labelSmall,
                                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                             )
@@ -324,37 +359,20 @@ fun FriendHubScreen(
                                                 }
                                             }
 
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                            ) {
-                                                if (data.isAdmin) {
-                                                    OutlinedButton(
-                                                        onClick = onOpenAdminPanel,
-                                                        shape = RoundedCornerShape(12.dp),
-                                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                                        modifier = Modifier.testTag("open_admin_panel_button"),
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = Icons.Filled.AdminPanelSettings,
-                                                            contentDescription = "Open Admin Panel",
-                                                            modifier = Modifier.size(16.dp),
-                                                        )
-                                                        Spacer(Modifier.size(4.dp))
-                                                        Text("Admin")
-                                                    }
-                                                }
-                                                IconButton(
-                                                    onClick = { showProfileSettings = true },
-                                                    modifier = Modifier
-                                                        .minimumInteractiveComponentSize()
-                                                        .testTag("privacy_shield_button"),
+                                            if (data.isAdmin) {
+                                                OutlinedButton(
+                                                    onClick = onOpenAdminPanel,
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                                    modifier = Modifier.testTag("open_admin_panel_button"),
                                                 ) {
                                                     Icon(
-                                                        imageVector = Icons.Filled.Settings,
-                                                        contentDescription = "Profile & App Settings",
-                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        imageVector = Icons.Filled.AdminPanelSettings,
+                                                        contentDescription = "Open Admin Panel",
+                                                        modifier = Modifier.size(16.dp),
                                                     )
+                                                    Spacer(Modifier.size(4.dp))
+                                                    Text("Admin")
                                                 }
                                             }
                                         }
@@ -386,14 +404,73 @@ fun FriendHubScreen(
                                                 modifier = Modifier.weight(1f).testTag("hub_tab_family"),
                                             )
                                         }
+
+                                        // Compact Add Friend search right in the top Header Bar when on Friends tab
+                                        if (hubTabIndex == 0) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            ) {
+                                                OutlinedTextField(
+                                                    value = searchInput,
+                                                    onValueChange = { searchInput = it },
+                                                    placeholder = {
+                                                        Text(
+                                                            text = "Add friend by G Code (@username) or Gmail",
+                                                            style = MaterialTheme.typography.bodySmall,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                    },
+                                                    leadingIcon = {
+                                                        Icon(
+                                                            imageVector = Icons.Filled.PersonAdd,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(16.dp),
+                                                        )
+                                                    },
+                                                    singleLine = true,
+                                                    textStyle = MaterialTheme.typography.bodySmall,
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    colors = OutlinedTextFieldDefaults.colors(
+                                                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f),
+                                                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.80f),
+                                                    ),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .testTag("add_friend_input"),
+                                                )
+                                                Button(
+                                                    onClick = {
+                                                        onSendFriendRequest(searchInput)
+                                                        searchInput = ""
+                                                    },
+                                                    enabled = !isBusy && searchInput.isNotBlank(),
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                                    modifier = Modifier
+                                                        .height(48.dp)
+                                                        .testTag("send_friend_request_button"),
+                                                ) {
+                                                    Text("Add", fontWeight = FontWeight.SemiBold)
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
 
                             if (hubTabIndex == 1) {
+                                val availableFamilyFriends = remember(acceptedFriends, currentUserId) {
+                                    acceptedFriends
+                                        .filter { !it.isAdminSupport }
+                                        .map { it.partnerUidFor(currentUserId) to it.partnerNameFor(currentUserId) }
+                                }
                                 FamilyRoomScreen(
                                     uiData = familyUiData,
                                     currentUserId = currentUserId,
+                                    availableFriends = availableFamilyFriends,
                                     isBusy = familyIsBusy,
                                     actionError = familyActionError,
                                     statusBanner = familyStatusBanner,
@@ -406,7 +483,7 @@ fun FriendHubScreen(
                                     },
                                     onOpenRoom = onOpenFamilyRoom,
                                     onCreateRoom = onCreateFamilyRoom,
-                                    onJoinRoom = onJoinFamilyRoom,
+                                    onAddMember = onAddFamilyMember,
                                     onLeaveRoom = onLeaveFamilyRoom,
                                     onSendMessage = onSendFamilyMessage,
                                     onSendMediaMessage = onSendFamilyMedia,
@@ -432,49 +509,6 @@ fun FriendHubScreen(
                                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
-                                    // Compact Single-Row Add Friend Search Bar (ONLY in Friends list)
-                                    item {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        ) {
-                                            OutlinedTextField(
-                                                value = searchInput,
-                                                onValueChange = { searchInput = it },
-                                                placeholder = { Text("Add @username, Gmail or G-code") },
-                                                leadingIcon = {
-                                                    Icon(
-                                                        imageVector = Icons.Filled.PersonAdd,
-                                                        contentDescription = null,
-                                                        modifier = Modifier.size(18.dp),
-                                                    )
-                                                },
-                                                singleLine = true,
-                                                shape = RoundedCornerShape(14.dp),
-                                                colors = OutlinedTextFieldDefaults.colors(
-                                                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f),
-                                                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.88f),
-                                                ),
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .testTag("add_friend_input"),
-                                            )
-                                            Button(
-                                                onClick = {
-                                                    onSendFriendRequest(searchInput)
-                                                    searchInput = ""
-                                                },
-                                                enabled = !isBusy && searchInput.isNotBlank(),
-                                                shape = RoundedCornerShape(14.dp),
-                                                modifier = Modifier
-                                                    .height(52.dp)
-                                                    .testTag("send_friend_request_button"),
-                                            ) {
-                                                Text("Add", fontWeight = FontWeight.SemiBold)
-                                            }
-                                        }
-                                    }
 
                                     // Incoming Private Room Invites Banner (18+ only)
                                     items(privateInvites, key = { "priv_${it.id}" }) { invite ->
@@ -653,7 +687,7 @@ fun FriendHubScreen(
                                                 modifier = Modifier.fillMaxWidth(),
                                             ) {
                                                 Text(
-                                                    text = "No friends yet. Enter a friend's @username, Gmail, or Friend Code above to connect.",
+                                                    text = "No friends yet. Enter a friend's G Code (@username) or Gmail in the top bar to connect.",
                                                     style = MaterialTheme.typography.bodyMedium,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                     modifier = Modifier.padding(18.dp),
@@ -689,7 +723,14 @@ fun FriendHubScreen(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .clip(RoundedCornerShape(18.dp))
-                                                    .clickable { onOpenFriendChat(friend) }
+                                                    .combinedClickable(
+                                                        onClick = { onOpenFriendChat(friend) },
+                                                        onLongClick = {
+                                                            if (!friend.isAdminSupport) {
+                                                                longPressedFriend = friend
+                                                            }
+                                                        },
+                                                    )
                                                     .testTag("friend_card_${friend.id}"),
                                             ) {
                                                 Row(
@@ -796,6 +837,101 @@ fun FriendHubScreen(
                                     }
                                 }
                             }
+                        }
+
+                        longPressedFriend?.let { friend ->
+                            val friendName = friend.partnerNameFor(currentUserId)
+                            AlertDialog(
+                                onDismissRequest = { longPressedFriend = null },
+                                title = { Text(friendName) },
+                                text = {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                longPressedFriend = null
+                                                reportingFriend = friend
+                                            },
+                                            modifier = Modifier.fillMaxWidth().testTag("friend_longpress_report"),
+                                        ) {
+                                            Icon(Icons.Filled.Flag, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(8.dp))
+                                            Text("Report User to Admin")
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                longPressedFriend = null
+                                                onDeclineOrRemoveFriend(friend)
+                                            },
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                            modifier = Modifier.fillMaxWidth().testTag("friend_longpress_remove"),
+                                        ) {
+                                            Icon(Icons.Filled.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Spacer(Modifier.width(8.dp))
+                                            Text("Remove Friend")
+                                        }
+                                    }
+                                },
+                                confirmButton = {},
+                                dismissButton = {
+                                    TextButton(onClick = { longPressedFriend = null }) { Text("Close") }
+                                },
+                            )
+                        }
+
+                        reportingFriend?.let { friend ->
+                            val friendName = friend.partnerNameFor(currentUserId)
+                            var selectedReason by remember(friend.id) { mutableStateOf("Spam") }
+                            var details by remember(friend.id) { mutableStateOf("") }
+                            AlertDialog(
+                                onDismissRequest = { reportingFriend = null },
+                                icon = { Icon(Icons.Filled.Flag, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+                                title = { Text("Report $friendName") },
+                                text = {
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Text(
+                                            text = "Reports go directly to the app Admin for review.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            listOf("Spam", "Harassment", "Inappropriate Content", "Fake Account").forEach { reason ->
+                                                FilterChip(
+                                                    selected = selectedReason == reason,
+                                                    onClick = { selectedReason = reason },
+                                                    label = { Text(reason) },
+                                                )
+                                            }
+                                        }
+                                        OutlinedTextField(
+                                            value = details,
+                                            onValueChange = { details = it.take(300) },
+                                            label = { Text("Extra details (optional)") },
+                                            maxLines = 3,
+                                            modifier = Modifier.fillMaxWidth(),
+                                        )
+                                    }
+                                },
+                                confirmButton = {
+                                    Button(
+                                        onClick = {
+                                            onReportUser(friend, selectedReason, details)
+                                            reportingFriend = null
+                                        },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = MaterialTheme.colorScheme.error,
+                                            contentColor = MaterialTheme.colorScheme.onError,
+                                        ),
+                                    ) {
+                                        Text("Submit Report")
+                                    }
+                                },
+                                dismissButton = {
+                                    TextButton(onClick = { reportingFriend = null }) { Text("Cancel") }
+                                },
+                            )
                         }
 
                         if (showProfileSettings) {

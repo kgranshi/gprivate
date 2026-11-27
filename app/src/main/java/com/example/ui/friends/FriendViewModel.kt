@@ -401,6 +401,10 @@ class FriendViewModel(
                 profile to supportAdmin
             }.collectLatest { (profile, supportAdmin) ->
                 if (profile != null) {
+                    val unifiedCode = profile.username.ifBlank { profile.friendCode }
+                    if (unifiedCode.isNotBlank()) {
+                        _myFriendCode.value = unifiedCode
+                    }
                     if (profile.username.isNotBlank() && profile.passwordHash.isNotBlank()) {
                         privacyStore.saveLocalVaultCredentials(
                             username = profile.username,

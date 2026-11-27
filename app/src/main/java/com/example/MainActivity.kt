@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
@@ -269,6 +270,9 @@ private fun AppContent() {
     if (user == null) {
         forceSecurePrivateMode = false
         AuthScreen(
+            localUsername = localUsername,
+            localPasswordSalt = localPasswordSalt,
+            localPasswordHash = localPasswordHash,
             onAuthSuccess = {
                 markUnlocked()
                 currentUser = Firebase.auth.currentUser
@@ -639,9 +643,6 @@ private fun AppContent() {
                                     onDeleteSelectedMessages = { msgs ->
                                         friendViewModel.deleteOwnFriendMessages(selectedFriendship.id, msgs)
                                     },
-                                    onReportUser = { reason, details ->
-                                        friendViewModel.submitUserReport(selectedFriendship, reason, details)
-                                    },
                                     onPostLocalBanner = friendViewModel::postStatusBanner,
                                     onStartVoiceCall = { friendViewModel.startFriendCall(selectedFriendship, "VOICE") },
                                     onStartVideoCall = { friendViewModel.startFriendCall(selectedFriendship, "VIDEO") },
@@ -700,6 +701,7 @@ private fun AppContent() {
                                     onSendFriendRequest = friendViewModel::sendFriendRequest,
                                     onAcceptFriendRequest = friendViewModel::acceptFriendRequest,
                                     onDeclineOrRemoveFriend = friendViewModel::declineOrRemoveFriend,
+                                    onReportUser = friendViewModel::submitUserReport,
                                     onOpenFriendChat = { friend -> friendViewModel.openFriendChat(friend.id) },
                                     onAcceptPrivateRoomInvite = friendViewModel::acceptPrivateRoomInvite,
                                     onDeclinePrivateRoomInvite = friendViewModel::declineOrCancelPrivateInvite,
@@ -707,7 +709,7 @@ private fun AppContent() {
                                     onClearFamilyBanner = familyViewModel::clearBanner,
                                     onOpenFamilyRoom = familyViewModel::openFamilyRoom,
                                     onCreateFamilyRoom = familyViewModel::createFamilyRoom,
-                                    onJoinFamilyRoom = familyViewModel::joinFamilyRoom,
+                                    onAddFamilyMember = familyViewModel::addMemberToRoom,
                                     onLeaveFamilyRoom = familyViewModel::leaveFamilyRoom,
                                     onSendFamilyMessage = familyViewModel::sendFamilyMessage,
                                     onSendFamilyMedia = familyViewModel::sendFamilyMediaMessage,
@@ -761,6 +763,7 @@ private fun BiometricAndPasswordLockScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .safeDrawingPadding()
+            .imePadding()
             .padding(24.dp),
         contentAlignment = Alignment.Center,
     ) {

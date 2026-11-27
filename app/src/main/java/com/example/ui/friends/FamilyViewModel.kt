@@ -163,15 +163,44 @@ class FamilyViewModel(
         }
     }
 
-    fun createFamilyRoom(roomName: String) {
+    fun createFamilyRoom(
+        roomName: String,
+        initialMembers: List<Pair<String, String>> = emptyList(),
+        initialGCodeQueries: List<String> = emptyList(),
+    ) {
         viewModelScope.launch {
             _isBusy.value = true
-            repository.createFamilyRoom(roomName, activeDisplayName)
+            repository.createFamilyRoom(
+                roomName = roomName,
+                myDisplayName = activeDisplayName,
+                initialMembers = initialMembers,
+                initialGCodeQueries = initialGCodeQueries,
+            )
                 .onSuccess { created ->
                     _selectedFamilyId.value = created.roomCode
-                    _statusBanner.value = "Family Room created! Share code ${created.roomCode} with family."
+                    _statusBanner.value = "Family Room \"${created.roomName}\" created!"
                 }
                 .onFailure { _actionError.value = it.localizedMessage ?: "Failed to create Family Room." }
+            _isBusy.value = false
+        }
+    }
+
+    fun addMemberToRoom(
+        room: FamilyRoom,
+        rawQueryOrUid: String,
+        knownDisplayName: String? = null,
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.addMemberByGCode(
+                room = room,
+                rawQueryOrUid = rawQueryOrUid,
+                knownDisplayName = knownDisplayName,
+            )
+                .onSuccess { addedName ->
+                    _statusBanner.value = "$addedName added to ${room.roomName}!"
+                }
+                .onFailure { _actionError.value = it.localizedMessage ?: "Could not add member to Family Room." }
             _isBusy.value = false
         }
     }
@@ -182,7 +211,7 @@ class FamilyViewModel(
             repository.joinFamilyRoomByCode(code, activeDisplayName)
                 .onSuccess { joinedCode ->
                     _selectedFamilyId.value = joinedCode
-                    _statusBanner.value = "Joined Family Room $joinedCode."
+                    _statusBanner.value = "Joined Family Room."
                 }
                 .onFailure { _actionError.value = it.localizedMessage ?: "Could not join Family Room." }
             _isBusy.value = false

@@ -56,6 +56,10 @@ service cloud.firestore {
       return u is string && u.matches('^[a-z0-9_.]{3,24}$');
     }
 
+    function isValidFriendCode(c) {
+      return c is string && c.size() >= 3 && c.size() <= 32 && c.matches('^[a-zA-Z0-9_.\\-]+$');
+    }
+
     function isHexColor(c) {
       return c is string && c.matches('^#[0-9A-Fa-f]{6}$');
     }
@@ -85,7 +89,7 @@ service cloud.firestore {
              data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
              (!('username' in data) || (data.username is string && (data.username == '' || isValidUsername(data.username)))) &&
              (!('email' in data) || (data.email is string && data.email.size() <= 120)) &&
-             data.friendCode is string && data.friendCode.size() >= 6 && data.friendCode.size() <= 32 &&
+             isValidFriendCode(data.friendCode) &&
              (!('ageVerified18Plus' in data) || data.ageVerified18Plus is bool) &&
              (!('acceptedTerms' in data) || data.acceptedTerms is bool) &&
              (!('onboardingCompleted' in data) || data.onboardingCompleted is bool) &&
@@ -106,7 +110,7 @@ service cloud.firestore {
              data.username == username &&
              data.userId is string && data.userId == request.auth.uid &&
              data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
-             data.friendCode is string && data.friendCode.size() >= 6 && data.friendCode.size() <= 32 &&
+             isValidFriendCode(data.friendCode) &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
@@ -190,7 +194,7 @@ service cloud.firestore {
              data.emailHash == emailHash &&
              data.userId is string && data.userId == request.auth.uid &&
              data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
-             data.friendCode is string && data.friendCode.size() >= 6 && data.friendCode.size() <= 32 &&
+             isValidFriendCode(data.friendCode) &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
@@ -735,13 +739,13 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidHash(emailHash) && (existing().userId == request.auth.uid || isAdmin());
     }
 
-    // Exact-match friend code lookup (non-enumerable)
+    // Exact-match G Code / friend code lookup (non-enumerable)
     match /friend_codes/{friendCode} {
-      allow get: if isSignedIn() && isValidRoomId(friendCode);
+      allow get: if isSignedIn() && isValidFriendCode(friendCode);
       allow list: if false;
-      allow create: if isSignedIn() && isValidRoomId(friendCode) && isValidFriendCodeLookup(incoming(), friendCode);
-      allow update: if isSignedIn() && isValidRoomId(friendCode) && existing().userId == request.auth.uid && isValidFriendCodeLookup(incoming(), friendCode);
-      allow delete: if isSignedIn() && isValidRoomId(friendCode) && (existing().userId == request.auth.uid || isAdmin());
+      allow create: if isSignedIn() && isValidFriendCode(friendCode) && isValidFriendCodeLookup(incoming(), friendCode);
+      allow update: if isSignedIn() && isValidFriendCode(friendCode) && existing().userId == request.auth.uid && isValidFriendCodeLookup(incoming(), friendCode);
+      allow delete: if isSignedIn() && isValidFriendCode(friendCode) && (existing().userId == request.auth.uid || isAdmin());
     }
 
     // Friend-only presence status (online + avatar + activityStatus + mood + typing indicator)
@@ -1026,8 +1030,9 @@ service cloud.firestore {
                        isNotBanned() &&
                        isValidFamilyId(familyId) &&
                        incoming().ownerUid == request.auth.uid &&
-                       incoming().memberUids.size() == 1 &&
-                       incoming().memberUids[0] == request.auth.uid &&
+                       incoming().memberUids.size() >= 1 &&
+                       incoming().memberUids.size() <= 12 &&
+                       request.auth.uid in incoming().memberUids &&
                        isValidFamilyRoom(incoming(), familyId);
 
       allow update: if isSignedIn() &&
@@ -1047,6 +1052,13 @@ service cloud.firestore {
                                !(request.auth.uid in incoming().memberUids) &&
                                existing().memberUids.hasAll(incoming().memberUids) &&
                                incoming().memberUids.size() == existing().memberUids.size() - 1
+                             ) ||
+                             (
+                               incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberNames', 'updatedAt']) &&
+                               existing().memberUids.size() < 12 &&
+                               incoming().memberUids.hasAll(existing().memberUids) &&
+                               incoming().memberUids.size() == existing().memberUids.size() + 1 &&
+                               incoming().memberUids.size() <= 12
                              )
                            )
                          ) ||

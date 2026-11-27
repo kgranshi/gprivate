@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -202,6 +203,7 @@ fun ProfileSettingsDialog(
             tonalElevation = 6.dp,
             modifier = Modifier
                 .fillMaxWidth()
+                .imePadding()
                 .padding(horizontal = 16.dp, vertical = 20.dp)
                 .heightIn(max = 760.dp),
         ) {
@@ -311,7 +313,8 @@ fun ProfileSettingsDialog(
                                 }
                             }
 
-                            // Moved Copy Friend Code here from header!
+                            // Unified G Code (@username)
+                            val unifiedGCode = profile?.username?.takeIf { it.isNotBlank() }?.let { "@$it" } ?: myFriendCode
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainer,
@@ -326,20 +329,20 @@ fun ProfileSettingsDialog(
                                 ) {
                                     Column {
                                         Text(
-                                            text = "My Friend Code",
+                                            text = "My G Code (@username)",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
                                         Text(
-                                            text = myFriendCode,
+                                            text = unifiedGCode,
                                             style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.Bold,
                                         )
                                     }
                                     OutlinedButton(
                                         onClick = {
-                                            clipboard.setText(AnnotatedString(myFriendCode))
-                                            onPostBanner("Copied Friend Code $myFriendCode")
+                                            clipboard.setText(AnnotatedString(unifiedGCode))
+                                            onPostBanner("Copied G Code $unifiedGCode")
                                         },
                                         modifier = Modifier.testTag("settings_copy_code_button"),
                                     ) {
