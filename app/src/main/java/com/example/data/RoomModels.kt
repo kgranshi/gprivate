@@ -4,6 +4,7 @@ import androidx.annotation.Keep
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.PropertyName
 import com.google.firebase.firestore.ServerTimestamp
 
 @Keep
@@ -119,6 +120,8 @@ data class CatalogTheme(
     val wallpaperUrl: String = "",
     val ambientEffect: String = "SPARKLES", // NONE, SPARKLES, FESTIVAL_LIGHTS, HEARTS, SNOW
     val audienceScope: String = "BOTH", // BOTH, FAMILY_ONLY, PRIVATE_ADULT
+    @get:PropertyName("isDark")
+    @field:PropertyName("isDark")
     val isDark: Boolean = true,
     val bgHex: String = "#0B0D14",
     val bgGlowHex: String = "#1B1E36",
@@ -259,6 +262,8 @@ data class Friendship(
     val recipientUid: String = "",
     val recipientName: String = "",
     val status: String = "PENDING", // PENDING, ACCEPTED
+    @get:PropertyName("isAdminSupport")
+    @field:PropertyName("isAdminSupport")
     val isAdminSupport: Boolean = false,
     val call: CallState = CallState(),
     val privateInviteStatus: String = "NONE", // NONE, PENDING, ACTIVE
@@ -479,6 +484,21 @@ data class WebRtcIceConfig(
     val turnCredential: String = "",
     val meteredApiUrl: String = "",
     val usePublicOpenRelay: Boolean = true,
+    val updatedByUid: String = "",
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class AppUpdateConfig(
+    @DocumentId val id: String = "",
+    val configId: String = "app_update",
+    val latestVersionCode: Long = 1L,
+    val latestVersionName: String = "1.0",
+    val releaseNotes: String = "",
+    val updateUrl: String = "",
+    val githubRepo: String = "",
+    val forceUpdate: Boolean = false,
     val updatedByUid: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null,
 )

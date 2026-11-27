@@ -87,6 +87,7 @@ import com.example.data.CatalogTrack
 import com.example.data.FamilyMessage
 import com.example.data.FamilyRoom
 import com.example.data.Friendship
+import com.example.data.ResolvedAppUpdate
 import com.example.data.UiState
 import com.example.data.UserPresence
 import com.example.ui.room.RoomThemeBackdrop
@@ -113,12 +114,16 @@ fun FriendHubScreen(
     typingIndicatorEnabled: Boolean,
     moodSharingEnabled: Boolean,
     myMoodStatus: String,
+    availableAppUpdate: ResolvedAppUpdate?,
+    checkingAppUpdate: Boolean,
+    updateCheckMessage: String?,
     isBusy: Boolean,
     actionError: String?,
     statusBanner: String?,
     onClearError: () -> Unit,
     onClearBanner: () -> Unit,
     onPostLocalBanner: (String) -> Unit,
+    onCheckForUpdates: () -> Unit,
     onSaveProfile: (String, String, String, String?) -> Unit,
     onToggleScreenShield: (Boolean) -> Unit,
     onSelectAutoLockTimeout: (Int) -> Unit,
@@ -947,6 +952,9 @@ fun FriendHubScreen(
                                 moodSharingEnabled = moodSharingEnabled,
                                 selectedAppThemeId = selectedAppThemeId,
                                 catalogThemes = catalogThemes,
+                                availableAppUpdate = availableAppUpdate,
+                                checkingAppUpdate = checkingAppUpdate,
+                                updateCheckMessage = updateCheckMessage,
                                 isBusy = isBusy,
                                 onDismiss = { showProfileSettings = false },
                                 onSaveProfile = onSaveProfile,
@@ -956,6 +964,7 @@ fun FriendHubScreen(
                                 onToggleTypingIndicator = onToggleTypingIndicator,
                                 onToggleMoodSharing = onToggleMoodSharing,
                                 onSelectAppTheme = onSelectAppTheme,
+                                onCheckForUpdates = onCheckForUpdates,
                                 onPostBanner = onPostLocalBanner,
                                 onOpenAdminPanel = onOpenAdminPanel,
                                 onSignOut = onSignOut,

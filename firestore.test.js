@@ -1153,5 +1153,170 @@ test("User moderation reports, catalog audienceScope, custom private wallpaper, 
   );
 });
 
+test("New user registration, onboarding transaction, and app_config/app_update security rules", async () => {
+  const adminDb = testEnv
+    .authenticatedContext("admin_uid_001", {
+      email: "koiralagopalpd@gmail.com",
+      email_verified: true,
+    })
+    .firestore();
+  const newUserUid = "new_user_uid_999";
+  const newUserDb = testEnv.authenticatedContext(newUserUid, {
+    email: "newuser@example.com",
+    email_verified: true,
+  }).firestore();
+  const otherDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  // 1. New user registerDirectory writes users/{uid}, friend_codes/G-NEW001, email_lookup/{hash}
+  const emailHash = "c5f8d0e5b1a8e43b8c6b9a2f7f103d14a9e6c4b2d8f0a123456789abcdef0123";
+  await assertSucceeds(
+    newUserDb.collection("users").doc(newUserUid).set({
+      userId: newUserUid,
+      displayName: "New Member",
+      username: "",
+      email: "newuser@example.com",
+      friendCode: "G-NEW001",
+      ageVerified18Plus: true,
+      acceptedTerms: false,
+      onboardingCompleted: false,
+      avatarBase64: "",
+      passwordSalt: "",
+      passwordHash: "",
+      privatePresenceMode: "BUSY",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    newUserDb.collection("friend_codes").doc("G-NEW001").set({
+      friendCode: "G-NEW001",
+      userId: newUserUid,
+      displayName: "New Member",
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    newUserDb.collection("email_lookup").doc(emailHash).set({
+      emailHash,
+      userId: newUserUid,
+      displayName: "New Member",
+      friendCode: "G-NEW001",
+      updatedAt: now,
+    })
+  );
+
+  // 2. isUsernameAvailable check on /usernames/{clean} succeeds for signed-in new user
+  await assertSucceeds(newUserDb.collection("usernames").doc("nepal_hero").get());
+
+  // 3. completeOnboardingProfile updates users/{uid}, removes G-NEW001, claims usernames & friend_codes
+  const passSalt = "0123456789abcdef0123456789abcdef";
+  const passHash = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  await assertSucceeds(
+    newUserDb.collection("users").doc(newUserUid).update({
+      displayName: "Nepal Hero",
+      username: "nepal_hero",
+      friendCode: "nepal_hero",
+      ageVerified18Plus: true,
+      acceptedTerms: true,
+      onboardingCompleted: true,
+      passwordSalt: passSalt,
+      passwordHash: passHash,
+      email: "newuser@example.com",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertSucceeds(newUserDb.collection("friend_codes").doc("G-NEW001").delete());
+  await assertSucceeds(
+    newUserDb.collection("usernames").doc("nepal_hero").set({
+      username: "nepal_hero",
+      userId: newUserUid,
+      displayName: "Nepal Hero",
+      friendCode: "nepal_hero",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+  await assertSucceeds(
+    newUserDb.collection("friend_codes").doc("nepal_hero").set({
+      friendCode: "nepal_hero",
+      userId: newUserUid,
+      displayName: "Nepal Hero",
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Presence write by new user succeeds
+  await assertSucceeds(
+    newUserDb.collection("presence").doc(newUserUid).set({
+      userId: newUserUid,
+      displayName: "Nepal Hero",
+      username: "nepal_hero",
+      avatarBase64: "",
+      activityStatus: "",
+      online: true,
+      lastSeenMs: Date.now(),
+      friendUids: [],
+      mood: "",
+      typingToId: "",
+      typingAtMs: 0,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Another user CANNOT overwrite new user's email_lookup or username
+  await assertFails(
+    otherDb.collection("email_lookup").doc(emailHash).set({
+      emailHash,
+      userId: BOB_UID,
+      displayName: "Bob",
+      friendCode: "bob",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // 4. app_config/app_update: Admin publishes, rejects http:// URLs, non-admin can read, cannot write
+  await assertFails(
+    adminDb.collection("app_config").doc("app_update").set({
+      configId: "app_update",
+      latestVersionCode: 2,
+      latestVersionName: "1.1",
+      releaseNotes: "Unsafe HTTP link",
+      updateUrl: "http://example.com/app.apk",
+      githubRepo: "owner/repo",
+      forceUpdate: false,
+      updatedByUid: "admin_uid_001",
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("app_config").doc("app_update").set({
+      configId: "app_update",
+      latestVersionCode: 3,
+      latestVersionName: "1.2",
+      releaseNotes: "New user signup fix & in-app update prompt.",
+      updateUrl: "https://github.com/owner/repo/releases/latest",
+      githubRepo: "owner/repo",
+      forceUpdate: false,
+      updatedByUid: "admin_uid_001",
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(newUserDb.collection("app_config").doc("app_update").get());
+  await assertFails(
+    newUserDb.collection("app_config").doc("app_update").set({
+      configId: "app_update",
+      latestVersionCode: 99,
+      latestVersionName: "9.9",
+      releaseNotes: "Spoof",
+      updateUrl: "https://evil.example.com",
+      githubRepo: "",
+      forceUpdate: true,
+      updatedByUid: newUserUid,
+      updatedAt: now,
+    })
+  );
+});
+
+
 
 

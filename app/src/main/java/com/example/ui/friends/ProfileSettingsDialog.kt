@@ -1,5 +1,7 @@
 package com.example.ui.friends
 
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -36,9 +38,11 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -73,7 +77,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.BuildConfig
 import com.example.data.CatalogTheme
+import com.example.data.ResolvedAppUpdate
 import com.example.data.UserProfile
 import com.example.media.ChatMediaHelper
 import com.example.ui.theme.RoomThemePreset
@@ -131,6 +137,9 @@ fun ProfileSettingsDialog(
     moodSharingEnabled: Boolean,
     selectedAppThemeId: String,
     catalogThemes: List<CatalogTheme>,
+    availableAppUpdate: ResolvedAppUpdate?,
+    checkingAppUpdate: Boolean,
+    updateCheckMessage: String?,
     isBusy: Boolean,
     onDismiss: () -> Unit,
     onSaveProfile: (
@@ -145,6 +154,7 @@ fun ProfileSettingsDialog(
     onToggleTypingIndicator: (Boolean) -> Unit,
     onToggleMoodSharing: (Boolean) -> Unit,
     onSelectAppTheme: (String) -> Unit,
+    onCheckForUpdates: () -> Unit,
     onPostBanner: (String) -> Unit,
     onOpenAdminPanel: () -> Unit,
     onSignOut: () -> Unit,
@@ -552,6 +562,81 @@ fun ProfileSettingsDialog(
                                         onClick = { onSelectAppTheme(theme.themeId) },
                                         label = { Text("${theme.name} (${theme.seasonTag})") },
                                     )
+                                }
+                            }
+                        }
+                    }
+
+                    // App Version & In-App Update Check
+                    Card(
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Filled.SystemUpdate, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("App Updates & Version", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            }
+                            Text(
+                                text = "Installed: v${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            val updateReady = availableAppUpdate != null && availableAppUpdate.hasUpdate
+                            if (updateReady && availableAppUpdate != null) {
+                                Text(
+                                    text = "Update available: v${availableAppUpdate.latestVersionName} (Build ${availableAppUpdate.latestVersionCode})",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                if (availableAppUpdate.releaseNotes.isNotBlank()) {
+                                    Text(
+                                        text = availableAppUpdate.releaseNotes,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            } else if (!updateCheckMessage.isNullOrBlank()) {
+                                Text(
+                                    text = updateCheckMessage,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = onCheckForUpdates,
+                                    enabled = !checkingAppUpdate,
+                                    modifier = Modifier.weight(1f).testTag("settings_check_updates_button"),
+                                ) {
+                                    if (checkingAppUpdate) {
+                                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                        Spacer(Modifier.width(6.dp))
+                                    }
+                                    Text(if (checkingAppUpdate) "Checking..." else "Check Updates")
+                                }
+                                if (updateReady && availableAppUpdate != null && availableAppUpdate.updateUrl.startsWith("https://")) {
+                                    Button(
+                                        onClick = {
+                                            runCatching {
+                                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(availableAppUpdate.updateUrl))
+                                                context.startActivity(intent)
+                                            }.onFailure {
+                                                onPostBanner("Could not open update link.")
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f).testTag("settings_update_now_button"),
+                                    ) {
+                                        Text("Update Now")
+                                    }
                                 }
                             }
                         }

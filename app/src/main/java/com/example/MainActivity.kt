@@ -2,6 +2,8 @@ package com.example
 
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.compose.setContent
@@ -30,8 +32,10 @@ import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -61,6 +65,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -369,6 +374,7 @@ private fun AppContent() {
             var showAdminPanel by remember { mutableStateOf(false) }
             val autoEnterRoomId by friendViewModel.autoEnterRoomId.collectAsStateWithLifecycle()
             val myProfile by friendViewModel.myProfile.collectAsStateWithLifecycle()
+            val profileResolved by friendViewModel.profileResolved.collectAsStateWithLifecycle()
             val friendUiState by friendViewModel.uiState.collectAsStateWithLifecycle()
             val catalogThemes by friendViewModel.catalogThemes.collectAsStateWithLifecycle()
             val selectedAppThemeId by friendViewModel.selectedAppThemeId.collectAsStateWithLifecycle()
@@ -376,6 +382,10 @@ private fun AppContent() {
             val privatePresenceMode by friendViewModel.privatePresenceMode.collectAsStateWithLifecycle()
             val isBusy by friendViewModel.isBusy.collectAsStateWithLifecycle()
             val actionError by friendViewModel.actionError.collectAsStateWithLifecycle()
+            val availableAppUpdate by friendViewModel.availableAppUpdate.collectAsStateWithLifecycle()
+            val checkingAppUpdate by friendViewModel.checkingAppUpdate.collectAsStateWithLifecycle()
+            val updateCheckMessage by friendViewModel.updateCheckMessage.collectAsStateWithLifecycle()
+            var dismissedUpdateVersion by remember { mutableStateOf<Long?>(null) }
 
             LaunchedEffect(myProfile?.displayName, myProfile?.avatarBase64) {
                 familyViewModel.updateIdentity(
@@ -507,7 +517,7 @@ private fun AppContent() {
                                 banReason = myProfile?.banReason.orEmpty(),
                                 onSignOut = doSignOut,
                             )
-                        } else if (myProfile == null && friendUiState is UiState.Loading) {
+                        } else if (!profileResolved || (myProfile == null && friendUiState is UiState.Loading)) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -516,7 +526,7 @@ private fun AppContent() {
                             ) {
                                 CircularProgressIndicator(color = resolvedGlobalTheme.primary)
                             }
-                        } else if (myProfile != null && !myProfile!!.onboardingCompleted) {
+                        } else if (myProfile == null || !myProfile!!.onboardingCompleted) {
                             OnboardingScreen(
                                 suggestedDisplayName = myProfile?.displayName?.takeIf { it.isNotBlank() } ?: displayName,
                                 userEmail = email,
@@ -677,12 +687,16 @@ private fun AppContent() {
                                     typingIndicatorEnabled = typingIndicatorEnabled,
                                     moodSharingEnabled = moodSharingEnabled,
                                     myMoodStatus = myMoodStatus,
+                                    availableAppUpdate = availableAppUpdate,
+                                    checkingAppUpdate = checkingAppUpdate,
+                                    updateCheckMessage = updateCheckMessage,
                                     isBusy = isBusy,
                                     actionError = actionError,
                                     statusBanner = statusBanner,
                                     onClearError = friendViewModel::clearError,
                                     onClearBanner = friendViewModel::clearBanner,
                                     onPostLocalBanner = friendViewModel::postStatusBanner,
+                                    onCheckForUpdates = friendViewModel::checkForAppUpdate,
                                     onSaveProfile = { nextName, nextAvatar, nextPresence, nextPass ->
                                         friendViewModel.updateProfileSettings(
                                             newDisplayName = nextName,
@@ -731,6 +745,80 @@ private fun AppContent() {
                                     onSignOut = doSignOut,
                                 )
                             }
+                        }
+
+                        val pendingUpdate = availableAppUpdate
+                        if (pendingUpdate != null &&
+                            pendingUpdate.hasUpdate &&
+                            pendingUpdate.updateUrl.startsWith("https://") &&
+                            !shouldRequireLock &&
+                            enteredPrivateRoomId == null &&
+                            myProfile?.banned != true &&
+                            (pendingUpdate.forceUpdate || dismissedUpdateVersion != pendingUpdate.latestVersionCode)
+                        ) {
+                            AlertDialog(
+                                onDismissRequest = {
+                                    if (!pendingUpdate.forceUpdate) {
+                                        dismissedUpdateVersion = pendingUpdate.latestVersionCode
+                                    }
+                                },
+                                icon = {
+                                    Icon(
+                                        imageVector = Icons.Filled.SystemUpdate,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                },
+                                title = {
+                                    Text("Update Available (v${pendingUpdate.latestVersionName})")
+                                },
+                                text = {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(
+                                            text = "Current: v${BuildConfig.VERSION_NAME} • New: v${pendingUpdate.latestVersionName}",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                        if (pendingUpdate.releaseNotes.isNotBlank()) {
+                                            Text(
+                                                text = pendingUpdate.releaseNotes,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                },
+                                confirmButton = {
+                                    Button(
+                                        onClick = {
+                                            runCatching {
+                                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(pendingUpdate.updateUrl))
+                                                context.startActivity(intent)
+                                            }.onFailure {
+                                                friendViewModel.postStatusBanner("Could not open update link.")
+                                            }
+                                            if (!pendingUpdate.forceUpdate) {
+                                                dismissedUpdateVersion = pendingUpdate.latestVersionCode
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("in_app_update_now_button"),
+                                    ) {
+                                        Text("Update Now")
+                                    }
+                                },
+                                dismissButton = {
+                                    if (!pendingUpdate.forceUpdate) {
+                                        TextButton(
+                                            onClick = {
+                                                dismissedUpdateVersion = pendingUpdate.latestVersionCode
+                                            },
+                                            modifier = Modifier.testTag("in_app_update_later_button"),
+                                        ) {
+                                            Text("Later")
+                                        }
+                                    }
+                                },
+                            )
                         }
                     }
                 }

@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.crypto.RoomCrypto
 import com.example.data.AdminRepository
+import com.example.data.AppUpdateChecker
+import com.example.data.AppUpdateConfig
 import com.example.data.CallState
 import com.example.data.CatalogTheme
 import com.example.data.FriendCallSignal
@@ -12,6 +14,7 @@ import com.example.data.FriendMessage
 import com.example.data.FriendRepository
 import com.example.data.Friendship
 import com.example.data.LocalPrivacyStore
+import com.example.data.ResolvedAppUpdate
 import com.example.data.SignalType
 import com.example.data.SupportAdminConfig
 import com.example.data.UiState
@@ -35,6 +38,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -93,6 +97,23 @@ class FriendViewModel(
 
     private val _isInPrivateRoom = MutableStateFlow(false)
     val isInPrivateRoom: StateFlow<Boolean> = _isInPrivateRoom.asStateFlow()
+
+    private val _directoryReady = MutableStateFlow(false)
+    private val _profileSnapshotReceived = MutableStateFlow(false)
+    val profileResolved: StateFlow<Boolean> = combine(_directoryReady, _profileSnapshotReceived) { ready, snap ->
+        ready && snap
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = false,
+    )
+
+    private val _checkingAppUpdate = MutableStateFlow(false)
+    val checkingAppUpdate: StateFlow<Boolean> = _checkingAppUpdate.asStateFlow()
+
+    private val _manualUpdateResult = MutableStateFlow<ResolvedAppUpdate?>(null)
+    private val _updateCheckMessage = MutableStateFlow<String?>(null)
+    val updateCheckMessage: StateFlow<String?> = _updateCheckMessage.asStateFlow()
 
     val localVideoTrack: StateFlow<VideoTrack?> = webRtcEngine.localVideoTrack
     val remoteVideoTrack: StateFlow<VideoTrack?> = webRtcEngine.remoteVideoTrack
@@ -193,15 +214,20 @@ class FriendViewModel(
 
     init {
         viewModelScope.launch {
-            repository.registerDirectory(currentUserName, currentUserEmail)
-                .onSuccess { code -> _myFriendCode.value = code }
-                .onFailure { err ->
-                    Log.w(TAG, "Directory registration warning", err)
+            try {
+                repository.registerDirectory(currentUserName, currentUserEmail)
+                    .onSuccess { code -> _myFriendCode.value = code }
+                    .onFailure { err ->
+                        Log.w(TAG, "Directory registration warning", err)
+                        _actionError.value = err.localizedMessage ?: "Could not initialize account directory."
+                    }
+                if (AdminRepository.isPrimaryAdminEmail(currentUserEmail)) {
+                    adminRepository.ensureSupportAdminConfig()
                 }
-            if (AdminRepository.isPrimaryAdminEmail(currentUserEmail)) {
-                adminRepository.ensureSupportAdminConfig()
+                pushPresenceSnapshot()
+            } finally {
+                _directoryReady.value = true
             }
-            pushPresenceSnapshot()
         }
 
         // Foreground online heartbeat every 35s
@@ -293,7 +319,11 @@ class FriendViewModel(
 
     private val myProfileStream: StateFlow<UserProfile?> =
         repository.observeMyUserProfile(currentUserId)
-            .catch { emit(null) }
+            .onEach { _profileSnapshotReceived.value = true }
+            .catch {
+                _profileSnapshotReceived.value = true
+                emit(null)
+            }
             .stateIn(
                 scope = viewModelScope,
                 started = SharingStarted.WhileSubscribed(5000L),
@@ -325,6 +355,31 @@ class FriendViewModel(
             started = SharingStarted.WhileSubscribed(5000L),
             initialValue = null,
         )
+
+    private val appUpdateConfigStream: StateFlow<AppUpdateConfig?> =
+        adminRepository.observeAppUpdateConfig(currentUserId)
+            .catch { emit(null) }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000L),
+                initialValue = null,
+            )
+
+    val availableAppUpdate: StateFlow<ResolvedAppUpdate?> = combine(
+        appUpdateConfigStream,
+        _manualUpdateResult,
+    ) { serverCfg, manualRes ->
+        val fromConfig = AppUpdateChecker.resolveFromConfig(serverCfg)
+        when {
+            manualRes != null && manualRes.hasUpdate -> manualRes
+            fromConfig != null && fromConfig.hasUpdate -> fromConfig
+            else -> manualRes ?: fromConfig
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000L),
+        initialValue = null,
+    )
 
     private val activeCallSignalsStream: StateFlow<List<FriendCallSignal>> =
         combine(friendshipsStream, _selectedPairId) { fState, selectedId ->
@@ -575,7 +630,45 @@ class FriendViewModel(
     fun checkUsernameAvailability(username: String, onResult: (Boolean) -> Unit) {
         viewModelScope.launch {
             val res = repository.isUsernameAvailable(username)
-            onResult(res.getOrDefault(false))
+            res.onSuccess { available ->
+                onResult(available)
+            }.onFailure { err ->
+                _actionError.value = err.localizedMessage ?: "Could not verify G Code availability."
+                onResult(false)
+            }
+        }
+    }
+
+    fun checkForAppUpdate() {
+        if (_checkingAppUpdate.value) return
+        viewModelScope.launch {
+            _checkingAppUpdate.value = true
+            _updateCheckMessage.value = null
+            val serverCfg = adminRepository.fetchAppUpdateConfigFromServer()
+                .getOrElse { err ->
+                    _updateCheckMessage.value = err.localizedMessage ?: "Could not reach update server."
+                    _checkingAppUpdate.value = false
+                    return@launch
+                }
+            val resolvedServer = AppUpdateChecker.resolveFromConfig(serverCfg)
+            if (resolvedServer != null && resolvedServer.hasUpdate) {
+                _manualUpdateResult.value = resolvedServer
+                _updateCheckMessage.value = "New version v${resolvedServer.latestVersionName} is available!"
+                _checkingAppUpdate.value = false
+                return@launch
+            }
+
+            val repo = serverCfg?.githubRepo.orEmpty()
+            val url = serverCfg?.updateUrl.orEmpty()
+            val ghResult = AppUpdateChecker.checkGitHubReleases(repo, url)
+            if (ghResult != null && ghResult.hasUpdate) {
+                _manualUpdateResult.value = ghResult
+                _updateCheckMessage.value = "New release v${ghResult.latestVersionName} found!"
+            } else {
+                _manualUpdateResult.value = resolvedServer ?: ghResult
+                _updateCheckMessage.value = "You are on the latest version."
+            }
+            _checkingAppUpdate.value = false
         }
     }
 

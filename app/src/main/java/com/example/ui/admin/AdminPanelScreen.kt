@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SettingsInputAntenna
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -75,6 +76,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.BuildConfig
+import com.example.data.AppUpdateConfig
 import com.example.data.CatalogGame
 import com.example.data.CatalogTrack
 import com.example.data.UserProfile
@@ -234,8 +237,10 @@ fun AdminPanelScreen(
 
                         AdminTab.CALL_TURN -> AdminCallTurnTab(
                             config = state.iceConfig,
+                            appUpdateConfig = state.appUpdateConfig,
                             isBusy = isBusy,
                             onSaveConfig = viewModel::saveWebRtcIceConfig,
+                            onSaveAppUpdate = viewModel::saveAppUpdateConfig,
                         )
                     }
                 }
@@ -1121,8 +1126,10 @@ private fun AdminGamesTab(
 @Composable
 private fun AdminCallTurnTab(
     config: WebRtcIceConfig?,
+    appUpdateConfig: AppUpdateConfig?,
     isBusy: Boolean,
     onSaveConfig: (String, String, String, String, Boolean) -> Unit,
+    onSaveAppUpdate: (String, String, String, String, String, Boolean) -> Unit,
 ) {
     var meteredApiUrl by remember(config) { mutableStateOf(config?.meteredApiUrl.orEmpty()) }
     var turnUrlsRaw by remember(config) { mutableStateOf(config?.turnUrls?.joinToString("\n").orEmpty()) }
@@ -1130,11 +1137,141 @@ private fun AdminCallTurnTab(
     var turnCredential by remember(config) { mutableStateOf(config?.turnCredential.orEmpty()) }
     var useOpenRelay by remember(config) { mutableStateOf(config?.usePublicOpenRelay ?: true) }
 
+    var updateVersionCode by remember(appUpdateConfig) {
+        mutableStateOf(
+            (appUpdateConfig?.latestVersionCode ?: BuildConfig.VERSION_CODE.toLong()).toString()
+        )
+    }
+    var updateVersionName by remember(appUpdateConfig) {
+        mutableStateOf(appUpdateConfig?.latestVersionName?.ifBlank { BuildConfig.VERSION_NAME } ?: BuildConfig.VERSION_NAME)
+    }
+    var updateGithubRepo by remember(appUpdateConfig) {
+        mutableStateOf(appUpdateConfig?.githubRepo.orEmpty())
+    }
+    var updateUrl by remember(appUpdateConfig) {
+        mutableStateOf(appUpdateConfig?.updateUrl.orEmpty())
+    }
+    var updateNotes by remember(appUpdateConfig) {
+        mutableStateOf(appUpdateConfig?.releaseNotes.orEmpty())
+    }
+    var forceUpdate by remember(appUpdateConfig) {
+        mutableStateOf(appUpdateConfig?.forceUpdate ?: false)
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        item {
+            Card(
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SystemUpdate,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                        Text("In-App Update Publisher", style = MaterialTheme.typography.titleMedium)
+                    }
+                    Text(
+                        text = "Current build: v${BuildConfig.VERSION_NAME} (Code ${BuildConfig.VERSION_CODE}). Publish a new version code and release/store link here so users are prompted inside the app automatically.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = updateVersionCode,
+                            onValueChange = { updateVersionCode = it.filter { ch -> ch.isDigit() } },
+                            label = { Text("Version Code") },
+                            placeholder = { Text("e.g. 3") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f).testTag("admin_update_code"),
+                        )
+                        OutlinedTextField(
+                            value = updateVersionName,
+                            onValueChange = { updateVersionName = it },
+                            label = { Text("Version Name") },
+                            placeholder = { Text("e.g. 1.2") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f).testTag("admin_update_name"),
+                        )
+                    }
+                    OutlinedTextField(
+                        value = updateGithubRepo,
+                        onValueChange = { updateGithubRepo = it },
+                        label = { Text("GitHub Repo (owner/repo, optional)") },
+                        placeholder = { Text("e.g. myuser/g-chat-android") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("admin_update_repo"),
+                    )
+                    OutlinedTextField(
+                        value = updateUrl,
+                        onValueChange = { updateUrl = it },
+                        label = { Text("Update / Release HTTPS Link") },
+                        placeholder = { Text("https://github.com/owner/repo/releases/latest") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("admin_update_url"),
+                    )
+                    OutlinedTextField(
+                        value = updateNotes,
+                        onValueChange = { updateNotes = it },
+                        label = { Text("What's New / Release Notes") },
+                        minLines = 2,
+                        maxLines = 4,
+                        modifier = Modifier.fillMaxWidth().testTag("admin_update_notes"),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Force Update Prompt", style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                text = "Require users on older builds to update before continuing.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = forceUpdate,
+                            onCheckedChange = { forceUpdate = it },
+                            modifier = Modifier.testTag("admin_force_update_switch"),
+                        )
+                    }
+                    Button(
+                        onClick = {
+                            onSaveAppUpdate(
+                                updateVersionCode,
+                                updateVersionName,
+                                updateNotes,
+                                updateUrl,
+                                updateGithubRepo,
+                                forceUpdate,
+                            )
+                        },
+                        enabled = !isBusy && updateVersionCode.isNotBlank() && updateVersionName.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("admin_save_update_button"),
+                    ) {
+                        Icon(Icons.Filled.SystemUpdate, contentDescription = null)
+                        Spacer(Modifier.size(6.dp))
+                        Text("Publish App Update")
+                    }
+                }
+            }
+        }
+
         item {
             Card(
                 shape = RoundedCornerShape(22.dp),

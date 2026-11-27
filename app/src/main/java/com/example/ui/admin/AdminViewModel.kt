@@ -3,6 +3,7 @@ package com.example.ui.admin
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AdminRepository
+import com.example.data.AppUpdateConfig
 import com.example.data.CatalogGame
 import com.example.data.CatalogTheme
 import com.example.data.CatalogTrack
@@ -24,7 +25,7 @@ enum class AdminTab(val label: String) {
     MUSIC("MP3s"),
     GAMES("Games"),
     THEMES("Themes"),
-    CALL_TURN("TURN"),
+    CALL_TURN("Config"),
 }
 
 data class AdminDashboardUiState(
@@ -34,6 +35,7 @@ data class AdminDashboardUiState(
     val games: List<CatalogGame> = emptyList(),
     val themes: List<CatalogTheme> = emptyList(),
     val iceConfig: WebRtcIceConfig? = null,
+    val appUpdateConfig: AppUpdateConfig? = null,
 )
 
 class AdminViewModel(
@@ -70,6 +72,7 @@ class AdminViewModel(
         repository.observeAllCatalogGames(currentUserId).catch { emit(emptyList()) },
         repository.observeAllCatalogThemes(currentUserId).catch { emit(emptyList()) },
         repository.observeWebRtcIceConfig(currentUserId).catch { emit(null) },
+        repository.observeAppUpdateConfig(currentUserId).catch { emit(null) },
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val users = values[0] as List<UserProfile>
@@ -82,6 +85,7 @@ class AdminViewModel(
         @Suppress("UNCHECKED_CAST")
         val themes = values[4] as List<CatalogTheme>
         val iceConfig = values[5] as WebRtcIceConfig?
+        val appUpdateConfig = values[6] as AppUpdateConfig?
 
         AdminDashboardUiState(
             users = users,
@@ -90,6 +94,7 @@ class AdminViewModel(
             games = games,
             themes = themes,
             iceConfig = iceConfig,
+            appUpdateConfig = appUpdateConfig,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -337,6 +342,37 @@ class AdminViewModel(
                 _statusBanner.value = "WebRTC TURN / ICE servers saved for all calls."
             }.onFailure {
                 _actionError.value = it.localizedMessage ?: "Failed to save TURN config."
+            }
+            _isBusy.value = false
+        }
+    }
+
+    fun saveAppUpdateConfig(
+        versionCodeRaw: String,
+        versionName: String,
+        releaseNotes: String,
+        updateUrl: String,
+        githubRepo: String,
+        forceUpdate: Boolean,
+    ) {
+        val code = versionCodeRaw.trim().toLongOrNull()
+        if (code == null || code < 1L) {
+            _actionError.value = "Enter a valid numeric Version Code (e.g. 2)."
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.saveAppUpdateConfig(
+                latestVersionCode = code,
+                latestVersionName = versionName,
+                releaseNotes = releaseNotes,
+                updateUrl = updateUrl,
+                githubRepo = githubRepo,
+                forceUpdate = forceUpdate,
+            ).onSuccess {
+                _statusBanner.value = "App update v${versionName.trim().ifBlank { code.toString() }} published to all users."
+            }.onFailure {
+                _actionError.value = it.localizedMessage ?: "Failed to publish app update."
             }
             _isBusy.value = false
         }

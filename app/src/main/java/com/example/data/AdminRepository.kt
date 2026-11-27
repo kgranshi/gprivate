@@ -10,6 +10,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -755,6 +756,102 @@ class AdminRepository(
                     "turnCredential" to turnCredential.trim().take(256),
                     "meteredApiUrl" to cleanMeteredUrl.take(500),
                     "usePublicOpenRelay" to usePublicOpenRelay,
+                    "updatedByUid" to uid,
+                    "updatedAt" to FieldValue.serverTimestamp(),
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeAppUpdateConfig(uid: String): Flow<AppUpdateConfig?> = flow {
+        if (uid.isBlank()) {
+            emit(null)
+            return@flow
+        }
+        val path = "app_config/app_update"
+        emitAll(
+            db.collection("app_config").document("app_update")
+                .snapshots()
+                .map { snapshot ->
+                    if (snapshot.exists()) {
+                        snapshot.toObject(
+                            AppUpdateConfig::class.java,
+                            DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                        )
+                    } else null
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    emit(null)
+                }
+        )
+    }
+
+    suspend fun fetchAppUpdateConfigFromServer(): Result<AppUpdateConfig?> {
+        val path = "app_config/app_update"
+        return try {
+            requireUserId()
+            val snapshot = db.collection("app_config").document("app_update")
+                .get(Source.SERVER)
+                .await()
+            val config = if (snapshot.exists()) {
+                snapshot.toObject(
+                    AppUpdateConfig::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                )
+            } else null
+            Result.success(config)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveAppUpdateConfig(
+        latestVersionCode: Long,
+        latestVersionName: String,
+        releaseNotes: String,
+        updateUrl: String,
+        githubRepo: String,
+        forceUpdate: Boolean,
+    ): Result<Unit> {
+        val path = "app_config/app_update"
+        return try {
+            val uid = requireUserId()
+            val cleanVersionName = latestVersionName.trim().ifBlank { "1.0" }.take(32)
+            val cleanNotes = releaseNotes.trim().take(1000)
+            val cleanUrl = updateUrl.trim().take(500)
+            val cleanRepo = githubRepo.trim()
+                .removePrefix("https://github.com/")
+                .removePrefix("http://github.com/")
+                .trim('/')
+                .take(120)
+            require(latestVersionCode in 1L..9_999_999L) {
+                "Version code must be between 1 and 9999999."
+            }
+            require(cleanUrl.isEmpty() || (cleanUrl.startsWith("https://") && cleanUrl.length >= 10)) {
+                "Update link must start with https://"
+            }
+            db.collection("app_config").document("app_update").set(
+                mapOf(
+                    "configId" to "app_update",
+                    "latestVersionCode" to latestVersionCode,
+                    "latestVersionName" to cleanVersionName,
+                    "releaseNotes" to cleanNotes,
+                    "updateUrl" to cleanUrl,
+                    "githubRepo" to cleanRepo,
+                    "forceUpdate" to forceUpdate,
                     "updatedByUid" to uid,
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )

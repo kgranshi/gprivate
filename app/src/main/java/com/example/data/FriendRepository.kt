@@ -70,6 +70,17 @@ class FriendRepository(
                 ?.takeIf { it.isNotBlank() }
                 ?: fallbackName
 
+            val friendCodeRef = db.collection("friend_codes").document(friendCode)
+            val existingCodeSnap = friendCodeRef.get().await()
+            val canWriteFriendCode = !existingCodeSnap.exists() || existingCodeSnap.getString("userId") == resolvedUid
+
+            val emailHash = if (normalizedEmail.isNotBlank()) RoomCrypto.sha256Hex(normalizedEmail) else ""
+            val emailRef = if (emailHash.isNotBlank()) db.collection("email_lookup").document(emailHash) else null
+            val existingEmailSnap = emailRef?.get()?.await()
+            val canWriteEmailLookup = emailRef != null &&
+                existingEmailSnap != null &&
+                (!existingEmailSnap.exists() || existingEmailSnap.getString("userId") == resolvedUid)
+
             val batch = db.batch()
             if (!existingUser.exists()) {
                 batch.set(
@@ -105,20 +116,21 @@ class FriendRepository(
                 batch.update(userRef, updates)
             }
 
-            batch.set(
-                db.collection("friend_codes").document(friendCode),
-                mapOf(
-                    "friendCode" to friendCode,
-                    "userId" to resolvedUid,
-                    "displayName" to persistedName,
-                    "updatedAt" to FieldValue.serverTimestamp(),
-                )
-            )
-
-            if (normalizedEmail.isNotBlank()) {
-                val emailHash = RoomCrypto.sha256Hex(normalizedEmail)
+            if (canWriteFriendCode) {
                 batch.set(
-                    db.collection("email_lookup").document(emailHash),
+                    friendCodeRef,
+                    mapOf(
+                        "friendCode" to friendCode,
+                        "userId" to resolvedUid,
+                        "displayName" to persistedName,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                )
+            }
+
+            if (canWriteEmailLookup && emailRef != null) {
+                batch.set(
+                    emailRef,
                     mapOf(
                         "emailHash" to emailHash,
                         "userId" to resolvedUid,
@@ -180,16 +192,46 @@ class FriendRepository(
 
             val userRef = db.collection("users").document(resolvedUid)
             val usernameRef = db.collection("usernames").document(cleanUsername)
+            val newFriendCodeRef = db.collection("friend_codes").document(cleanUsername)
+            val emailHash = if (normalizedEmail.isNotBlank()) RoomCrypto.sha256Hex(normalizedEmail) else ""
+            val emailRef = if (emailHash.isNotBlank()) db.collection("email_lookup").document(emailHash) else null
 
             val friendCode = db.runTransaction { tx ->
+                // Read ALL documents before performing any writes in the transaction
                 val userSnap = tx.get(userRef)
                 val claimSnap = tx.get(usernameRef)
+                val newFriendCodeSnap = tx.get(newFriendCodeRef)
                 if (claimSnap.exists() && claimSnap.getString("userId") != resolvedUid) {
                     throw IllegalStateException("G Code @$cleanUsername is already taken. Try another one.")
                 }
+                if (newFriendCodeSnap.exists() && newFriendCodeSnap.getString("userId") != resolvedUid) {
+                    throw IllegalStateException("G Code @$cleanUsername is already taken. Try another one.")
+                }
+
                 val code = cleanUsername
                 val oldUsername = userSnap.getString("username").orEmpty().trim().lowercase()
                 val oldFriendCode = userSnap.getString("friendCode").orEmpty().trim()
+
+                val oldUsernameRef = if (oldUsername.isNotBlank() &&
+                    oldUsername != cleanUsername &&
+                    oldUsername.matches(USERNAME_REGEX)
+                ) {
+                    db.collection("usernames").document(oldUsername)
+                } else null
+                val oldUsernameSnap = oldUsernameRef?.let { tx.get(it) }
+
+                val oldFriendCodeRef = if (oldFriendCode.isNotBlank() &&
+                    oldFriendCode != code &&
+                    oldFriendCode.matches(Regex("^[a-zA-Z0-9_.-]{3,32}$"))
+                ) {
+                    db.collection("friend_codes").document(oldFriendCode)
+                } else null
+                val oldFriendCodeSnap = oldFriendCodeRef?.let { tx.get(it) }
+
+                val existingEmailSnap = emailRef?.let { tx.get(it) }
+                val canWriteEmail = emailRef != null &&
+                    existingEmailSnap != null &&
+                    (!existingEmailSnap.exists() || existingEmailSnap.getString("userId") == resolvedUid)
 
                 if (!userSnap.exists()) {
                     tx.set(
@@ -229,12 +271,21 @@ class FriendRepository(
                     tx.update(userRef, updates)
                 }
 
-                if (oldUsername.isNotBlank() && oldUsername != cleanUsername) {
-                    tx.delete(db.collection("usernames").document(oldUsername))
+                if (oldUsernameRef != null &&
+                    oldUsernameSnap != null &&
+                    oldUsernameSnap.exists() &&
+                    oldUsernameSnap.getString("userId") == resolvedUid
+                ) {
+                    tx.delete(oldUsernameRef)
                 }
-                if (oldFriendCode.isNotBlank() && oldFriendCode != code && oldFriendCode.matches(Regex("^[a-zA-Z0-9_.-]{3,32}$"))) {
-                    tx.delete(db.collection("friend_codes").document(oldFriendCode))
+                if (oldFriendCodeRef != null &&
+                    oldFriendCodeSnap != null &&
+                    oldFriendCodeSnap.exists() &&
+                    oldFriendCodeSnap.getString("userId") == resolvedUid
+                ) {
+                    tx.delete(oldFriendCodeRef)
                 }
+
                 tx.set(
                     usernameRef,
                     mapOf(
@@ -246,7 +297,7 @@ class FriendRepository(
                     )
                 )
                 tx.set(
-                    db.collection("friend_codes").document(code),
+                    newFriendCodeRef,
                     mapOf(
                         "friendCode" to code,
                         "userId" to resolvedUid,
@@ -254,10 +305,9 @@ class FriendRepository(
                         "updatedAt" to FieldValue.serverTimestamp(),
                     )
                 )
-                if (normalizedEmail.isNotBlank()) {
-                    val emailHash = RoomCrypto.sha256Hex(normalizedEmail)
+                if (canWriteEmail && emailRef != null) {
                     tx.set(
-                        db.collection("email_lookup").document(emailHash),
+                        emailRef,
                         mapOf(
                             "emailHash" to emailHash,
                             "userId" to resolvedUid,
@@ -310,40 +360,52 @@ class FriendRepository(
             batch.update(db.collection("users").document(uid), updates)
 
             if (profile.friendCode.isNotBlank()) {
-                batch.set(
-                    db.collection("friend_codes").document(profile.friendCode),
-                    mapOf(
-                        "friendCode" to profile.friendCode,
-                        "userId" to uid,
-                        "displayName" to safeName,
-                        "updatedAt" to FieldValue.serverTimestamp(),
+                val fcRef = db.collection("friend_codes").document(profile.friendCode)
+                val fcSnap = fcRef.get().await()
+                if (!fcSnap.exists() || fcSnap.getString("userId") == uid) {
+                    batch.set(
+                        fcRef,
+                        mapOf(
+                            "friendCode" to profile.friendCode,
+                            "userId" to uid,
+                            "displayName" to safeName,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
                     )
-                )
+                }
             }
             if (profile.username.isNotBlank()) {
-                batch.set(
-                    db.collection("usernames").document(profile.username),
-                    mapOf(
-                        "username" to profile.username,
-                        "userId" to uid,
-                        "displayName" to safeName,
-                        "friendCode" to profile.friendCode,
-                        "updatedAt" to FieldValue.serverTimestamp(),
+                val uRef = db.collection("usernames").document(profile.username)
+                val uSnap = uRef.get().await()
+                if (!uSnap.exists() || uSnap.getString("userId") == uid) {
+                    batch.set(
+                        uRef,
+                        mapOf(
+                            "username" to profile.username,
+                            "userId" to uid,
+                            "displayName" to safeName,
+                            "friendCode" to profile.friendCode,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
                     )
-                )
+                }
             }
             if (profile.email.isNotBlank()) {
                 val emailHash = RoomCrypto.sha256Hex(profile.email.trim().lowercase())
-                batch.set(
-                    db.collection("email_lookup").document(emailHash),
-                    mapOf(
-                        "emailHash" to emailHash,
-                        "userId" to uid,
-                        "displayName" to safeName,
-                        "friendCode" to profile.friendCode,
-                        "updatedAt" to FieldValue.serverTimestamp(),
+                val eRef = db.collection("email_lookup").document(emailHash)
+                val eSnap = eRef.get().await()
+                if (!eSnap.exists() || eSnap.getString("userId") == uid) {
+                    batch.set(
+                        eRef,
+                        mapOf(
+                            "emailHash" to emailHash,
+                            "userId" to uid,
+                            "displayName" to safeName,
+                            "friendCode" to profile.friendCode,
+                            "updatedAt" to FieldValue.serverTimestamp(),
+                        )
                     )
-                )
+                }
             }
             batch.commit().await()
             Result.success(Unit)
