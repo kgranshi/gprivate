@@ -525,6 +525,23 @@ test("Admin Cloudflare HTML_WEB_GAME catalog and in-room LUDO/CHESS/CARROM/POOL 
   await assertSucceeds(
     aliceDb.collection("rooms").doc(ROOM_ID).update({
       game: {
+        gameType: "BAGH_CHAL",
+        gameStatus: "ACTIVE",
+        proposedByUid: ALICE_UID,
+        proposedByName: "Alice",
+        turnUid: ALICE_UID,
+        board: JSON.stringify({ var: "BAGH_CHAL", ts: 2, seq: 1 }),
+        winnerUid: "",
+        playerOneScore: 1,
+        playerTwoScore: 0,
+      },
+      updatedAt: new Date(Date.now() - 900),
+    })
+  );
+
+  await assertSucceeds(
+    aliceDb.collection("rooms").doc(ROOM_ID).update({
+      game: {
         gameType: "HTML_WEB_GAME",
         gameStatus: "ACTIVE",
         proposedByUid: ALICE_UID,

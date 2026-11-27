@@ -378,7 +378,7 @@ service cloud.firestore {
                'gameType', 'gameStatus', 'proposedByUid', 'proposedByName',
                'turnUid', 'board', 'winnerUid', 'playerOneScore', 'playerTwoScore'
              ]) &&
-             g.gameType in ['NONE', 'TIC_TAC_TOE', 'CONNECT_FOUR', 'RPS_DUEL', 'COUPLE_QUIZ', 'TRUTH_OR_DARE', 'WORD_SCRAMBLE', 'LUDO', 'CHESS', 'CARROM', 'POOL', 'HTML_WEB_GAME'] &&
+             g.gameType in ['NONE', 'TIC_TAC_TOE', 'CONNECT_FOUR', 'RPS_DUEL', 'COUPLE_QUIZ', 'TRUTH_OR_DARE', 'WORD_SCRAMBLE', 'LUDO', 'BAGH_CHAL', 'CHESS', 'CARROM', 'POOL', 'HTML_WEB_GAME'] &&
              g.gameStatus in ['IDLE', 'CHALLENGE', 'ACTIVE', 'FINISHED'] &&
              g.proposedByUid is string && g.proposedByUid.size() <= 128 &&
              g.proposedByName is string && g.proposedByName.size() <= 60 &&

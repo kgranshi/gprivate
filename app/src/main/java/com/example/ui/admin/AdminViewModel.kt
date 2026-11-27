@@ -11,6 +11,13 @@ import com.example.data.UserProfile
 import com.example.data.UserReport
 import com.example.data.WebRtcIceConfig
 import com.example.media.AmbientMusicEngine
+import com.example.media.BulkTrackDraft
+import com.example.media.DetectedTrackInfo
+import com.example.media.Mp3MetadataExtractor
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -18,7 +25,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import java.util.concurrent.atomic.AtomicInteger
 
 enum class AdminTab(val label: String) {
     USERS("Users"),
@@ -58,6 +69,21 @@ class AdminViewModel(
 
     private val _previewingUrl = MutableStateFlow<String?>(null)
     val previewingUrl: StateFlow<String?> = _previewingUrl.asStateFlow()
+
+    private val _isDetectingSingleTrack = MutableStateFlow(false)
+    val isDetectingSingleTrack: StateFlow<Boolean> = _isDetectingSingleTrack.asStateFlow()
+
+    private val _bulkDrafts = MutableStateFlow<List<BulkTrackDraft>>(emptyList())
+    val bulkDrafts: StateFlow<List<BulkTrackDraft>> = _bulkDrafts.asStateFlow()
+
+    private val _isFetchingBulkMeta = MutableStateFlow(false)
+    val isFetchingBulkMeta: StateFlow<Boolean> = _isFetchingBulkMeta.asStateFlow()
+
+    private val _bulkMetaProgress = MutableStateFlow<String?>(null)
+    val bulkMetaProgress: StateFlow<String?> = _bulkMetaProgress.asStateFlow()
+
+    private var singleDetectJob: Job? = null
+    private var bulkDetectJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -173,6 +199,185 @@ class AdminViewModel(
     fun stopPreview() {
         previewEngine.syncPlayback("preview", false, null)
         _previewingUrl.value = null
+    }
+
+    fun autoDetectSingleTrack(
+        mp3Url: String,
+        onDetected: (DetectedTrackInfo) -> Unit,
+    ) {
+        val clean = mp3Url.trim()
+        if (!clean.startsWith("https://")) return
+        singleDetectJob?.cancel()
+        // Instant filename fallback first
+        onDetected(Mp3MetadataExtractor.guessFromUrl(clean))
+        singleDetectJob = viewModelScope.launch {
+            _isDetectingSingleTrack.value = true
+            try {
+                val resolved = Mp3MetadataExtractor.extractFromMp3Url(clean)
+                onDetected(resolved)
+            } finally {
+                _isDetectingSingleTrack.value = false
+            }
+        }
+    }
+
+    fun prepareBulkTracksFromInput(
+        rawText: String,
+        existingTracks: List<CatalogTrack>,
+        replaceExistingQueue: Boolean = false,
+    ) {
+        val existingCatalogUrls = existingTracks.map { it.mp3Url.trim() }.toSet()
+        val alreadyQueuedUrls = if (replaceExistingQueue) emptySet() else _bulkDrafts.value.map { it.mp3Url.trim() }.toSet()
+        val parsed = Mp3MetadataExtractor.parseBulkInput(
+            rawText = rawText,
+            existingUrls = existingCatalogUrls + alreadyQueuedUrls,
+        )
+        if (parsed.isEmpty()) {
+            _actionError.value = "No new valid https:// MP3 links found (duplicates skipped)."
+            return
+        }
+        val combined = if (replaceExistingQueue) parsed else (_bulkDrafts.value + parsed)
+        _bulkDrafts.value = combined
+        _statusBanner.value = "${parsed.size} song(s) queued — reading MP3 ID3 tags..."
+        resolveId3ForQueuedBulkDrafts()
+    }
+
+    fun importBulkFromJsonUrl(
+        jsonUrl: String,
+        existingTracks: List<CatalogTrack>,
+    ) {
+        val clean = jsonUrl.trim()
+        if (!clean.startsWith("https://")) {
+            _actionError.value = "Enter a valid https:// playlist JSON link."
+            return
+        }
+        viewModelScope.launch {
+            _isFetchingBulkMeta.value = true
+            _bulkMetaProgress.value = "Loading playlist JSON..."
+            val existingUrls = existingTracks.map { it.mp3Url.trim() }.toSet() +
+                _bulkDrafts.value.map { it.mp3Url.trim() }.toSet()
+            Mp3MetadataExtractor.fetchPlaylistJson(clean, existingUrls)
+                .onSuccess { parsed ->
+                    if (parsed.isEmpty()) {
+                        _actionError.value = "No new valid MP3 links found inside JSON."
+                        _isFetchingBulkMeta.value = false
+                        _bulkMetaProgress.value = null
+                    } else {
+                        _bulkDrafts.update { it + parsed }
+                        _statusBanner.value = "Loaded ${parsed.size} song(s) from playlist."
+                        resolveId3ForQueuedBulkDrafts()
+                    }
+                }
+                .onFailure {
+                    _actionError.value = it.localizedMessage ?: "Could not load playlist JSON."
+                    _isFetchingBulkMeta.value = false
+                    _bulkMetaProgress.value = null
+                }
+        }
+    }
+
+    private fun resolveId3ForQueuedBulkDrafts() {
+        bulkDetectJob?.cancel()
+        val snapshot = _bulkDrafts.value.filter { !it.id3Resolved }
+        if (snapshot.isEmpty()) {
+            _isFetchingBulkMeta.value = false
+            _bulkMetaProgress.value = null
+            return
+        }
+        bulkDetectJob = viewModelScope.launch {
+            _isFetchingBulkMeta.value = true
+            val total = snapshot.size
+            val done = AtomicInteger(0)
+            _bulkMetaProgress.value = "Detecting song info (0/$total)..."
+            try {
+                val semaphore = Semaphore(4)
+                coroutineScope {
+                    snapshot.map { item ->
+                        async {
+                            semaphore.withPermit {
+                                val detected = Mp3MetadataExtractor.extractFromMp3Url(item.mp3Url)
+                                _bulkDrafts.update { list ->
+                                    list.map { cur ->
+                                        if (cur.draftId == item.draftId) {
+                                            cur.copy(
+                                                title = if (detected.title.isNotBlank()) detected.title else cur.title,
+                                                artist = if (detected.artist.isNotBlank()) detected.artist else cur.artist,
+                                                mood = if (detected.mood.isNotBlank()) detected.mood else cur.mood,
+                                                id3Resolved = true,
+                                            )
+                                        } else cur
+                                    }
+                                }
+                                val currentCount = done.incrementAndGet()
+                                _bulkMetaProgress.value = "Detecting song info ($currentCount/$total)..."
+                            }
+                        }
+                    }.awaitAll()
+                }
+            } finally {
+                _isFetchingBulkMeta.value = false
+                _bulkMetaProgress.value = null
+            }
+        }
+    }
+
+    fun updateBulkDraft(draftId: String, title: String, artist: String, mood: String) {
+        _bulkDrafts.update { list ->
+            list.map { item ->
+                if (item.draftId == draftId) {
+                    item.copy(
+                        title = title.take(80),
+                        artist = artist.take(80),
+                        mood = mood.take(40),
+                        id3Resolved = true,
+                    )
+                } else item
+            }
+        }
+    }
+
+    fun removeBulkDraft(draftId: String) {
+        _bulkDrafts.update { list -> list.filterNot { it.draftId == draftId } }
+    }
+
+    fun clearBulkDrafts() {
+        bulkDetectJob?.cancel()
+        _isFetchingBulkMeta.value = false
+        _bulkMetaProgress.value = null
+        _bulkDrafts.value = emptyList()
+    }
+
+    fun publishBulkTracks(audienceScope: String = "BOTH") {
+        val items = _bulkDrafts.value
+        if (items.isEmpty()) {
+            _actionError.value = "Queue at least one MP3 song first."
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            bulkDetectJob?.cancel()
+            _isFetchingBulkMeta.value = false
+            _bulkMetaProgress.value = null
+            val inputs = items.map {
+                AdminRepository.BulkCatalogTrackInput(
+                    title = it.title.ifBlank { Mp3MetadataExtractor.guessFromUrl(it.mp3Url).title },
+                    artist = it.artist,
+                    mood = it.mood,
+                    mp3Url = it.mp3Url,
+                )
+            }
+            repository.saveCatalogTracksBulk(
+                tracks = inputs,
+                audienceScope = audienceScope,
+                active = true,
+            ).onSuccess { savedCount ->
+                _bulkDrafts.value = emptyList()
+                _statusBanner.value = "Published $savedCount MP3 songs to rooms."
+            }.onFailure {
+                _actionError.value = it.localizedMessage ?: "Failed to publish bulk songs."
+            }
+            _isBusy.value = false
+        }
     }
 
     fun addMp3Track(
@@ -380,6 +585,8 @@ class AdminViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        singleDetectJob?.cancel()
+        bulkDetectJob?.cancel()
         previewEngine.release()
     }
 }

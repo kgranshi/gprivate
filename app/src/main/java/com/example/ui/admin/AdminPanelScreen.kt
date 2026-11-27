@@ -26,14 +26,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ClearAll
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.ManageAccounts
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.SettingsInputAntenna
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.Stop
@@ -46,6 +50,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -83,7 +88,10 @@ import com.example.data.CatalogTrack
 import com.example.data.UserProfile
 import com.example.data.UserReport
 import com.example.data.WebRtcIceConfig
+import com.example.media.BulkTrackDraft
+import com.example.media.DetectedTrackInfo
 import com.example.ui.theme.LocalRoomThemePreset
+import kotlinx.coroutines.delay
 
 @Composable
 fun AdminPanelScreen(
@@ -106,6 +114,10 @@ fun AdminPanelScreen(
     val actionError by viewModel.actionError.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
     val previewingUrl by viewModel.previewingUrl.collectAsStateWithLifecycle()
+    val isDetectingSingleTrack by viewModel.isDetectingSingleTrack.collectAsStateWithLifecycle()
+    val bulkDrafts by viewModel.bulkDrafts.collectAsStateWithLifecycle()
+    val isFetchingBulkMeta by viewModel.isFetchingBulkMeta.collectAsStateWithLifecycle()
+    val bulkMetaProgress by viewModel.bulkMetaProgress.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val preset = LocalRoomThemePreset.current
@@ -212,9 +224,20 @@ fun AdminPanelScreen(
                         AdminTab.MUSIC -> AdminMusicTab(
                             tracks = state.tracks,
                             isBusy = isBusy,
+                            isDetectingSingleTrack = isDetectingSingleTrack,
+                            bulkDrafts = bulkDrafts,
+                            isFetchingBulkMeta = isFetchingBulkMeta,
+                            bulkMetaProgress = bulkMetaProgress,
                             previewingUrl = previewingUrl,
                             onPreviewUrl = viewModel::togglePreviewMp3,
+                            onAutoDetectSingleUrl = viewModel::autoDetectSingleTrack,
                             onAddTrack = viewModel::addMp3Track,
+                            onPrepareBulkInput = { raw -> viewModel.prepareBulkTracksFromInput(raw, state.tracks) },
+                            onImportBulkJsonUrl = { jsonUrl -> viewModel.importBulkFromJsonUrl(jsonUrl, state.tracks) },
+                            onUpdateBulkDraft = viewModel::updateBulkDraft,
+                            onRemoveBulkDraft = viewModel::removeBulkDraft,
+                            onClearBulkDrafts = viewModel::clearBulkDrafts,
+                            onPublishBulkTracks = viewModel::publishBulkTracks,
                             onToggleActive = viewModel::toggleTrackActive,
                             onDeleteTrack = viewModel::deleteTrack,
                         )
@@ -589,17 +612,55 @@ private fun AdminUsersTab(
 private fun AdminMusicTab(
     tracks: List<CatalogTrack>,
     isBusy: Boolean,
+    isDetectingSingleTrack: Boolean,
+    bulkDrafts: List<BulkTrackDraft>,
+    isFetchingBulkMeta: Boolean,
+    bulkMetaProgress: String?,
     previewingUrl: String?,
     onPreviewUrl: (String) -> Unit,
+    onAutoDetectSingleUrl: (String, (DetectedTrackInfo) -> Unit) -> Unit,
     onAddTrack: (String, String, String, String, String) -> Unit,
+    onPrepareBulkInput: (String) -> Unit,
+    onImportBulkJsonUrl: (String) -> Unit,
+    onUpdateBulkDraft: (String, String, String, String) -> Unit,
+    onRemoveBulkDraft: (String) -> Unit,
+    onClearBulkDrafts: () -> Unit,
+    onPublishBulkTracks: (String) -> Unit,
     onToggleActive: (CatalogTrack) -> Unit,
     onDeleteTrack: (String) -> Unit,
 ) {
+    var addMode by remember { mutableIntStateOf(0) } // 0 = Single, 1 = Bulk
     var title by remember { mutableStateOf("") }
     var artist by remember { mutableStateOf("") }
     var mood by remember { mutableStateOf("Romantic") }
     var mp3Url by remember { mutableStateOf("") }
+    var lastAutoDetectedUrl by remember { mutableStateOf("") }
+    var titleManuallyEdited by remember { mutableStateOf(false) }
+    var artistManuallyEdited by remember { mutableStateOf(false) }
     var audienceScope by remember { mutableStateOf("BOTH") }
+
+    var bulkRawText by remember { mutableStateOf("") }
+    var bulkJsonUrl by remember { mutableStateOf("") }
+    var editingDraft by remember { mutableStateOf<BulkTrackDraft?>(null) }
+
+    LaunchedEffect(mp3Url) {
+        val clean = mp3Url.trim()
+        if (clean.startsWith("https://") && clean.length >= 12 && clean != lastAutoDetectedUrl) {
+            delay(350)
+            lastAutoDetectedUrl = clean
+            onAutoDetectSingleUrl(clean) { info ->
+                if (!titleManuallyEdited && info.title.isNotBlank()) {
+                    title = info.title
+                }
+                if (!artistManuallyEdited && info.artist.isNotBlank()) {
+                    artist = info.artist
+                }
+                if (info.mood.isNotBlank()) {
+                    mood = info.mood
+                }
+            }
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -616,42 +677,192 @@ private fun AdminMusicTab(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text("Add MP3 Song to Rooms", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        text = "Paste any direct HTTPS .mp3 URL (e.g. Cloudflare R2, Firebase Storage, or CDN). Test-play before publishing.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    OutlinedTextField(
-                        value = title,
-                        onValueChange = { title = it },
-                        label = { Text("Song Title") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("admin_song_title"),
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = artist,
-                            onValueChange = { artist = it },
-                            label = { Text("Artist") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f).testTag("admin_song_artist"),
+                    Text("Add MP3 Songs to Rooms", style = MaterialTheme.typography.titleMedium)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FilterChip(
+                            selected = addMode == 0,
+                            onClick = { addMode = 0 },
+                            label = { Text("Single Song") },
+                            leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            modifier = Modifier.weight(1f).testTag("admin_music_mode_single"),
                         )
-                        OutlinedTextField(
-                            value = mood,
-                            onValueChange = { mood = it },
-                            label = { Text("Mood") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f).testTag("admin_song_mood"),
+                        FilterChip(
+                            selected = addMode == 1,
+                            onClick = { addMode = 1 },
+                            label = { Text("Bulk Add / Import") },
+                            leadingIcon = { Icon(Icons.Filled.PlaylistAdd, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            modifier = Modifier.weight(1f).testTag("admin_music_mode_bulk"),
                         )
                     }
-                    OutlinedTextField(
-                        value = mp3Url,
-                        onValueChange = { mp3Url = it },
-                        label = { Text("Direct HTTPS MP3 URL (https://...)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().testTag("admin_song_url"),
-                    )
+
+                    if (addMode == 0) {
+                        Text(
+                            text = "Paste an HTTPS MP3 URL (Cloudflare Pages / R2 / CDN) — song title, artist & mood auto-fill from the MP3 ID3 tags or filename.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedTextField(
+                            value = mp3Url,
+                            onValueChange = {
+                                mp3Url = it
+                                if (it.isBlank()) {
+                                    lastAutoDetectedUrl = ""
+                                    titleManuallyEdited = false
+                                    artistManuallyEdited = false
+                                }
+                            },
+                            label = { Text("Direct HTTPS MP3 URL (https://...)") },
+                            singleLine = true,
+                            trailingIcon = {
+                                IconButton(
+                                    onClick = {
+                                        titleManuallyEdited = false
+                                        artistManuallyEdited = false
+                                        lastAutoDetectedUrl = mp3Url.trim()
+                                        onAutoDetectSingleUrl(mp3Url) { info ->
+                                            if (info.title.isNotBlank()) title = info.title
+                                            if (info.artist.isNotBlank()) artist = info.artist
+                                            if (info.mood.isNotBlank()) mood = info.mood
+                                        }
+                                    },
+                                    enabled = mp3Url.trim().startsWith("https://"),
+                                ) {
+                                    Icon(
+                                        Icons.Filled.AutoFixHigh,
+                                        contentDescription = "Auto-detect title and artist from MP3",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("admin_song_url"),
+                        )
+                        if (isDetectingSingleTrack) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                LinearProgressIndicator(modifier = Modifier.weight(1f))
+                                Text(
+                                    "Reading MP3 tags...",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+                        OutlinedTextField(
+                            value = title,
+                            onValueChange = {
+                                title = it
+                                titleManuallyEdited = it.isNotBlank()
+                            },
+                            label = { Text("Song Title (auto-detected)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("admin_song_title"),
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = artist,
+                                onValueChange = {
+                                    artist = it
+                                    artistManuallyEdited = it.isNotBlank()
+                                },
+                                label = { Text("Artist (auto)") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f).testTag("admin_song_artist"),
+                            )
+                            OutlinedTextField(
+                                value = mood,
+                                onValueChange = { mood = it },
+                                label = { Text("Mood") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f).testTag("admin_song_mood"),
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "Paste multiple Cloudflare MP3 links (one per line) or a JSON playlist URL. Title & Artist auto-fill for every song, and rooms play them one by one.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        OutlinedTextField(
+                            value = bulkRawText,
+                            onValueChange = { bulkRawText = it },
+                            label = { Text("Paste MP3 Links (one URL per line)") },
+                            placeholder = {
+                                Text("https://my-songs.pages.dev/Sajjan%20-%20Chitthi.mp3\nhttps://my-songs.pages.dev/Resham_Firiri.mp3")
+                            },
+                            minLines = 3,
+                            maxLines = 6,
+                            modifier = Modifier.fillMaxWidth().testTag("admin_bulk_urls_input"),
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Button(
+                                onClick = {
+                                    onPrepareBulkInput(bulkRawText)
+                                    bulkRawText = ""
+                                },
+                                enabled = !isBusy && bulkRawText.contains("https://"),
+                                modifier = Modifier.weight(1f).height(48.dp).testTag("admin_bulk_detect_btn"),
+                            ) {
+                                Icon(Icons.Filled.AutoFixHigh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.size(6.dp))
+                                Text("Auto-Detect & Queue")
+                            }
+                            if (bulkDrafts.isNotEmpty()) {
+                                OutlinedButton(
+                                    onClick = onClearBulkDrafts,
+                                    enabled = !isBusy,
+                                    modifier = Modifier.height(48.dp),
+                                ) {
+                                    Icon(Icons.Filled.ClearAll, contentDescription = "Clear queue")
+                                }
+                            }
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            OutlinedTextField(
+                                value = bulkJsonUrl,
+                                onValueChange = { bulkJsonUrl = it },
+                                label = { Text("Or Playlist JSON URL (optional)") },
+                                placeholder = { Text("https://my-songs.pages.dev/songs.json") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f).testTag("admin_bulk_json_url"),
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    onImportBulkJsonUrl(bulkJsonUrl)
+                                    bulkJsonUrl = ""
+                                },
+                                enabled = !isBusy && !isFetchingBulkMeta && bulkJsonUrl.trim().startsWith("https://"),
+                                modifier = Modifier.height(52.dp).testTag("admin_bulk_load_json_btn"),
+                            ) {
+                                Text("Load")
+                            }
+                        }
+
+                        if (isFetchingBulkMeta) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                Text(
+                                    text = bulkMetaProgress ?: "Detecting song names & artists...",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                        }
+                    }
+
                     Text("Room Availability", style = MaterialTheme.typography.labelMedium)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -669,33 +880,103 @@ private fun AdminMusicTab(
                             )
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        val isPreviewingThis = previewingUrl == mp3Url.trim() && mp3Url.isNotBlank()
-                        OutlinedButton(
-                            onClick = { onPreviewUrl(mp3Url) },
-                            enabled = mp3Url.trim().startsWith("https://"),
-                            modifier = Modifier.height(48.dp),
-                        ) {
-                            Icon(
-                                imageVector = if (isPreviewingThis) Icons.Filled.Stop else Icons.Filled.PlayArrow,
-                                contentDescription = null,
-                            )
-                            Spacer(Modifier.size(4.dp))
-                            Text(if (isPreviewingThis) "Stop" else "Test Play")
+
+                    if (addMode == 0) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            val isPreviewingThis = previewingUrl == mp3Url.trim() && mp3Url.isNotBlank()
+                            OutlinedButton(
+                                onClick = { onPreviewUrl(mp3Url) },
+                                enabled = mp3Url.trim().startsWith("https://"),
+                                modifier = Modifier.height(48.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (isPreviewingThis) Icons.Filled.Stop else Icons.Filled.PlayArrow,
+                                    contentDescription = null,
+                                )
+                                Spacer(Modifier.size(4.dp))
+                                Text(if (isPreviewingThis) "Stop" else "Test Play")
+                            }
+                            Button(
+                                onClick = {
+                                    onAddTrack(title, artist, mood, mp3Url, audienceScope)
+                                    title = ""
+                                    artist = ""
+                                    mp3Url = ""
+                                    lastAutoDetectedUrl = ""
+                                    titleManuallyEdited = false
+                                    artistManuallyEdited = false
+                                },
+                                enabled = !isBusy && title.isNotBlank() && mp3Url.trim().startsWith("https://"),
+                                modifier = Modifier.weight(1f).height(48.dp).testTag("admin_publish_song_button"),
+                            ) {
+                                Icon(Icons.Filled.Add, contentDescription = null)
+                                Spacer(Modifier.size(6.dp))
+                                Text("Publish MP3")
+                            }
                         }
+                    } else if (bulkDrafts.isNotEmpty()) {
                         Button(
-                            onClick = {
-                                onAddTrack(title, artist, mood, mp3Url, audienceScope)
-                                title = ""
-                                artist = ""
-                                mp3Url = ""
-                            },
-                            enabled = !isBusy && title.isNotBlank() && mp3Url.trim().startsWith("https://"),
-                            modifier = Modifier.weight(1f).height(48.dp).testTag("admin_publish_song_button"),
+                            onClick = { onPublishBulkTracks(audienceScope) },
+                            enabled = !isBusy && bulkDrafts.isNotEmpty(),
+                            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("admin_bulk_publish_button"),
                         ) {
-                            Icon(Icons.Filled.Add, contentDescription = null)
+                            Icon(Icons.Filled.PlaylistAdd, contentDescription = null)
                             Spacer(Modifier.size(6.dp))
-                            Text("Publish MP3")
+                            Text("Publish All (${bulkDrafts.size} Songs)")
+                        }
+                    }
+                }
+            }
+        }
+
+        if (addMode == 1 && bulkDrafts.isNotEmpty()) {
+            item {
+                Text(
+                    text = "Bulk Queue (${bulkDrafts.size} songs ready)",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            }
+            items(bulkDrafts, key = { it.draftId }) { draft ->
+                val playingThis = previewingUrl == draft.mp3Url
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = draft.title.ifBlank { "Untitled Song" },
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = "${draft.artist.ifBlank { "Auto / Admin Studio" }} • ${draft.mood}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = { onPreviewUrl(draft.mp3Url) }) {
+                                Icon(
+                                    imageVector = if (playingThis) Icons.Filled.Stop else Icons.Filled.PlayArrow,
+                                    contentDescription = "Preview song",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            IconButton(onClick = { editingDraft = draft }) {
+                                Icon(Icons.Filled.Edit, contentDescription = "Edit song info")
+                            }
+                            IconButton(onClick = { onRemoveBulkDraft(draft.draftId) }) {
+                                Icon(Icons.Filled.DeleteOutline, contentDescription = "Remove from queue", tint = MaterialTheme.colorScheme.error)
+                            }
                         }
                     }
                 }
@@ -750,6 +1031,58 @@ private fun AdminMusicTab(
                 }
             }
         }
+    }
+
+    editingDraft?.let { target ->
+        var editTitle by remember(target.draftId) { mutableStateOf(target.title) }
+        var editArtist by remember(target.draftId) { mutableStateOf(target.artist) }
+        var editMood by remember(target.draftId) { mutableStateOf(target.mood) }
+
+        AlertDialog(
+            onDismissRequest = { editingDraft = null },
+            title = { Text("Edit Song Info") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = editTitle,
+                        onValueChange = { editTitle = it },
+                        label = { Text("Song Title") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = editArtist,
+                        onValueChange = { editArtist = it },
+                        label = { Text("Artist") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = editMood,
+                        onValueChange = { editMood = it },
+                        label = { Text("Mood") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onUpdateBulkDraft(target.draftId, editTitle, editArtist, editMood)
+                        editingDraft = null
+                    },
+                    enabled = editTitle.isNotBlank(),
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingDraft = null }) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 }
 

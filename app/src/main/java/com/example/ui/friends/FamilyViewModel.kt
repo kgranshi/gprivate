@@ -136,8 +136,18 @@ class FamilyViewModel(
                     musicEngine.syncPlayback(BuiltInTracks.all.first().id, false, null)
                 } else {
                     val m = room.music
-                    val mp3Url = tracks.firstOrNull { it.trackId == m.trackId }?.mp3Url
-                    musicEngine.syncPlayback(m.trackId, m.playing, mp3Url)
+                    val familyTracks = tracks.filter { it.isAllowedInFamily() }
+                    val mp3Url = familyTracks.firstOrNull { it.trackId == m.trackId }?.mp3Url
+                    val canAutoAdvance = m.updatedByUid == currentUserId ||
+                        (m.updatedByUid.isBlank() && room.ownerUid == currentUserId)
+                    musicEngine.syncPlayback(
+                        trackId = m.trackId,
+                        shouldPlay = m.playing,
+                        mp3Url = mp3Url,
+                        onTrackCompleted = if (canAutoAdvance) {
+                            { nextTrack(room, familyTracks) }
+                        } else null,
+                    )
                 }
             }
         }
@@ -363,6 +373,24 @@ class FamilyViewModel(
         }
     }
 
+    fun nextTrack(room: FamilyRoom, availableCatalogTracks: List<CatalogTrack> = catalogTracksStream.value.filter { it.isAllowedInFamily() }) {
+        if (availableCatalogTracks.isNotEmpty() &&
+            (availableCatalogTracks.any { it.trackId == room.music.trackId } || room.music.trackId.isNotBlank())
+        ) {
+            val idx = availableCatalogTracks.indexOfFirst { it.trackId == room.music.trackId }
+            val next = if (idx >= 0) {
+                availableCatalogTracks[(idx + 1) % availableCatalogTracks.size]
+            } else {
+                availableCatalogTracks.first()
+            }
+            selectAndPlayTrack(room, next)
+            return
+        }
+        val idx = BuiltInTracks.all.indexOfFirst { it.id == room.music.trackId }
+        val nextBuiltIn = BuiltInTracks.all[(idx + 1) % BuiltInTracks.all.size]
+        selectAndPlayBuiltInTrack(room, nextBuiltIn.id)
+    }
+
     fun startBuiltInGame(room: FamilyRoom, gameType: String) {
         if (gameType == "TRUTH_OR_DARE") return
         val board = when (gameType) {
@@ -456,10 +484,13 @@ class FamilyViewModel(
     fun reportFamilyHtmlGameResult(room: FamilyRoom, result: String) {
         val g = room.game
         if (g.gameStatus != "ACTIVE") return
-        val winner = when (result.trim()) {
-            "DRAW" -> "DRAW"
-            "P1" -> room.ownerUid
-            "ME" -> currentUserId
+        val cleanResult = result.trim()
+        val winner = when {
+            cleanResult == "DRAW" -> "DRAW"
+            cleanResult == "P1" -> room.ownerUid
+            cleanResult == "ME" -> currentUserId
+            cleanResult.startsWith("BOT") -> cleanResult.take(64)
+            cleanResult in room.memberUids -> cleanResult
             else -> currentUserId
         }
         viewModelScope.launch {

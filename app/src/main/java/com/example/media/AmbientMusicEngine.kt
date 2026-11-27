@@ -24,10 +24,23 @@ class AmbientMusicEngine {
     private var activeTrackId: String? = null
     private var activeMp3Url: String? = null
     private var isCurrentlyPlaying = false
+    private var onTrackCompletedCallback: (() -> Unit)? = null
 
-    fun syncPlayback(trackId: String, shouldPlay: Boolean, mp3Url: String? = null) {
+    fun syncPlayback(
+        trackId: String,
+        shouldPlay: Boolean,
+        mp3Url: String? = null,
+        onTrackCompleted: (() -> Unit)? = null,
+    ) {
+        onTrackCompletedCallback = onTrackCompleted
         val cleanUrl = mp3Url?.trim()?.takeIf { it.startsWith("https://") }
         if (shouldPlay == isCurrentlyPlaying && trackId == activeTrackId && cleanUrl == activeMp3Url) {
+            mediaPlayer?.let { mp ->
+                val wantLoop = onTrackCompleted == null
+                if (mp.isLooping != wantLoop) {
+                    runCatching { mp.isLooping = wantLoop }
+                }
+            }
             return
         }
         stopInternal()
@@ -37,13 +50,13 @@ class AmbientMusicEngine {
         if (!shouldPlay) return
 
         if (cleanUrl != null) {
-            startMp3Stream(trackId, cleanUrl)
+            startMp3Stream(trackId, cleanUrl, loopSingleTrack = onTrackCompleted == null)
         } else {
             startBuiltInSynth(trackId)
         }
     }
 
-    private fun startMp3Stream(trackId: String, url: String) {
+    private fun startMp3Stream(trackId: String, url: String, loopSingleTrack: Boolean) {
         try {
             val player = MediaPlayer().apply {
                 setAudioAttributes(
@@ -52,13 +65,23 @@ class AmbientMusicEngine {
                         .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                         .build()
                 )
-                isLooping = true
+                isLooping = loopSingleTrack
                 setDataSource(url)
                 setOnPreparedListener { mp ->
                     if (isCurrentlyPlaying && activeTrackId == trackId) {
                         try {
                             mp.start()
                         } catch (_: Throwable) {
+                        }
+                    }
+                }
+                setOnCompletionListener {
+                    if (isCurrentlyPlaying && activeTrackId == trackId) {
+                        val callback = onTrackCompletedCallback
+                        if (callback != null) {
+                            scope.launch(Dispatchers.Main) {
+                                callback.invoke()
+                            }
                         }
                     }
                 }

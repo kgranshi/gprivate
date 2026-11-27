@@ -313,7 +313,7 @@ data class FriendMessage(
 @Keep
 @IgnoreExtraProperties
 data class GameState(
-    val gameType: String = "NONE",   // NONE, TIC_TAC_TOE, CONNECT_FOUR, RPS_DUEL, COUPLE_QUIZ, TRUTH_OR_DARE, WORD_SCRAMBLE, LUDO, CHESS, CARROM, POOL, HTML_WEB_GAME
+    val gameType: String = "NONE",   // NONE, TIC_TAC_TOE, CONNECT_FOUR, RPS_DUEL, COUPLE_QUIZ, TRUTH_OR_DARE, WORD_SCRAMBLE, LUDO, BAGH_CHAL, CHESS, CARROM, POOL, HTML_WEB_GAME
     val gameStatus: String = "IDLE", // IDLE, CHALLENGE, ACTIVE, FINISHED
     val proposedByUid: String = "",
     val proposedByName: String = "",

@@ -410,7 +410,16 @@ class RoomViewModel(
                 } else {
                     val mp3Url = catalogTracks.firstOrNull { it.trackId == room.music.trackId }?.mp3Url
                     val watchActive = room.watch.videoId.isNotBlank() && room.watch.playing
-                    musicEngine.syncPlayback(room.music.trackId, room.music.playing && !watchActive, mp3Url)
+                    val canAutoAdvance = room.music.updatedByUid == currentUserId ||
+                        (room.music.updatedByUid.isBlank() && room.ownerUid == currentUserId)
+                    musicEngine.syncPlayback(
+                        trackId = room.music.trackId,
+                        shouldPlay = room.music.playing && !watchActive,
+                        mp3Url = mp3Url,
+                        onTrackCompleted = if (canAutoAdvance) {
+                            { nextMusicTrack(room) }
+                        } else null,
+                    )
 
                     val passcode = passcodes[room.roomCode]
                     val verifiedInSession = verifiedEpochs[room.roomCode] == room.epoch
@@ -486,7 +495,16 @@ class RoomViewModel(
 
         val mp3Url = catalogTracks.firstOrNull { it.trackId == room.music.trackId }?.mp3Url
         val watchActive = room.watch.videoId.isNotBlank() && room.watch.playing
-        musicEngine.syncPlayback(room.music.trackId, room.music.playing && !watchActive, mp3Url)
+        val canAutoAdvance = room.music.updatedByUid == currentUserId ||
+            (room.music.updatedByUid.isBlank() && room.ownerUid == currentUserId)
+        musicEngine.syncPlayback(
+            trackId = room.music.trackId,
+            shouldPlay = room.music.playing && !watchActive,
+            mp3Url = mp3Url,
+            onTrackCompleted = if (canAutoAdvance) {
+                { nextMusicTrack(room) }
+            } else null,
+        )
     }
 
     private fun decryptMessages(
@@ -954,7 +972,7 @@ class RoomViewModel(
     }
 
     fun nextMusicTrack(room: PrivateRoom) {
-        val combined = BuiltInTracks.all + catalogTracksStream.value.map {
+        val catalogItems = catalogTracksStream.value.map {
             CuratedTrack(
                 id = it.trackId,
                 title = it.title,
@@ -965,6 +983,11 @@ class RoomViewModel(
                 chordHz = listOf(220.0),
                 mp3Url = it.mp3Url,
             )
+        }
+        val combined = if (catalogItems.any { it.id == room.music.trackId } && catalogItems.size > 1) {
+            catalogItems
+        } else {
+            catalogItems + BuiltInTracks.all
         }
         val idx = combined.indexOfFirst { it.id == room.music.trackId }
         val nextTrack = combined[(idx + 1) % combined.size]
@@ -1053,7 +1076,7 @@ class RoomViewModel(
             "TIC_TAC_TOE" -> "........."
             "CONNECT_FOUR" -> ".".repeat(42)
             "RPS_DUEL" -> "1|0|0|-|-"
-            "LUDO", "CHESS", "CARROM", "POOL" -> "{}"
+            "LUDO", "BAGH_CHAL", "CHESS", "CARROM", "POOL" -> "{}"
             else -> ""
         }
         val nextGame = room.game.copy(
@@ -1094,7 +1117,7 @@ class RoomViewModel(
             "TIC_TAC_TOE" -> "........."
             "CONNECT_FOUR" -> ".".repeat(42)
             "RPS_DUEL" -> "1|0|0|-|-"
-            "LUDO", "CHESS", "CARROM", "POOL" -> "{}"
+            "LUDO", "BAGH_CHAL", "CHESS", "CARROM", "POOL" -> "{}"
             "HTML_WEB_GAME" -> {
                 val gameId = g.board.substringBefore("|")
                 "$gameId|{}"
@@ -1332,13 +1355,15 @@ class RoomViewModel(
         if (g.gameType !in HTML_GAME_TYPES) return
 
         val partnerUid = room.partnerUidFor(currentUserId)
-        val winnerUid = when (result.trim()) {
-            "DRAW" -> "DRAW"
-            "P1" -> room.memberOneUid
-            "P2" -> room.memberTwoUid ?: currentUserId
-            "ME" -> currentUserId
-            "PARTNER" -> partnerUid ?: currentUserId
-            else -> if (result in room.memberUids) result else currentUserId
+        val winnerUid = when {
+            result.trim() == "DRAW" -> "DRAW"
+            result.trim() == "P1" -> room.memberOneUid
+            result.trim() == "P2" -> room.memberTwoUid ?: "BOT_AI"
+            result.trim() == "ME" -> currentUserId
+            result.trim() == "PARTNER" -> partnerUid ?: "BOT_AI"
+            result.trim().startsWith("BOT") -> result.trim().take(64)
+            result.trim() in room.memberUids -> result.trim()
+            else -> currentUserId
         }
 
         val p1Score = if (winnerUid == room.memberOneUid) g.playerOneScore + 1L else g.playerOneScore
@@ -1644,6 +1669,6 @@ class RoomViewModel(
     private companion object {
         const val TAG = "RoomViewModel"
         const val STOP_TIMEOUT_MILLIS = 5000L
-        val HTML_GAME_TYPES = setOf("LUDO", "CHESS", "CARROM", "POOL", "HTML_WEB_GAME")
+        val HTML_GAME_TYPES = setOf("LUDO", "BAGH_CHAL", "CHESS", "CARROM", "POOL", "HTML_WEB_GAME")
     }
 }

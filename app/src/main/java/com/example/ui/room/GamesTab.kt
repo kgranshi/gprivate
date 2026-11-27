@@ -59,6 +59,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.CatalogGame
 import com.example.data.PrivateRoom
+import com.example.ui.games.baghchal.BaghChal3DArena
+import com.example.ui.games.ludo.LudoParticipant
+import com.example.ui.games.ludo.NepaliLudo3DArena
 
 @Composable
 fun GamesTab(
@@ -86,7 +89,7 @@ fun GamesTab(
     val resolvedTitle = gameTitle(game.gameType, game.board, catalogGames)
     val isMyTurnOrSolo = room.partnerUidFor(currentUserId) == null || game.turnUid == currentUserId
     val isHtmlGameActive = (game.gameStatus == "ACTIVE" || game.gameStatus == "FINISHED") &&
-        game.gameType in setOf("LUDO", "CHESS", "CARROM", "POOL", "HTML_WEB_GAME")
+        game.gameType in setOf("LUDO", "BAGH_CHAL", "CHESS", "CARROM", "POOL", "HTML_WEB_GAME")
 
     val rootModifier = if (isHtmlGameActive) {
         modifier
@@ -136,11 +139,18 @@ fun GamesTab(
                     color = MaterialTheme.colorScheme.primary,
                 )
                 GameChoiceCard(
-                    title = "Ludo Duel",
-                    subtitle = "1v1 board race with dice, captures & home stretch",
+                    title = "3D नेपाली लुडो (Nepali Ludo)",
+                    subtitle = "3D wood & Dhaka board, Classic/Fast/Pro काट्ने & AI bots",
                     icon = Icons.Filled.Casino,
                     onClick = { onProposeGame("LUDO") },
                     testTag = "propose_ludo_button",
+                )
+                GameChoiceCard(
+                    title = "3D बाघ चाल • बुद्धि चाल",
+                    subtitle = "5×5 बाघ-बाख्रा & 3×3 बुद्धि चाल • Carved 3D Sal-wood & Smart AI",
+                    icon = Icons.Filled.GridOn,
+                    onClick = { onProposeGame("BAGH_CHAL") },
+                    testTag = "propose_baghchal_button",
                 )
                 GameChoiceCard(
                     title = "Chess",
@@ -309,9 +319,10 @@ fun GamesTab(
                             style = MaterialTheme.typography.titleLarge,
                         )
                         val turnLabel = when {
-                            game.gameStatus == "FINISHED" -> when (game.winnerUid) {
-                                "DRAW" -> "Match ended in a draw!"
-                                currentUserId -> "You won this round!"
+                            game.gameStatus == "FINISHED" -> when {
+                                game.winnerUid == "DRAW" -> "Match ended in a draw!"
+                                game.winnerUid == currentUserId -> "You won this round!"
+                                game.winnerUid.startsWith("BOT") -> "AI Bot won this round!"
                                 else -> "$partnerName won this round!"
                             }
                             room.partnerUidFor(currentUserId) == null -> "Your move (Solo test mode)"
@@ -370,7 +381,45 @@ fun GamesTab(
                         enabled = game.gameStatus == "ACTIVE" && isMyTurnOrSolo,
                         onSubmitGuess = onSubmitWordScrambleGuess,
                     )
-                    "LUDO", "CHESS", "CARROM", "POOL", "HTML_WEB_GAME" -> InRoomGameWebView(
+                    "LUDO" -> {
+                        val ludoParticipants = remember(room.memberOneUid, room.memberOneName, room.memberTwoUid, room.memberTwoName) {
+                            buildList {
+                                add(LudoParticipant(room.memberOneUid, room.memberOneName.ifBlank { "Player 1" }))
+                                val p2 = room.memberTwoUid
+                                if (!p2.isNullOrBlank()) {
+                                    add(LudoParticipant(p2, room.memberTwoName?.ifBlank { "Player 2" } ?: "Player 2"))
+                                }
+                            }
+                        }
+                        NepaliLudo3DArena(
+                            boardJson = game.board,
+                            gameStatus = game.gameStatus,
+                            participants = ludoParticipants,
+                            currentUserId = currentUserId,
+                            hostUid = room.memberOneUid,
+                            onSendState = onHtmlGameState,
+                            onReportWin = onHtmlGameWin,
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                        )
+                    }
+                    "BAGH_CHAL" -> BaghChal3DArena(
+                        boardJson = game.board,
+                        gameStatus = game.gameStatus,
+                        p1Uid = room.memberOneUid,
+                        p1Name = room.memberOneName.ifBlank { "Player 1" },
+                        p2Uid = room.memberTwoUid,
+                        p2Name = room.memberTwoName,
+                        currentUserId = currentUserId,
+                        hostUid = room.memberOneUid,
+                        onSendState = onHtmlGameState,
+                        onReportWin = onHtmlGameWin,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                    )
+                    "CHESS", "CARROM", "POOL", "HTML_WEB_GAME" -> InRoomGameWebView(
                         room = room,
                         currentUserId = currentUserId,
                         catalogGames = catalogGames,
@@ -905,7 +954,8 @@ private fun gameTitle(type: String, board: String, catalogGames: List<CatalogGam
         if (!found.isNullOrBlank()) return found
     }
     return when (type) {
-        "LUDO" -> "Ludo Duel"
+        "LUDO" -> "3D नेपाली लुडो"
+        "BAGH_CHAL" -> "3D बाघ चाल • बुद्धि चाल"
         "CHESS" -> "Chess"
         "CARROM" -> "Carrom Board"
         "POOL" -> "8-Ball Pool"

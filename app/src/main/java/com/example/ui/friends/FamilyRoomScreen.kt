@@ -121,6 +121,9 @@ import com.example.media.ChatMediaLimits
 import com.example.media.InAppVideoPlayerDialog
 import com.example.media.InlineVoiceNotePlayer
 import com.example.media.VoiceNoteRecorder
+import com.example.ui.games.baghchal.BaghChal3DArena
+import com.example.ui.games.ludo.LudoParticipant
+import com.example.ui.games.ludo.NepaliLudo3DArena
 import com.example.ui.room.InRoomGameWebView
 import com.example.ui.room.RoomThemeBackdrop
 import com.example.ui.theme.LocalResolvedRoomTheme
@@ -1543,7 +1546,7 @@ private fun FamilyGamesPane(
     val safeGames = remember(catalogGames) { catalogGames.filter { it.isAllowedInFamily() } }
     val game = room.game
     val isHtmlGame = (game.gameStatus == "ACTIVE" || game.gameStatus == "FINISHED") &&
-        game.gameType in setOf("LUDO", "CHESS", "CARROM", "POOL", "HTML_WEB_GAME")
+        game.gameType in setOf("LUDO", "BAGH_CHAL", "CHESS", "CARROM", "POOL", "HTML_WEB_GAME")
 
     if (isHtmlGame) {
         val otherUid = room.memberUids.firstOrNull { it != currentUserId }
@@ -1567,24 +1570,83 @@ private fun FamilyGamesPane(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                val headerText = when {
+                    game.gameStatus == "FINISHED" -> {
+                        val winnerName = when {
+                            game.winnerUid == "DRAW" -> "Match Draw!"
+                            game.winnerUid.startsWith("BOT") -> "AI Bot Won!"
+                            else -> room.memberNames[game.winnerUid] ?: "Winner"
+                        }
+                        if (game.winnerUid == "DRAW") winnerName else "🏆 $winnerName Won!"
+                    }
+                    game.gameType == "LUDO" -> "3D नेपाली लुडो"
+                    game.gameType == "BAGH_CHAL" -> "3D बाघ चाल • बुद्धि चाल"
+                    else -> "Family Game: ${game.gameType}"
+                }
                 Text(
-                    text = if (game.gameStatus == "FINISHED") "Match Finished!" else "Family Game: ${game.gameType}",
+                    text = headerText,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                 )
-                IconButton(onClick = onCloseGame) {
-                    Icon(Icons.Filled.Close, contentDescription = "Close game")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (game.gameStatus == "FINISHED" && (game.gameType == "LUDO" || game.gameType == "BAGH_CHAL")) {
+                        OutlinedButton(onClick = { onStartBuiltInGame(game.gameType) }) {
+                            Text("Play Again")
+                        }
+                    }
+                    IconButton(onClick = onCloseGame) {
+                        Icon(Icons.Filled.Close, contentDescription = "Close game")
+                    }
                 }
             }
-            InRoomGameWebView(
-                room = adapterRoom,
-                currentUserId = currentUserId,
-                catalogGames = safeGames,
-                onSendState = onHtmlGameState,
-                onReportWin = onHtmlGameWin,
-                onShowNotice = onShowNotice,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-            )
+            if (game.gameType == "LUDO") {
+                val ludoParticipants = remember(room.ownerUid, room.memberUids, room.memberNames) {
+                    val orderedUids = buildList {
+                        add(room.ownerUid)
+                        room.memberUids.filter { it != room.ownerUid }.take(3).forEach { add(it) }
+                    }
+                    orderedUids.mapIndexed { idx, uid ->
+                        LudoParticipant(uid, room.memberNames[uid]?.ifBlank { "Member ${idx + 1}" } ?: "Member ${idx + 1}")
+                    }
+                }
+                NepaliLudo3DArena(
+                    boardJson = game.board,
+                    gameStatus = game.gameStatus,
+                    participants = ludoParticipants,
+                    currentUserId = currentUserId,
+                    hostUid = room.ownerUid,
+                    onSendState = onHtmlGameState,
+                    onReportWin = onHtmlGameWin,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                )
+            } else if (game.gameType == "BAGH_CHAL") {
+                val hostName = room.memberNames[room.ownerUid]?.ifBlank { "Host" } ?: "Host"
+                val opponentUid = room.memberUids.firstOrNull { it != room.ownerUid }
+                val opponentName = opponentUid?.let { room.memberNames[it] }
+                BaghChal3DArena(
+                    boardJson = game.board,
+                    gameStatus = game.gameStatus,
+                    p1Uid = room.ownerUid,
+                    p1Name = hostName,
+                    p2Uid = opponentUid,
+                    p2Name = opponentName,
+                    currentUserId = currentUserId,
+                    hostUid = room.ownerUid,
+                    onSendState = onHtmlGameState,
+                    onReportWin = onHtmlGameWin,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                )
+            } else {
+                InRoomGameWebView(
+                    room = adapterRoom,
+                    currentUserId = currentUserId,
+                    catalogGames = safeGames,
+                    onSendState = onHtmlGameState,
+                    onReportWin = onHtmlGameWin,
+                    onShowNotice = onShowNotice,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                )
+            }
         }
         return
     }
@@ -1676,7 +1738,8 @@ private fun FamilyGamesPane(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            FamilyGameCard("Ludo", "Family board race", Icons.Filled.Casino) { onStartBuiltInGame("LUDO") }
+            FamilyGameCard("3D नेपाली लुडो", "2–4 players • 3D wood board, Dhaka trim & AI bots", Icons.Filled.Casino) { onStartBuiltInGame("LUDO") }
+            FamilyGameCard("3D बाघ चाल • बुद्धि चाल", "5×5 बाघ-बाख्रा & 3×3 बुद्धि चाल • 3D Sal-wood & Smart AI", Icons.Filled.GridOn) { onStartBuiltInGame("BAGH_CHAL") }
             FamilyGameCard("Chess", "Classic strategy board", Icons.Filled.GridOn) { onStartBuiltInGame("CHESS") }
             FamilyGameCard("Carrom Board", "Touch striker & coins", Icons.Filled.RadioButtonChecked) { onStartBuiltInGame("CARROM") }
             FamilyGameCard("8-Ball Pool", "Friendly pocket billiards", Icons.Filled.SportsEsports) { onStartBuiltInGame("POOL") }

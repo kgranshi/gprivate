@@ -317,6 +317,63 @@ class AdminRepository(
         }
     }
 
+    data class BulkCatalogTrackInput(
+        val title: String,
+        val artist: String,
+        val mood: String,
+        val mp3Url: String,
+    )
+
+    suspend fun saveCatalogTracksBulk(
+        tracks: List<BulkCatalogTrackInput>,
+        audienceScope: String = "BOTH",
+        active: Boolean = true,
+    ): Result<Int> {
+        val cleanScope = audienceScope.trim().uppercase()
+            .takeIf { it in VALID_AUDIENCE_SCOPES } ?: "BOTH"
+        return try {
+            val uid = requireUserId()
+            val prepared = tracks.mapNotNull { raw ->
+                val cleanUrl = raw.mp3Url.trim()
+                val cleanTitle = raw.title.trim().take(80)
+                if (cleanTitle.isBlank() || !cleanUrl.startsWith("https://") || cleanUrl.length !in 10..500) {
+                    null
+                } else {
+                    val cleanArtist = raw.artist.trim().ifBlank { "Admin Studio" }.take(80)
+                    val cleanMood = raw.mood.trim().ifBlank { "Romantic" }.take(40)
+                    val id = generateCatalogId("trk")
+                    id to mapOf(
+                        "trackId" to id,
+                        "title" to cleanTitle,
+                        "artist" to cleanArtist,
+                        "mood" to cleanMood,
+                        "mp3Url" to cleanUrl,
+                        "audienceScope" to cleanScope,
+                        "active" to active,
+                        "addedByUid" to uid,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                }
+            }
+            require(prepared.isNotEmpty()) { "Add at least one valid HTTPS MP3 URL with a title." }
+
+            prepared.chunked(350).forEach { chunk ->
+                val batch = db.batch()
+                chunk.forEach { (id, data) ->
+                    batch.set(db.collection("catalog_tracks").document(id), data)
+                }
+                batch.commit().await()
+            }
+            Result.success(prepared.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "catalog_tracks/bulk")
+            Result.failure(e)
+        }
+    }
+
     suspend fun toggleTrackActive(track: CatalogTrack): Result<Unit> {
         return saveCatalogTrack(
             existingTrackId = track.trackId,
