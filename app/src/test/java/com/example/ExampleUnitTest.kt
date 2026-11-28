@@ -33,6 +33,21 @@ class ExampleUnitTest {
   }
 
   @Test
+  fun room_crypto_key_and_password_helpers_work() {
+    val key1 = com.example.crypto.RoomCrypto.deriveEpochKey("GPR7X4K2", "auto_secret_1234", 1L)
+    val key2 = com.example.crypto.RoomCrypto.deriveEpochKey("gpr7x4k2", " auto_secret_1234 ", 1L)
+    assertArrayEquals(key1.encoded, key2.encoded)
+    assertEquals(
+      com.example.crypto.RoomCrypto.passcodeVerifierHash("GPR7X4K2", "1234"),
+      com.example.crypto.RoomCrypto.passcodeVerifierHash("gpr7x4k2", " 1234 ")
+    )
+    val salt = com.example.crypto.RoomCrypto.generateSaltHex()
+    val hash = com.example.crypto.RoomCrypto.hashAppPassword("Secret@123", salt)
+    assertTrue(com.example.crypto.RoomCrypto.verifyAppPassword("Secret@123", salt, hash))
+    assertFalse(com.example.crypto.RoomCrypto.verifyAppPassword("WrongPass", salt, hash))
+  }
+
+  @Test
   fun mp3_metadata_extractor_parses_urls_and_bulk_lines() {
     val splitGuess = Mp3MetadataExtractor.guessFromUrl("https://songs.pages.dev/01%20-%20Sajjan%20Raj%20Vaidya%20-%20Chitthi%20Bhitra.mp3")
     assertEquals("Sajjan Raj Vaidya", splitGuess.artist)
