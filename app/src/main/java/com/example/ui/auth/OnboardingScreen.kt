@@ -114,7 +114,6 @@ fun OnboardingScreen(
     }
 
     val passwordValid = passwordInput.length >= 4 && passwordInput == confirmPasswordInput
-    val displayNameUnlocked = passwordValid
     val canSubmit = !isBusy &&
         acceptedTerms &&
         usernameSyntaxValid &&
@@ -370,16 +369,7 @@ fun OnboardingScreen(
                     OutlinedTextField(
                         value = displayNameInput,
                         onValueChange = { displayNameInput = it },
-                        enabled = displayNameUnlocked,
-                        label = {
-                            Text(
-                                if (displayNameUnlocked) {
-                                    "Display Name (e.g. G Chat Member)"
-                                } else {
-                                    "Set & confirm password above to unlock Display Name"
-                                }
-                            )
-                        },
+                        label = { Text("Display Name (shown to friends instead of Gmail)") },
                         leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("onboarding_display_name_input"),

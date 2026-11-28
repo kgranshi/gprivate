@@ -68,7 +68,8 @@ fun UnifiedRoomHeader(
     onRequestExitPrivate: () -> Unit,
 ) {
     val context = LocalContext.current
-    val partnerName = room.partnerNameFor(currentUserId)
+    val partnerName = partnerPresence?.displayName?.trim()?.takeIf { it.isNotBlank() }
+        ?: room.partnerNameFor(currentUserId)
 
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     LaunchedEffect(partnerPresence?.typingAtMs, partnerPresence?.typingToId) {

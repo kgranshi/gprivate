@@ -18,11 +18,20 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Cameraswitch
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.PhoneInTalk
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.VideocamOff
+import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -30,6 +39,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -120,6 +131,7 @@ fun LiveCallStage(
     telemetry: WebRtcTelemetryState,
     onFlipCamera: () -> Unit,
     onSelectQualityMode: (CallQualityMode) -> Unit,
+    onExpandFullScreen: (() -> Unit)? = null,
     stageHeightDp: Int = 300,
     modifier: Modifier = Modifier,
 ) {
@@ -216,16 +228,36 @@ fun LiveCallStage(
                     .padding(10.dp),
             )
 
-            // Local camera PiP + Flip camera button bottom-end / top-end
+            // Expand to full screen button (top-end when video active)
+            if (onExpandFullScreen != null && callStatus == "ACTIVE" && !videoPausedForGame) {
+                IconButton(
+                    onClick = onExpandFullScreen,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp)
+                        .size(34.dp)
+                        .background(Color.Black.copy(alpha = 0.55f), CircleShape)
+                        .testTag("call_expand_fullscreen_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Fullscreen,
+                        contentDescription = "Full screen video",
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+
+            // Compact local camera PiP + small Flip camera button inside corner
             if (showLocalVideo) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(10.dp)
-                        .width(96.dp)
-                        .height(132.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .border(1.5.dp, Color.White.copy(alpha = 0.7f), RoundedCornerShape(14.dp)),
+                        .width(74.dp)
+                        .height(102.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .border(1.5.dp, Color.White.copy(alpha = 0.78f), RoundedCornerShape(12.dp)),
                 ) {
                     WebRtcVideoSurface(
                         track = localTrack,
@@ -234,23 +266,22 @@ fun LiveCallStage(
                         isOverlay = true,
                         modifier = Modifier.fillMaxSize(),
                     )
-                }
-
-                IconButton(
-                    onClick = onFlipCamera,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(10.dp)
-                        .size(40.dp)
-                        .background(Color.Black.copy(alpha = 0.55f), CircleShape)
-                        .testTag("call_flip_camera_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Cameraswitch,
-                        contentDescription = "Flip camera",
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp),
-                    )
+                    IconButton(
+                        onClick = onFlipCamera,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(4.dp)
+                            .size(26.dp)
+                            .background(Color.Black.copy(alpha = 0.62f), CircleShape)
+                            .testTag("call_flip_camera_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Cameraswitch,
+                            contentDescription = "Flip camera",
+                            tint = Color.White,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
                 }
             }
         }
@@ -325,6 +356,255 @@ private fun NetworkTelemetryPill(
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
                 color = Color.White,
             )
+        }
+    }
+}
+
+@Composable
+fun FullScreenVideoCallOverlay(
+    partnerName: String,
+    callStatus: String,
+    cameraOn: Boolean,
+    videoPausedForGame: Boolean,
+    hasCameraPermission: Boolean,
+    myMuted: Boolean,
+    localSpeakerOn: Boolean,
+    localTrack: VideoTrack?,
+    remoteTrack: VideoTrack?,
+    eglContext: EglBase.Context,
+    telemetry: WebRtcTelemetryState,
+    onMinimize: () -> Unit,
+    onToggleMute: () -> Unit,
+    onToggleCamera: () -> Unit,
+    onToggleSpeaker: () -> Unit,
+    onFlipCamera: () -> Unit,
+    onEndCall: () -> Unit,
+) {
+    val showRemoteVideo = remoteTrack != null && callStatus == "ACTIVE" && !videoPausedForGame
+    val showLocalVideo = localTrack != null && cameraOn && hasCameraPermission && !videoPausedForGame
+
+    Dialog(
+        onDismissRequest = onMinimize,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+        ) {
+            if (showRemoteVideo) {
+                WebRtcVideoSurface(
+                    track = remoteTrack,
+                    eglContext = eglContext,
+                    mirror = false,
+                    isOverlay = false,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(92.dp)
+                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f), CircleShape)
+                            .border(1.5.dp, Color.White.copy(alpha = 0.35f), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PhoneInTalk,
+                            contentDescription = partnerName,
+                            tint = Color.White,
+                            modifier = Modifier.size(40.dp),
+                        )
+                    }
+                    Text(
+                        text = partnerName,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                    )
+                    Text(
+                        text = "Connected • Waiting for partner video",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.78f),
+                    )
+                }
+            }
+
+            // Top Overlay: Telemetry + Partner Name + Minimize button
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color.Black.copy(alpha = 0.56f),
+                    ) {
+                        Text(
+                            text = partnerName,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        )
+                    }
+                    NetworkTelemetryPill(
+                        telemetry = telemetry,
+                        callStatus = callStatus,
+                    )
+                }
+
+                IconButton(
+                    onClick = onMinimize,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .background(Color.Black.copy(alpha = 0.58f), CircleShape)
+                        .testTag("fullscreen_call_minimize_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.FullscreenExit,
+                        contentDescription = "Minimize full screen video",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+
+            // Small corner self-preview (top-right / above controls on bottom-end) with tiny flip button
+            if (showLocalVideo) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .navigationBarsPadding()
+                        .padding(end = 14.dp, bottom = 96.dp)
+                        .width(82.dp)
+                        .height(114.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .border(1.5.dp, Color.White.copy(alpha = 0.8f), RoundedCornerShape(14.dp)),
+                ) {
+                    WebRtcVideoSurface(
+                        track = localTrack,
+                        eglContext = eglContext,
+                        mirror = telemetry.isFrontCamera,
+                        isOverlay = true,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    IconButton(
+                        onClick = onFlipCamera,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(4.dp)
+                            .size(26.dp)
+                            .background(Color.Black.copy(alpha = 0.65f), CircleShape)
+                            .testTag("fullscreen_flip_camera_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Cameraswitch,
+                            contentDescription = "Flip camera",
+                            tint = Color.White,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
+            }
+
+            // Bottom floating control bar
+            Surface(
+                shape = RoundedCornerShape(30.dp),
+                color = Color.Black.copy(alpha = 0.68f),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 18.dp),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(
+                        onClick = onToggleMute,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .background(
+                                if (myMuted) MaterialTheme.colorScheme.error.copy(alpha = 0.85f)
+                                else Color.White.copy(alpha = 0.16f),
+                                CircleShape,
+                            )
+                            .testTag("fullscreen_call_mute_button"),
+                    ) {
+                        Icon(
+                            imageVector = if (myMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
+                            contentDescription = if (myMuted) "Unmute" else "Mute",
+                            tint = Color.White,
+                        )
+                    }
+
+                    IconButton(
+                        onClick = onToggleCamera,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .background(
+                                if (cameraOn) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+                                else Color.White.copy(alpha = 0.16f),
+                                CircleShape,
+                            )
+                            .testTag("fullscreen_call_camera_button"),
+                    ) {
+                        Icon(
+                            imageVector = if (cameraOn) Icons.Filled.Videocam else Icons.Filled.VideocamOff,
+                            contentDescription = "Toggle camera",
+                            tint = Color.White,
+                        )
+                    }
+
+                    IconButton(
+                        onClick = onToggleSpeaker,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .background(
+                                if (localSpeakerOn) MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+                                else Color.White.copy(alpha = 0.16f),
+                                CircleShape,
+                            )
+                            .testTag("fullscreen_call_speaker_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.VolumeUp,
+                            contentDescription = "Toggle speaker",
+                            tint = Color.White,
+                        )
+                    }
+
+                    IconButton(
+                        onClick = onEndCall,
+                        modifier = Modifier
+                            .size(52.dp)
+                            .background(MaterialTheme.colorScheme.error, CircleShape)
+                            .testTag("fullscreen_call_end_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.CallEnd,
+                            contentDescription = "End call",
+                            tint = Color.White,
+                        )
+                    }
+                }
+            }
         }
     }
 }

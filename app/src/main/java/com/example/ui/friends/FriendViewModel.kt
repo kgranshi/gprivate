@@ -27,6 +27,7 @@ import com.example.media.WebRtcTelemetryState
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -170,6 +171,14 @@ class FriendViewModel(
 
     private var lastTypingSentMs: Long = 0L
     private var lastTypingTarget: String = ""
+    private var ringingWatchJob: Job? = null
+    private var ringingWatchedKey: String = ""
+
+    private fun resolvePartnerDisplayName(friendship: Friendship, presence: UserPresence? = presenceStream.value[friendship.partnerUidFor(currentUserId)]): String {
+        if (friendship.isAdminSupport && !isAdmin) return "G Chat"
+        return presence?.displayName?.trim()?.takeIf { it.isNotBlank() }
+            ?: friendship.partnerNameFor(currentUserId)
+    }
 
     private fun resolvedDisplayName(): String {
         if (isAdmin) return "G Chat"
@@ -416,9 +425,45 @@ class FriendViewModel(
             }.collectLatest { (activeFriend, signals, iceConfig) ->
                 val call = activeFriend?.call
                 if (activeFriend == null || call == null || call.callStatus == "IDLE") {
+                    ringingWatchJob?.cancel()
+                    ringingWatchJob = null
+                    ringingWatchedKey = ""
                     webRtcEngine.endSession()
                 } else {
                     val isCaller = call.callerUid == currentUserId
+                    if (call.callStatus == "RINGING" && isCaller) {
+                        val watchKey = "${activeFriend.id}_${call.startedEpochMillis}"
+                        if (ringingWatchedKey != watchKey || ringingWatchJob?.isActive != true) {
+                            ringingWatchJob?.cancel()
+                            ringingWatchedKey = watchKey
+                            val capturedFriend = activeFriend
+                            val startedMs = call.startedEpochMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+                            ringingWatchJob = viewModelScope.launch {
+                                val partnerUid = capturedFriend.partnerUidFor(currentUserId)
+                                val deadline = startedMs + 28_000L
+                                while (isActive && System.currentTimeMillis() < deadline) {
+                                    delay(2_000L)
+                                    val pres = presenceStream.value[partnerUid]
+                                    val age = if (pres != null) System.currentTimeMillis() - pres.lastSeenMs else Long.MAX_VALUE
+                                    if (pres != null && (!pres.online || age > 120_000L)) {
+                                        val pName = resolvePartnerDisplayName(capturedFriend, pres)
+                                        _actionError.value = "$pName is offline — call ended."
+                                        endFriendCall(capturedFriend)
+                                        return@launch
+                                    }
+                                }
+                                if (isActive) {
+                                    val pName = resolvePartnerDisplayName(capturedFriend)
+                                    _statusBanner.value = "No answer from $pName — call ended."
+                                    endFriendCall(capturedFriend)
+                                }
+                            }
+                        }
+                    } else {
+                        ringingWatchJob?.cancel()
+                        ringingWatchJob = null
+                        ringingWatchedKey = ""
+                    }
                     val shouldRunWebRtc = isCaller || call.callStatus == "ACTIVE"
                     if (shouldRunWebRtc) {
                         val sessionEpoch = call.startedEpochMillis.takeIf { it > 0L } ?: 1L
@@ -575,6 +620,37 @@ class FriendViewModel(
         _selectedPairId.value = pairId
         if (pairId == null && lastTypingTarget.isNotBlank()) {
             clearTypingStatus()
+        }
+    }
+
+    fun openSupportChat() {
+        val list = (friendshipsStream.value as? UiState.Success)?.data.orEmpty()
+        val existing = list.firstOrNull { it.isAdminSupport && it.status == "ACCEPTED" }
+        if (existing != null) {
+            _selectedPairId.value = existing.id
+            return
+        }
+        val supportAdmin = supportAdminConfigStream.value
+        if (supportAdmin == null || supportAdmin.adminUid.isBlank()) {
+            _actionError.value = "G Chat support is connecting. Try again in a moment."
+            return
+        }
+        if (supportAdmin.adminUid == currentUserId) {
+            _statusBanner.value = "You are signed in as the G Chat Admin."
+            return
+        }
+        viewModelScope.launch {
+            _isBusy.value = true
+            repository.ensureAdminSupportFriendship(
+                adminUid = supportAdmin.adminUid,
+                adminDisplayName = "G Chat",
+                myDisplayName = resolvedDisplayName(),
+            ).onSuccess {
+                _selectedPairId.value = Friendship.pairIdFor(currentUserId, supportAdmin.adminUid)
+            }.onFailure { err ->
+                _actionError.value = err.localizedMessage ?: "Could not open G Chat support."
+            }
+            _isBusy.value = false
         }
     }
 
@@ -842,7 +918,7 @@ class FriendViewModel(
             _isBusy.value = true
             repository.acceptFriendRequest(friendship)
                 .onSuccess {
-                    _statusBanner.value = "You and ${friendship.partnerNameFor(currentUserId)} are now friends!"
+                    _statusBanner.value = "You and ${resolvePartnerDisplayName(friendship)} are now friends!"
                 }
                 .onFailure { err ->
                     _actionError.value = err.localizedMessage ?: "Could not accept request."
@@ -874,7 +950,7 @@ class FriendViewModel(
             _isBusy.value = true
             repository.submitUserReport(
                 reportedUid = friendship.partnerUidFor(currentUserId),
-                reportedName = friendship.partnerNameFor(currentUserId),
+                reportedName = resolvePartnerDisplayName(friendship),
                 reporterName = resolvedDisplayName(),
                 pairId = friendship.id,
                 reason = reason,
@@ -985,6 +1061,15 @@ class FriendViewModel(
             _actionError.value = "Users can send text messages to G Chat. Calls are Admin-initiated."
             return
         }
+        val partnerUid = friendship.partnerUidFor(currentUserId)
+        val partnerPresence = presenceStream.value[partnerUid]
+        val ageMs = if (partnerPresence != null) System.currentTimeMillis() - partnerPresence.lastSeenMs else Long.MAX_VALUE
+        val partnerOnlineNow = partnerPresence != null && partnerPresence.online && ageMs in 0L..120_000L
+        if (!partnerOnlineNow) {
+            val partnerName = resolvePartnerDisplayName(friendship, partnerPresence)
+            _actionError.value = "$partnerName is offline right now."
+            return
+        }
         val isVideo = callType == "VIDEO"
         val nextCall = CallState(
             callStatus = "RINGING",
@@ -1071,7 +1156,7 @@ class FriendViewModel(
                     privacyStore.saveRoomPasscode(bootstrap.roomId, bootstrap.autoSecret)
                     _pendingInviteRoomId.value = bootstrap.roomId
                     _statusBanner.value =
-                        "Private Room invite sent to ${friendship.partnerNameFor(currentUserId)}. Both devices will auto-connect as soon as they accept."
+                        "Private Room invite sent to ${resolvePartnerDisplayName(friendship)}. Both devices will auto-connect as soon as they accept."
                 }
                 .onFailure { err ->
                     _actionError.value = err.localizedMessage ?: "Failed to send Private Room invite."

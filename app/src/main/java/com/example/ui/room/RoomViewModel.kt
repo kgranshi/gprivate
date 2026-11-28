@@ -32,6 +32,9 @@ import com.example.media.WebRtcTelemetryState
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -143,11 +146,21 @@ class RoomViewModel(
         initialValue = "",
     )
 
+    private var activeDisplayName: String = currentUserName
     private var _loadedRoomIdInSession: String? = null
     private var _exitingSelfRoomId: String? = null
     private var _cachedCatalogTracks: List<CatalogTrack> = emptyList()
     private var lastTypingSentMs: Long = 0L
     private var lastTypingTarget: String = ""
+    private var roomRingingWatchJob: Job? = null
+    private var roomRingingWatchedKey: String = ""
+
+    fun updateIdentity(displayName: String) {
+        val clean = displayName.trim().takeIf { it.isNotBlank() }
+        if (clean != null) {
+            activeDisplayName = clean
+        }
+    }
 
     fun setActiveRoomId(roomId: String?) {
         val normalized = roomId?.trim()?.takeIf { it.isNotBlank() }
@@ -314,10 +327,34 @@ class RoomViewModel(
                 val room = (rState as? UiState.Success)?.data?.room
                 val call = room?.call
                 if (room == null || call == null || call.callStatus == "IDLE") {
+                    roomRingingWatchJob?.cancel()
+                    roomRingingWatchJob = null
+                    roomRingingWatchedKey = ""
                     musicEngine.setVoiceDucking(voiceActive = false, micUnmuted = false)
                     webRtcEngine.endSession()
                 } else {
                     val isCaller = call.callerUid == currentUserId
+                    if (call.callStatus == "RINGING" && isCaller) {
+                        val watchKey = "${room.roomCode}_${call.startedEpochMillis}"
+                        if (roomRingingWatchedKey != watchKey || roomRingingWatchJob?.isActive != true) {
+                            roomRingingWatchJob?.cancel()
+                            roomRingingWatchedKey = watchKey
+                            val capturedRoom = room
+                            val startedMs = call.startedEpochMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+                            roomRingingWatchJob = viewModelScope.launch {
+                                val remainingMs = (startedMs + 28_000L - System.currentTimeMillis()).coerceIn(1_000L, 28_000L)
+                                delay(remainingMs)
+                                if (isActive) {
+                                    _statusBanner.value = "No answer — call ended."
+                                    endCall(capturedRoom)
+                                }
+                            }
+                        }
+                    } else {
+                        roomRingingWatchJob?.cancel()
+                        roomRingingWatchJob = null
+                        roomRingingWatchedKey = ""
+                    }
                     val shouldRunWebRtc = isCaller || call.callStatus == "ACTIVE"
                     val myMuted = if (isCaller) call.callerMuted else call.calleeMuted
                     musicEngine.setVoiceDucking(
@@ -720,7 +757,7 @@ class RoomViewModel(
                 room = room,
                 plaintext = text.trim(),
                 key = key,
-                senderName = currentUserName,
+                senderName = activeDisplayName,
                 type = MessageType.TEXT,
                 replyToId = replyToId,
                 replyPreviewPlaintext = replyPreview,
@@ -743,7 +780,7 @@ class RoomViewModel(
                 room = room,
                 imageBytes = bytes,
                 key = key,
-                senderName = currentUserName,
+                senderName = activeDisplayName,
                 replyToId = replyToId,
                 replyPreviewPlaintext = replyPreview,
             )
@@ -770,7 +807,7 @@ class RoomViewModel(
                 mimeType = "audio/mp4",
                 durationSec = durationSec,
                 key = key,
-                senderName = currentUserName,
+                senderName = activeDisplayName,
                 replyToId = replyToId,
                 replyPreviewPlaintext = replyPreview,
             )
@@ -798,7 +835,7 @@ class RoomViewModel(
                 mimeType = mimeType,
                 durationSec = durationSec,
                 key = key,
-                senderName = currentUserName,
+                senderName = activeDisplayName,
                 replyToId = replyToId,
                 replyPreviewPlaintext = replyPreview,
             )
@@ -875,7 +912,7 @@ class RoomViewModel(
             playing = true,
             positionSec = 0L,
             updatedByUid = currentUserId,
-            updatedByName = currentUserName,
+            updatedByName = activeDisplayName,
         )
         viewModelScope.launch {
             repository.updateWatchState(room, nextWatch, pauseMusic = true)
@@ -889,7 +926,7 @@ class RoomViewModel(
             playing = playing,
             positionSec = posSec.coerceAtLeast(0L),
             updatedByUid = currentUserId,
-            updatedByName = currentUserName,
+            updatedByName = activeDisplayName,
         )
         viewModelScope.launch {
             repository.updateWatchState(room, nextWatch, pauseMusic = playing)
@@ -902,7 +939,7 @@ class RoomViewModel(
         val nextWatch = room.watch.copy(
             positionSec = posSec.coerceAtLeast(0L),
             updatedByUid = currentUserId,
-            updatedByName = currentUserName,
+            updatedByName = activeDisplayName,
         )
         viewModelScope.launch {
             repository.updateWatchState(room, nextWatch)
@@ -922,7 +959,7 @@ class RoomViewModel(
         val next = room.music.copy(
             playing = !room.music.playing,
             updatedByUid = currentUserId,
-            updatedByName = currentUserName,
+            updatedByName = activeDisplayName,
         )
         viewModelScope.launch {
             repository.updateMusicState(room, next)
@@ -935,7 +972,7 @@ class RoomViewModel(
             playing = false,
             positionSec = 0L,
             updatedByUid = currentUserId,
-            updatedByName = currentUserName,
+            updatedByName = activeDisplayName,
         )
         viewModelScope.launch {
             repository.updateMusicState(room, next)
@@ -951,7 +988,7 @@ class RoomViewModel(
             playing = autoPlay,
             positionSec = 0L,
             updatedByUid = currentUserId,
-            updatedByName = currentUserName,
+            updatedByName = activeDisplayName,
         )
         viewModelScope.launch {
             repository.updateMusicState(room, next)
@@ -1001,12 +1038,27 @@ class RoomViewModel(
 
     // --- IN-ROOM VOICE & VIDEO CALL CONTROLS ---
     fun startCall(room: PrivateRoom, callType: String) {
+        val partnerUid = room.partnerUidFor(currentUserId)
+        if (partnerUid.isNullOrBlank()) {
+            _actionError.value = "Partner hasn't joined Private Room yet."
+            return
+        }
+        val partnerPresence = partnerPresenceStream.value
+        val ageMs = if (partnerPresence != null) System.currentTimeMillis() - partnerPresence.lastSeenMs else Long.MAX_VALUE
+        val partnerReachable = partnerPresence != null && (partnerPresence.online || ageMs in 0L..120_000L)
+        if (!partnerReachable) {
+            val partnerName = partnerPresence?.displayName?.takeIf { it.isNotBlank() }
+                ?: room.partnerNameFor(currentUserId)
+                ?: "Partner"
+            _actionError.value = "$partnerName is offline right now."
+            return
+        }
         val isVideo = callType == "VIDEO"
         val nextCall = CallState(
             callStatus = "RINGING",
             callType = callType,
             callerUid = currentUserId,
-            callerName = currentUserName,
+            callerName = activeDisplayName,
             callerMuted = false,
             calleeMuted = false,
             cameraOn = isVideo,
@@ -1088,7 +1140,7 @@ class RoomViewModel(
             gameType = gameType,
             gameStatus = "CHALLENGE",
             proposedByUid = currentUserId,
-            proposedByName = currentUserName,
+            proposedByName = activeDisplayName,
             turnUid = currentUserId,
             board = initialBoard,
             winnerUid = "",
@@ -1105,7 +1157,7 @@ class RoomViewModel(
             gameType = customGame.templateType,
             gameStatus = "CHALLENGE",
             proposedByUid = currentUserId,
-            proposedByName = currentUserName,
+            proposedByName = activeDisplayName,
             turnUid = currentUserId,
             board = board,
             winnerUid = "",
@@ -1594,7 +1646,7 @@ class RoomViewModel(
             _actionError.value = null
             musicEngine.syncPlayback("midnight_lofi", false)
             webRtcEngine.endSession()
-            val res = repository.instantRoomReset(room, currentUserName)
+            val res = repository.instantRoomReset(room, activeDisplayName)
             if (res.isSuccess) {
                 privacyStore.clearRoomSecrets(room.roomCode)
                 _unlockedPasscodes.value = _unlockedPasscodes.value - room.roomCode

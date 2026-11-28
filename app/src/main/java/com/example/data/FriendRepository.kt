@@ -63,13 +63,26 @@ class FriendRepository(
             }
             val userRef = db.collection("users").document(resolvedUid)
             val existingUser = userRef.get().await()
-            val friendCode = existingUser.getString("username")
+            val existingUsername = existingUser.getString("username")
                 ?.trim()
                 ?.lowercase()
                 ?.takeIf { it.matches(USERNAME_REGEX) }
-                ?: existingUser.getString("friendCode")
+
+            val targetAdminUsername = existingUsername ?: "g_chat"
+            val adminUsernameRef = if (isPrimaryAdmin) db.collection("usernames").document(targetAdminUsername) else null
+            val existingAdminUsernameSnap = adminUsernameRef?.get()?.await()
+            val canClaimAdminUsername = isPrimaryAdmin &&
+                adminUsernameRef != null &&
+                existingAdminUsernameSnap != null &&
+                (!existingAdminUsernameSnap.exists() || existingAdminUsernameSnap.getString("userId") == resolvedUid)
+
+            val friendCode = when {
+                isPrimaryAdmin && canClaimAdminUsername -> targetAdminUsername
+                existingUsername != null -> existingUsername
+                else -> existingUser.getString("friendCode")
                     ?.takeIf { it.matches(Regex("^[a-zA-Z0-9_.-]{3,32}$")) }
-                ?: friendCodeForUid(resolvedUid)
+                    ?: friendCodeForUid(resolvedUid)
+            }
 
             val persistedName = if (isPrimaryAdmin) {
                 "G Chat"
@@ -97,12 +110,12 @@ class FriendRepository(
                     mapOf(
                         "userId" to resolvedUid,
                         "displayName" to persistedName,
-                        "username" to "",
+                        "username" to if (isPrimaryAdmin && canClaimAdminUsername) targetAdminUsername else "",
                         "email" to normalizedEmail,
                         "friendCode" to friendCode,
                         "ageVerified18Plus" to true,
-                        "acceptedTerms" to false,
-                        "onboardingCompleted" to false,
+                        "acceptedTerms" to isPrimaryAdmin,
+                        "onboardingCompleted" to isPrimaryAdmin,
                         "avatarBase64" to "",
                         "passwordSalt" to "",
                         "passwordHash" to "",
@@ -119,12 +132,31 @@ class FriendRepository(
                 if (normalizedEmail.isNotBlank() && existingUser.getString("email").isNullOrBlank()) {
                     updates["email"] = normalizedEmail
                 }
-                if (isPrimaryAdmin && existingUser.getString("displayName") != "G Chat") {
+                if (isPrimaryAdmin) {
                     updates["displayName"] = "G Chat"
+                    updates["acceptedTerms"] = true
+                    updates["onboardingCompleted"] = true
+                    updates["ageVerified18Plus"] = true
+                    if (canClaimAdminUsername) {
+                        updates["username"] = targetAdminUsername
+                    }
                 } else if (existingUser.getString("displayName").isNullOrBlank()) {
                     updates["displayName"] = persistedName
                 }
                 batch.update(userRef, updates)
+            }
+
+            if (canClaimAdminUsername && adminUsernameRef != null) {
+                batch.set(
+                    adminUsernameRef,
+                    mapOf(
+                        "username" to targetAdminUsername,
+                        "userId" to resolvedUid,
+                        "displayName" to persistedName,
+                        "friendCode" to friendCode,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                )
             }
 
             if (canWriteFriendCode) {

@@ -1,8 +1,11 @@
 package com.example.ui.room
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.media.AudioManager
 import androidx.activity.compose.BackHandler
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -64,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.UiState
 import com.example.media.ChatMediaHelper
+import com.example.ui.call.FullScreenVideoCallOverlay
 import com.example.ui.theme.GPrivateRoomTheme
 import com.example.ui.theme.LocalRoomThemePreset
 import com.example.ui.theme.ResolvedRoomTheme
@@ -133,6 +137,7 @@ fun RoomExperienceRoot(
 
     val successData = (uiState as? UiState.Success)?.data
     val activeRoomCall = successData?.room?.call
+    var videoCallMinimized by remember(activeRoomCall?.startedEpochMillis) { mutableStateOf(false) }
     LaunchedEffect(
         localSpeakerOn,
         activeRoomCall?.callStatus,
@@ -372,6 +377,7 @@ fun RoomExperienceRoot(
                                         RoomTab.CALL -> CallTab(
                                             room = room,
                                             currentUserId = currentUserId,
+                                            partnerPresence = data.partnerPresence,
                                             localSpeakerOn = localSpeakerOn,
                                             callSignals = data.callSignals,
                                             localVideoTrack = localVideoTrack,
@@ -387,6 +393,9 @@ fun RoomExperienceRoot(
                                             onToggleSpeaker = viewModel::toggleLocalSpeaker,
                                             onFlipCamera = viewModel::switchCallCamera,
                                             onSelectQualityMode = viewModel::setCallQualityMode,
+                                            onExpandFullScreen = if (room.call.callStatus == "ACTIVE" && !room.call.videoPausedForGame) {
+                                                { videoCallMinimized = false }
+                                            } else null,
                                         )
 
                                         RoomTab.MUSIC -> MusicTab(
@@ -483,6 +492,41 @@ fun RoomExperienceRoot(
                                 }
                             }
                         }
+                    }
+
+                    val roomCall = room.call
+                    val showFullScreenPrivateVideo = roomCall.callStatus == "ACTIVE" &&
+                        (roomCall.callType == "VIDEO" || roomCall.cameraOn || remoteVideoTrack != null) &&
+                        !roomCall.videoPausedForGame &&
+                        !videoCallMinimized
+                    if (showFullScreenPrivateVideo) {
+                        val hasCamPerm = ContextCompat.checkSelfPermission(
+                            context, Manifest.permission.CAMERA
+                        ) == PackageManager.PERMISSION_GRANTED
+                        val isCaller = roomCall.callerUid == currentUserId
+                        val myMuted = if (isCaller) roomCall.callerMuted else roomCall.calleeMuted
+                        val resolvedPartnerName = data.partnerPresence?.displayName?.trim()?.takeIf { it.isNotBlank() }
+                            ?: room.partnerNameFor(currentUserId)
+                            ?: "Partner"
+                        FullScreenVideoCallOverlay(
+                            partnerName = resolvedPartnerName,
+                            callStatus = roomCall.callStatus,
+                            cameraOn = roomCall.cameraOn,
+                            videoPausedForGame = roomCall.videoPausedForGame,
+                            hasCameraPermission = hasCamPerm,
+                            myMuted = myMuted,
+                            localSpeakerOn = localSpeakerOn,
+                            localTrack = localVideoTrack,
+                            remoteTrack = remoteVideoTrack,
+                            eglContext = viewModel.eglContext,
+                            telemetry = callTelemetry,
+                            onMinimize = { videoCallMinimized = true },
+                            onToggleMute = { viewModel.toggleCallMute(room) },
+                            onToggleCamera = { viewModel.toggleCallCamera(room) },
+                            onToggleSpeaker = viewModel::toggleLocalSpeaker,
+                            onFlipCamera = viewModel::switchCallCamera,
+                            onEndCall = { viewModel.endCall(room) },
+                        )
                     }
 
                     if (showExitConfirmDialog) {

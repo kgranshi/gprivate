@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>G Chat — Web & Mobile</title>
+  <meta name="theme-color" content="#0B0D14" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" href="./assets/aistudio/hero_banner.png" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <!-- Auth / Login Screen -->
+  <section id="login-view" class="center-shell">
+    <div class="auth-card">
+      <div class="brand-row">
+        <img src="./assets/aistudio/hero_banner.png" alt="G Chat" class="brand-logo" />
+        <div>
+          <div class="brand-title">G Chat</div>
+          <div class="muted">Private E2E Rooms • Friends • Family • HD Calls</div>
+        </div>
+      </div>
+
+      <div id="firebase-missing-banner" class="error-box hidden">
+        Firebase Web Config not yet connected. Click <strong>Configure Firebase Web</strong> below or add <code>FIREBASE_WEB_CONFIG</code> in GitHub Secrets.
+      </div>
+
+      <p class="muted">
+        Sign in with your Google account. Your privacy comes first — friends see your Display Name and @username, never your Gmail.
+      </p>
+
+      <div id="login-error" class="error-box hidden"></div>
+
+      <button id="google-signin-btn" class="btn btn-primary">
+        Continue with Google
+      </button>
+
+      <a id="apk-download-link" class="btn btn-secondary hidden" href="#" target="_blank" rel="noopener">
+        Download Android APK
+      </a>
+
+      <button id="open-web-config-btn" class="btn btn-secondary btn-sm">
+        Configure Firebase Web (Local Override)
+      </button>
+    </div>
+  </section>
+
+  <!-- Onboarding Screen (Skipped automatically for Primary Admin koiralagopalpd@gmail.com) -->
+  <section id="onboarding-view" class="center-shell hidden">
+    <div class="auth-card">
+      <h2>Set Up Your G Chat Identity</h2>
+      <p class="muted">Choose the Display Name and @username shown to your friends instead of your Gmail.</p>
+      <div id="onboarding-error" class="error-box hidden"></div>
+      <label>
+        <span class="muted">Display Name (shown to friends)</span>
+        <input id="ob-display-name" class="input" maxlength="60" placeholder="e.g. Aarav" />
+      </label>
+      <label>
+        <span class="muted">Unique @username</span>
+        <input id="ob-username" class="input" maxlength="24" placeholder="e.g. aarav_12" />
+      </label>
+      <label style="display:flex;align-items:center;gap:8px;font-size:0.9rem;">
+        <input id="ob-age-confirm" type="checkbox" checked />
+        <span>I confirm I accept the G Chat privacy & safety terms (18+ for Private Adult rooms).</span>
+      </label>
+      <button id="ob-submit-btn" class="btn btn-primary">Create My Account</button>
+      <button id="ob-signout-btn" class="btn btn-secondary btn-sm">Switch Google Account</button>
+    </div>
+  </section>
+
+  <!-- Main Workspace -->
+  <div id="app-view" class="app-shell hidden">
+    <header class="topbar">
+      <div class="topbar-user">
+        <div class="avatar-circle">
+          <span id="my-avatar-letter">G</span>
+          <span id="my-status-dot" class="status-dot status-online"></span>
+        </div>
+        <div style="min-width:0;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <strong id="my-display-name" style="color:#fff;">G Chat</strong>
+            <span id="admin-badge" class="pill hidden">Admin</span>
+          </div>
+          <div id="my-username-line" class="muted">@g_chat</div>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="open-admin-btn" class="btn btn-secondary btn-sm hidden">Admin Studio</button>
+        <button id="open-settings-btn" class="btn btn-secondary btn-sm">Settings</button>
+      </div>
+    </header>
+
+    <div id="workspace" class="workspace">
+      <!-- Left Sidebar: Friends & Family Rooms -->
+      <aside class="sidebar">
+        <div class="tab-strip">
+          <button id="tab-friends-btn" class="tab-btn active">Friends (0)</button>
+          <button id="tab-family-btn" class="tab-btn">Family (0)</button>
+        </div>
+
+        <!-- Friends List Pane -->
+        <div id="sidebar-friends" class="sidebar-body">
+          <div class="card">
+            <div class="friend-sub">Add friend by @username, G-Code, or Gmail</div>
+            <div style="display:flex;gap:6px;">
+              <input id="add-friend-input" class="input" placeholder="@username or G-XXXXXX" />
+              <button id="add-friend-btn" class="btn btn-primary btn-sm">Add</button>
+            </div>
+          </div>
+
+          <div id="incoming-requests-box" class="hidden" style="display:flex;flex-direction:column;gap:8px;"></div>
+          <div id="friends-list-box" style="display:flex;flex-direction:column;gap:8px;"></div>
+        </div>
+
+        <!-- Family Rooms Lobby Pane -->
+        <div id="sidebar-family" class="sidebar-body hidden">
+          <div class="card">
+            <div class="friend-sub">Create Family Room (Max 4 Members)</div>
+            <div style="display:flex;gap:6px;">
+              <input id="create-family-input" class="input" maxlength="50" placeholder="Room name..." />
+              <button id="create-family-btn" class="btn btn-primary btn-sm">Create</button>
+            </div>
+          </div>
+          <div id="family-list-box" style="display:flex;flex-direction:column;gap:8px;"></div>
+        </div>
+      </aside>
+
+      <!-- Right Main Pane -->
+      <main id="main-pane" class="main-pane">
+        <div id="empty-pane-placeholder" class="center-shell">
+          <div style="text-align:center;max-width:360px;">
+            <img src="./assets/aistudio/hero_banner.png" alt="G Chat" style="width:96px;height:96px;border-radius:22px;margin-bottom:14px;" />
+            <h3>Select a Friend or Family Room</h3>
+            <p class="muted" style="margin-top:6px;">
+              Chat, play music together, start HD video calls, or open Talking with G Chat in Settings.
+            </p>
+          </div>
+        </div>
+
+        <!-- Active Chat / Private / Family Conversation -->
+        <div id="active-conversation-pane" class="hidden" style="display:flex;flex-direction:column;height:100%;min-height:0;">
+          <div class="pane-header">
+            <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+              <button id="mobile-back-btn" class="icon-btn mobile-back-btn" title="Back">&#8592;</button>
+              <div style="min-width:0;">
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <strong id="conv-title" style="color:#fff;font-size:1.05rem;">Partner</strong>
+                  <span id="conv-badge" class="pill hidden">E2E</span>
+                </div>
+                <div id="conv-subtitle" class="muted">Online</div>
+              </div>
+            </div>
+            <div id="conv-actions" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;"></div>
+          </div>
+
+          <!-- Family Members Strip (Visible for Family Rooms: always shows who the ../4 members are) -->
+          <div id="family-member-strip" class="family-member-strip hidden"></div>
+
+          <!-- Family / Private Sub-Tabs -->
+          <div id="room-subtabs" class="room-subtabs hidden">
+            <button data-subtab="chat" class="room-subtab active">Chat</button>
+            <button data-subtab="music" class="room-subtab">Music</button>
+            <button data-subtab="games" class="room-subtab">Games</button>
+          </div>
+
+          <!-- Inline Call Bar (when minimized or audio call) -->
+          <div id="call-stage-inline" class="call-stage-inline hidden">
+            <div>
+              <strong id="inline-call-label">Voice Call</strong>
+              <div id="inline-call-sub" class="muted">Connecting...</div>
+            </div>
+            <div style="display:flex;gap:8px;">
+              <button id="inline-mute-btn" class="btn btn-secondary btn-sm">Mute</button>
+              <button id="inline-expand-btn" class="btn btn-primary btn-sm hidden">Full Screen</button>
+              <button id="inline-end-btn" class="btn btn-danger btn-sm">End</button>
+            </div>
+          </div>
+
+          <!-- Sub-view: Messages -->
+          <div id="subview-chat" style="display:flex;flex-direction:column;flex:1;min-height:0;">
+            <div id="chat-messages" class="chat-scroll"></div>
+            <form id="chat-composer" class="composer">
+              <label class="icon-btn" title="Send Photo" style="cursor:pointer;">
+                <span>&#128247;</span>
+                <input id="chat-photo-input" type="file" accept="image/*" class="hidden" />
+              </label>
+              <input id="chat-text-input" class="input" placeholder="Write a message..." autocomplete="off" />
+              <button type="submit" class="btn btn-primary btn-sm">Send</button>
+            </form>
+          </div>
+
+          <!-- Sub-view: Synced Music -->
+          <div id="subview-music" class="panel-pad hidden">
+            <div class="card">
+              <div class="card-row">
+                <div>
+                  <strong id="now-playing-title">No track selected</strong>
+                  <div id="now-playing-artist" class="muted">Pick a song below</div>
+                </div>
+                <button id="music-play-pause-btn" class="btn btn-primary btn-sm">Play / Pause</button>
+              </div>
+              <audio id="room-audio-player" controls style="width:100%;margin-top:8px;"></audio>
+            </div>
+            <div id="music-tracks-list" style="display:flex;flex-direction:column;gap:8px;"></div>
+          </div>
+
+          <!-- Sub-view: Games -->
+          <div id="subview-games" class="panel-pad hidden">
+            <div class="card">
+              <strong>Live Synced Games</strong>
+              <p class="muted">Games played in G Chat keep everyone in the room synced cleanly. Audio music does not bleed into voice mic.</p>
+            </div>
+            <div id="games-list-box" style="display:flex;flex-direction:column;gap:8px;"></div>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <!-- Incoming Call Floating Banner -->
+  <div id="incoming-call-banner" class="incoming-call-banner hidden">
+    <div>
+      <strong id="incoming-call-title">Incoming Video Call</strong>
+      <div id="incoming-call-subtitle" class="muted">Calling...</div>
+    </div>
+    <div style="display:flex;gap:8px;">
+      <button id="accept-call-btn" class="btn btn-emerald btn-sm">Answer</button>
+      <button id="decline-call-btn" class="btn btn-danger btn-sm">Decline</button>
+    </div>
+  </div>
+
+  <!-- Full-Screen Video Call Overlay (opens once call answered) -->
+  <div id="call-fullscreen" class="call-fullscreen hidden">
+    <video id="remote-video" class="call-remote-video" autoplay playsinline></video>
+
+    <div class="call-top-bar">
+      <div>
+        <strong id="fs-partner-name" style="font-size:1.15rem;color:#fff;">Partner</strong>
+        <div id="fs-call-status" style="font-size:0.84rem;color:#cbd5e1;">Live Video</div>
+      </div>
+      <button id="fs-minimize-btn" class="btn btn-secondary btn-sm">Minimize</button>
+    </div>
+
+    <!-- Small corner self-preview + small camera flip button -->
+    <div id="local-pip-box" class="local-pip-box">
+      <video id="local-video" class="local-pip-video" autoplay playsinline muted></video>
+      <button id="fs-flip-cam-btn" class="flip-btn-mini" title="Switch Camera">&#8644;</button>
+    </div>
+
+    <div class="call-bottom-area">
+      <div class="call-controls-pill">
+        <button id="fs-mute-btn" class="icon-btn" title="Mute Mic">&#127908;</button>
+        <button id="fs-cam-btn" class="icon-btn" title="Toggle Camera">&#127909;</button>
+        <button id="fs-end-btn" class="btn btn-danger">End Call</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Generic Modal Container -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div id="modal-card" class="modal-card"></div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="./config.js"></script>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

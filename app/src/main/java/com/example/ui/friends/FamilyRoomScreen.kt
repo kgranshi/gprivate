@@ -373,10 +373,17 @@ private fun FamilyLobbyView(
                                     tint = MaterialTheme.colorScheme.onSecondaryContainer,
                                 )
                             }
+                            val memberSummary = remember(room.memberUids, room.memberNames) {
+                                room.memberUids.mapNotNull { uid ->
+                                    room.memberNames[uid]?.trim()?.takeIf { it.isNotBlank() }
+                                }.joinToString(", ")
+                            }
                             Column {
                                 Text(
                                     text = room.roomName,
                                     style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -384,8 +391,17 @@ private fun FamilyLobbyView(
                                     text = "${room.memberUids.size}/4 members" +
                                         if (room.ownerUid == currentUserId) " • Host" else "",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = MaterialTheme.colorScheme.primary,
                                 )
+                                if (memberSummary.isNotBlank()) {
+                                    Text(
+                                        text = memberSummary,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                         Text(
@@ -549,6 +565,7 @@ private fun ActiveFamilyRoomView(
     var activeTab by remember { mutableStateOf(FamilyRoomTab.CHAT) }
     var showLeaveDialog by remember { mutableStateOf(false) }
     var showAddMemberDialog by remember { mutableStateOf(false) }
+    var showMembersDialog by remember { mutableStateOf(false) }
 
     val voicePermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -618,7 +635,7 @@ private fun ActiveFamilyRoomView(
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to Family Lobby")
                             }
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = room.roomName,
                                     style = MaterialTheme.typography.titleMedium,
@@ -626,11 +643,34 @@ private fun ActiveFamilyRoomView(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                Text(
-                                    text = "${room.memberUids.size}/4 members • Family Room",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                                    modifier = Modifier
+                                        .padding(top = 2.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { showMembersDialog = true }
+                                        .testTag("family_members_pill"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Group,
+                                            contentDescription = "View family members",
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.size(12.dp),
+                                        )
+                                        Text(
+                                            text = "${room.memberUids.size}/4 members • View list",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        )
+                                    }
+                                }
                             }
                         }
 
@@ -659,6 +699,51 @@ private fun ActiveFamilyRoomView(
                         }
                     }
 
+                    // Always-visible compact member pills in header so everyone sees who is in ../4
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(top = 6.dp, bottom = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        room.memberUids.forEach { memberUid ->
+                            val rawName = room.memberNames[memberUid]?.trim().orEmpty().ifBlank { "Member" }
+                            val label = if (memberUid == currentUserId) "$rawName (You)" else rawName
+                            val voicePeer = uiData.voicePeers.firstOrNull { it.uid == memberUid }
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (voicePeer != null && !voicePeer.micMuted) {
+                                    Color(0xFF14532D).copy(alpha = 0.85f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f)
+                                },
+                                modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { showMembersDialog = true },
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    if (voicePeer != null) {
+                                        Icon(
+                                            imageVector = if (voicePeer.micMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(12.dp),
+                                            tint = if (voicePeer.micMuted) MaterialTheme.colorScheme.onSurfaceVariant else Color(0xFF6EE7B7),
+                                        )
+                                    }
+                                    Text(
+                                        text = if (memberUid == room.ownerUid) "$label ★" else label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (voicePeer != null && !voicePeer.micMuted) Color.White else MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -675,6 +760,85 @@ private fun ActiveFamilyRoomView(
                         }
                     }
                 }
+            }
+
+            if (showMembersDialog) {
+                AlertDialog(
+                    onDismissRequest = { showMembersDialog = false },
+                    icon = { Icon(Icons.Filled.Group, contentDescription = null, tint = MaterialTheme.colorScheme.primary) },
+                    title = { Text("Family Members (${room.memberUids.size}/4)") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            room.memberUids.forEach { memberUid ->
+                                val memberName = room.memberNames[memberUid]?.trim().orEmpty().ifBlank { "Member" }
+                                val voicePeer = uiData.voicePeers.firstOrNull { it.uid == memberUid }
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            UserAvatarCircle(
+                                                avatarBase64 = "",
+                                                displayName = memberName,
+                                                size = 34.dp,
+                                            )
+                                            Column {
+                                                Text(
+                                                    text = memberName + if (memberUid == currentUserId) " (You)" else "",
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                )
+                                                Text(
+                                                    text = when {
+                                                        voicePeer != null && !voicePeer.micMuted -> "Mic On"
+                                                        voicePeer != null -> "Mic Muted"
+                                                        memberUid == room.ownerUid -> "Room Host"
+                                                        else -> "Family Member"
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                        if (memberUid == room.ownerUid) {
+                                            Text(
+                                                text = "Host",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.primary,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        if (room.memberUids.size < 4) {
+                            Button(onClick = {
+                                showMembersDialog = false
+                                showAddMemberDialog = true
+                            }) {
+                                Icon(Icons.Filled.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Add Member")
+                            }
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showMembersDialog = false }) { Text("Close") }
+                    },
+                )
             }
 
             // Always-visible Live Family Mic bar (especially right in front during games & music)

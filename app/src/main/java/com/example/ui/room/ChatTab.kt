@@ -158,7 +158,9 @@ fun ChatTab(
     val partnerIsTyping = partnerPresence != null &&
         partnerPresence.typingToId == room.roomCode &&
         (nowMs - partnerPresence.typingAtMs) in 0L..8000L
-    val partnerName = room.partnerNameFor(currentUserId) ?: "Partner"
+    val partnerName = partnerPresence?.displayName?.trim()?.takeIf { it.isNotBlank() }
+        ?: room.partnerNameFor(currentUserId)
+        ?: "Partner"
 
     LaunchedEffect(isRecordingVoice) {
         if (isRecordingVoice) {

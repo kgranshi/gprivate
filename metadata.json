@@ -1,6 +1,6 @@
 {
   "name": "G Chat",
-  "description": "G Chat — Normal, kid-safe Family, and E2EE Private Rooms with calls, synced music, YouTube Watch Together, seasonal themes, and HTML5 games.",
+  "description": "G Chat — Normal, Family, and E2EE Private Rooms with calls, synced music, games, themes, and Web App.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

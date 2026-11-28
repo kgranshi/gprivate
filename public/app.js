@@ -1,0 +1,1959 @@
+import { initializeApp } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-app.js";
+import {
+  getAuth,
+  GoogleAuthProvider,
+  signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
+  signOut,
+  onAuthStateChanged,
+} from "https://www.gstatic.com/firebasejs/11.1.0/firebase-auth.js";
+import {
+  getFirestore,
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  setDoc,
+  addDoc,
+  updateDoc,
+  deleteDoc,
+  query,
+  where,
+  onSnapshot,
+  writeBatch,
+  runTransaction,
+  serverTimestamp,
+} from "https://www.gstatic.com/firebasejs/11.1.0/firebase-firestore.js";
+
+const cfg = window.GCHAT_CONFIG || {};
+const LOCAL_FB_KEY = "gchat_web_firebase_override_v1";
+const PRIMARY_ADMIN_EMAIL = (cfg.primaryAdminEmail || "koiralagopalpd@gmail.com").toLowerCase();
+const DATABASE_ID = cfg.databaseId || "ai-studio-android-c6e7978b-290c-440c-88d3-2d26430be616";
+const USERNAME_REGEX = /^[a-z0-9_.]{3,24}$/;
+const RESERVED_USERNAMES = new Set(["admin", "g", "support", "system", "moderator"]);
+const ONLINE_WINDOW_MS = 120_000;
+const RING_TIMEOUT_MS = 28_000;
+
+const BUILT_IN_TRACKS = [
+  { id: "midnight_lofi", title: "Midnight Lo-Fi Drift", artist: "G Private Synth", mood: "Warm & Slow", mp3Url: "" },
+  { id: "rain_sanctuary", title: "Rain on Sanctuary Glass", artist: "Duo Ambient", mood: "Calm Rain", mp3Url: "" },
+  { id: "warm_rhodes", title: "Warm Rhodes Dusk", artist: "Velvet Keys", mood: "Soulful", mp3Url: "" },
+  { id: "starlight_pulse", title: "Starlight Pulse", artist: "Nocturne Echo", mood: "Dreamy", mp3Url: "" },
+  { id: "ocean_horizon", title: "Ocean Horizon", artist: "Blue Hour", mood: "Meditative", mp3Url: "" },
+];
+
+// -------------------- Safe DOM Helpers --------------------
+function $(id) {
+  return document.getElementById(id);
+}
+
+function el(tag, props = {}, children = []) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === "class") node.className = v;
+    else if (k === "text") node.textContent = v;
+    else if (k === "onclick") node.addEventListener("click", v);
+    else if (k === "style") node.setAttribute("style", v);
+    else if (v !== undefined && v !== null) node.setAttribute(k, String(v));
+  }
+  const list = Array.isArray(children) ? children : [children];
+  for (const c of list) {
+    if (c == null) continue;
+    node.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
+  }
+  return node;
+}
+
+function clear(node) {
+  while (node.firstChild) node.removeChild(node.firstChild);
+}
+
+let toastTimer = null;
+function showToast(msg) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.add("hidden"), 3200);
+}
+
+function showModal(builderFn) {
+  const backdrop = $("modal-backdrop");
+  const card = $("modal-card");
+  clear(card);
+  builderFn(card, () => backdrop.classList.add("hidden"));
+  backdrop.classList.remove("hidden");
+}
+
+function closeModal() {
+  $("modal-backdrop").classList.add("hidden");
+}
+
+$("modal-backdrop").addEventListener("click", (e) => {
+  if (e.target === $("modal-backdrop")) closeModal();
+});
+
+// -------------------- Crypto Matching RoomCrypto.kt --------------------
+async function sha256Hex(str) {
+  const data = new TextEncoder().encode(str);
+  const hash = await crypto.subtle.digest("SHA-256", data);
+  return Array.from(new Uint8Array(hash))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function bytesToBase64(bytes) {
+  let bin = "";
+  const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  for (let i = 0; i < arr.length; i += 1) bin += String.fromCharCode(arr[i]);
+  return btoa(bin);
+}
+
+function base64ToBytes(b64) {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function deriveEpochKey(roomId, passcode, epoch) {
+  const normalizedRoom = roomId.trim().toUpperCase();
+  const salt = new TextEncoder().encode(`GPrivateRoom|${normalizedRoom}|epoch:${epoch}`);
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(passcode.trim()),
+    "PBKDF2",
+    false,
+    ["deriveKey"]
+  );
+  return crypto.subtle.deriveKey(
+    { name: "PBKDF2", salt, iterations: 12000, hash: "SHA-256" },
+    keyMaterial,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"]
+  );
+}
+
+async function encryptRoomText(plaintext, key, roomId, epoch) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const aad = new TextEncoder().encode(`${roomId}|epoch:${epoch}`);
+  const plainBytes = new TextEncoder().encode(plaintext);
+  const cipher = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: aad, tagLength: 128 }, key, plainBytes);
+  return { ciphertext: bytesToBase64(new Uint8Array(cipher)), iv: bytesToBase64(iv) };
+}
+
+async function decryptRoomText(ciphertextB64, ivB64, key, roomId, epoch) {
+  const aad = new TextEncoder().encode(`${roomId}|epoch:${epoch}`);
+  const plain = await crypto.subtle.decrypt(
+    { name: "AES-GCM", iv: base64ToBytes(ivB64), additionalData: aad, tagLength: 128 },
+    key,
+    base64ToBytes(ciphertextB64)
+  );
+  return new TextDecoder().decode(plain);
+}
+
+async function passcodeVerifierHash(roomId, passcode) {
+  return sha256Hex(`${roomId.trim().toUpperCase()}:${passcode.trim()}`);
+}
+
+async function friendCodeForUid(uid) {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const hash = await sha256Hex(`FC|${uid}`);
+  let code = "";
+  for (let i = 0; i < 6; i += 1) {
+    const val = parseInt(hash.slice(i * 2, i * 2 + 2), 16);
+    code += chars[val % chars.length];
+  }
+  return `G-${code}`;
+}
+
+function generateId(prefix, len = 10) {
+  const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
+  const bytes = crypto.getRandomValues(new Uint8Array(len));
+  return `${prefix}_${Array.from(bytes, (b) => chars[b % chars.length]).join("")}`;
+}
+
+function generateRoomCode(prefix = "GPR") {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const bytes = crypto.getRandomValues(new Uint8Array(6));
+  return `${prefix}${Array.from(bytes, (b) => chars[b % chars.length]).join("")}`;
+}
+
+function parseMp3Metadata(url) {
+  try {
+    const u = new URL(url);
+    const rawFile = decodeURIComponent(u.pathname.split("/").pop() || "");
+    const clean = rawFile.replace(/\.(mp3|m4a|wav|ogg|aac)$/i, "").replace(/[_]+/g, " ").trim();
+    if (!clean) return { title: "New Track", artist: "G Chat Music" };
+    if (clean.includes(" - ")) {
+      const parts = clean.split(" - ");
+      return { artist: parts[0].trim().slice(0, 60) || "G Chat Music", title: parts.slice(1).join(" - ").trim().slice(0, 80) || clean };
+    }
+    return { title: clean.slice(0, 80), artist: "Cloudflare R2" };
+  } catch {
+    return { title: "New Track", artist: "G Chat Music" };
+  }
+}
+
+// -------------------- Firebase Bootstrap --------------------
+function resolveFirebaseConfig() {
+  try {
+    const localRaw = localStorage.getItem(LOCAL_FB_KEY);
+    if (localRaw) {
+      const parsed = JSON.parse(localRaw);
+      if (parsed && parsed.apiKey && parsed.projectId) return parsed;
+    }
+  } catch {
+    // ignore invalid localStorage JSON
+  }
+  const c = cfg.firebaseConfig || {};
+  if (c.apiKey && c.projectId && !String(c.apiKey).startsWith("REPLACE")) return c;
+  return null;
+}
+
+if (cfg.apkDownloadUrl && cfg.apkDownloadUrl.startsWith("https://")) {
+  const link = $("apk-download-link");
+  link.href = cfg.apkDownloadUrl;
+  link.classList.remove("hidden");
+}
+
+const resolvedFbConfig = resolveFirebaseConfig();
+let firebaseApp = null;
+let auth = null;
+let db = null;
+
+if (!resolvedFbConfig) {
+  $("firebase-missing-banner").classList.remove("hidden");
+  $("google-signin-btn").disabled = true;
+} else {
+  firebaseApp = initializeApp(resolvedFbConfig);
+  auth = getAuth(firebaseApp);
+  db = getFirestore(firebaseApp, DATABASE_ID);
+  getRedirectResult(auth).catch((err) => {
+    if (err?.message) {
+      $("login-error").textContent = err.message;
+      $("login-error").classList.remove("hidden");
+    }
+  });
+}
+
+// -------------------- App State --------------------
+const state = {
+  user: null,
+  isAdmin: false,
+  myProfile: null,
+  friendships: [],
+  presenceMap: new Map(),
+  familyRooms: [],
+  catalogTracks: [],
+  supportAdminConfig: null,
+  iceConfig: null,
+  appUpdateConfig: null,
+  sidebarTab: "friends",
+  activeMode: null, // "friend" | "family" | "private"
+  activeId: null,
+  activeSubtab: "chat",
+  messages: [],
+  familyPeers: [],
+  privateRoom: null,
+  privateSecret: null,
+  privateKey: null,
+  decryptedTexts: new Map(),
+  // Call state
+  callMinimized: false,
+  pc: null,
+  localStream: null,
+  facingMode: "user",
+  micMuted: false,
+  camOff: false,
+  activeCallPairId: null,
+  processedSignalIds: new Set(),
+  ringTimer: null,
+  heartbeatTimer: null,
+  unsubs: [],
+  convUnsubs: [],
+};
+
+function cleanupAllListeners() {
+  state.unsubs.forEach((u) => { try { u(); } catch {} });
+  state.unsubs = [];
+  cleanupConvListeners();
+  clearInterval(state.heartbeatTimer);
+  clearTimeout(state.ringTimer);
+}
+
+function cleanupConvListeners() {
+  state.convUnsubs.forEach((u) => { try { u(); } catch {} });
+  state.convUnsubs = [];
+}
+
+function isPresenceOnline(presence) {
+  if (!presence || !presence.online) return false;
+  const age = Date.now() - (presence.lastSeenMs || 0);
+  return age >= 0 && age <= ONLINE_WINDOW_MS;
+}
+
+function resolveDisplayName(uid, fallback = "Friend") {
+  const p = state.presenceMap.get(uid);
+  if (p && p.displayName && p.displayName.trim()) return p.displayName.trim();
+  if (fallback && fallback.trim()) return fallback.trim();
+  return "Friend";
+}
+
+function getPartnerUid(f) {
+  return f.requesterUid === state.user.uid ? f.recipientUid : f.requesterUid;
+}
+
+function getFriendshipNameFallback(f) {
+  return f.requesterUid === state.user.uid ? f.recipientName : f.requesterName;
+}
+
+// -------------------- Local Web Config Override Modal --------------------
+$("open-web-config-btn").addEventListener("click", () => {
+  showModal((card, close) => {
+    card.appendChild(el("h3", { text: "Configure Firebase Web SDK" }));
+    card.appendChild(el("p", {
+      class: "muted",
+      text: "Paste your firebaseConfig JSON object from Firebase Console -> Project Settings -> Your Apps -> Web App."
+    }));
+    const ta = el("textarea", {
+      class: "textarea",
+      placeholder: '{"apiKey":"...","authDomain":"...","projectId":"...","appId":"..."}'
+    });
+    const existing = resolveFirebaseConfig();
+    if (existing) ta.value = JSON.stringify(existing, null, 2);
+    const err = el("div", { class: "error-box hidden" });
+    const saveBtn = el("button", {
+      class: "btn btn-primary",
+      text: "Save & Reload",
+      onclick: () => {
+        try {
+          const parsed = JSON.parse(ta.value.trim());
+          if (!parsed.apiKey || !parsed.projectId) throw new Error("apiKey and projectId are required.");
+          localStorage.setItem(LOCAL_FB_KEY, JSON.stringify(parsed));
+          close();
+          location.reload();
+        } catch (e) {
+          err.textContent = e.message || "Invalid JSON";
+          err.classList.remove("hidden");
+        }
+      }
+    });
+    const clearBtn = el("button", {
+      class: "btn btn-secondary btn-sm",
+      text: "Reset Override",
+      onclick: () => {
+        localStorage.removeItem(LOCAL_FB_KEY);
+        close();
+        location.reload();
+      }
+    });
+    card.append(ta, err, el("div", { style: "display:flex;gap:8px;justify-content:flex-end;" }, [clearBtn, saveBtn]));
+  });
+});
+
+// -------------------- Google Sign-In --------------------
+$("google-signin-btn").addEventListener("click", async () => {
+  if (!auth) return;
+  $("login-error").classList.add("hidden");
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: "select_account" });
+  try {
+    await signInWithPopup(auth, provider);
+  } catch (err) {
+    if (err?.code === "auth/popup-blocked" || err?.code === "auth/operation-not-supported-in-this-environment") {
+      await signInWithRedirect(auth, provider);
+    } else {
+      $("login-error").textContent = err?.message || "Google Sign-In failed.";
+      $("login-error").classList.remove("hidden");
+    }
+  }
+});
+
+$("ob-signout-btn").addEventListener("click", () => auth && signOut(auth));
+
+// -------------------- Auth Lifecycle & Admin Auto-Recognition --------------------
+if (auth) {
+  onAuthStateChanged(auth, async (user) => {
+    cleanupAllListeners();
+    state.user = user;
+    if (!user) {
+      $("login-view").classList.remove("hidden");
+      $("onboarding-view").classList.add("hidden");
+      $("app-view").classList.add("hidden");
+      return;
+    }
+
+    const email = (user.email || "").trim().toLowerCase();
+    state.isAdmin = email === PRIMARY_ADMIN_EMAIL;
+
+    try {
+      await bootstrapDirectory(user);
+      if (state.isAdmin) {
+        await setDoc(doc(db, "app_config", "support_admin"), {
+          configId: "support_admin",
+          adminUid: user.uid,
+          displayName: "G Chat",
+          updatedAt: serverTimestamp(),
+        });
+      }
+      startGlobalListeners(user);
+    } catch (e) {
+      showToast(e?.message || "Initialization error");
+    }
+  });
+}
+
+async function bootstrapDirectory(user) {
+  const uid = user.uid;
+  const email = (user.email || "").trim().toLowerCase();
+  const isPrimaryAdmin = email === PRIMARY_ADMIN_EMAIL;
+  const userRef = doc(db, "users", uid);
+  const existingSnap = await getDoc(userRef);
+  const existing = existingSnap.exists() ? existingSnap.data() : null;
+
+  const existingUsername = existing?.username && USERNAME_REGEX.test(existing.username) ? existing.username : "";
+  const targetAdminUsername = existingUsername || "g_chat";
+  let canClaimAdminUsername = false;
+
+  if (isPrimaryAdmin) {
+    const uSnap = await getDoc(doc(db, "usernames", targetAdminUsername));
+    canClaimAdminUsername = !uSnap.exists() || uSnap.data()?.userId === uid;
+  }
+
+  const friendCode =
+    isPrimaryAdmin && canClaimAdminUsername
+      ? targetAdminUsername
+      : existingUsername || existing?.friendCode || (await friendCodeForUid(uid));
+
+  const persistedName = isPrimaryAdmin
+    ? "G Chat"
+    : (existing?.displayName && existing.displayName.trim()) || user.displayName || "Member";
+
+  const batch = writeBatch(db);
+  if (!existingSnap.exists()) {
+    batch.set(userRef, {
+      userId: uid,
+      displayName: persistedName,
+      username: isPrimaryAdmin && canClaimAdminUsername ? targetAdminUsername : "",
+      email,
+      friendCode,
+      ageVerified18Plus: true,
+      acceptedTerms: isPrimaryAdmin,
+      onboardingCompleted: isPrimaryAdmin,
+      avatarBase64: "",
+      passwordSalt: "",
+      passwordHash: "",
+      privatePresenceMode: "BUSY",
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } else {
+    const upd = { friendCode, updatedAt: serverTimestamp() };
+    if (email && !existing.email) upd.email = email;
+    if (isPrimaryAdmin) {
+      upd.displayName = "G Chat";
+      upd.acceptedTerms = true;
+      upd.onboardingCompleted = true;
+      upd.ageVerified18Plus = true;
+      if (canClaimAdminUsername) upd.username = targetAdminUsername;
+    } else if (!existing.displayName) {
+      upd.displayName = persistedName;
+    }
+    batch.update(userRef, upd);
+  }
+
+  if (isPrimaryAdmin && canClaimAdminUsername) {
+    batch.set(doc(db, "usernames", targetAdminUsername), {
+      username: targetAdminUsername,
+      userId: uid,
+      displayName: persistedName,
+      friendCode,
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  const fcRef = doc(db, "friend_codes", friendCode);
+  const fcSnap = await getDoc(fcRef);
+  if (!fcSnap.exists() || fcSnap.data()?.userId === uid) {
+    batch.set(fcRef, { friendCode, userId: uid, displayName: persistedName, updatedAt: serverTimestamp() });
+  }
+
+  if (email) {
+    const eHash = await sha256Hex(email);
+    const eRef = doc(db, "email_lookup", eHash);
+    const eSnap = await getDoc(eRef);
+    if (!eSnap.exists() || eSnap.data()?.userId === uid) {
+      batch.set(eRef, { emailHash: eHash, userId: uid, displayName: persistedName, friendCode, updatedAt: serverTimestamp() });
+    }
+  }
+  await batch.commit();
+}
+
+// -------------------- Onboarding Form --------------------
+$("ob-submit-btn").addEventListener("click", async () => {
+  const err = $("onboarding-error");
+  err.classList.add("hidden");
+  try {
+    const user = state.user;
+    if (!user) return;
+    const displayName = $("ob-display-name").value.trim().slice(0, 60);
+    const cleanUsername = $("ob-username").value.trim().replace(/^@/, "").toLowerCase();
+    if (!displayName) throw new Error("Please enter a Display Name.");
+    if (!USERNAME_REGEX.test(cleanUsername) || RESERVED_USERNAMES.has(cleanUsername)) {
+      throw new Error("Username must be 3-24 lowercase letters, numbers, dots, or underscores.");
+    }
+    if (!$("ob-age-confirm").checked) throw new Error("Please accept the terms to continue.");
+
+    const uRef = doc(db, "usernames", cleanUsername);
+    const fcRef = doc(db, "friend_codes", cleanUsername);
+    const userRef = doc(db, "users", user.uid);
+    const eHash = user.email ? await sha256Hex(user.email.trim().toLowerCase()) : "";
+
+    await runTransaction(db, async (tx) => {
+      const uSnap = await tx.get(uRef);
+      const userSnap = await tx.get(userRef);
+      const fcSnap = await tx.get(fcRef);
+      if (uSnap.exists() && uSnap.data()?.userId !== user.uid) {
+        throw new Error(`@${cleanUsername} is already taken.`);
+      }
+      if (fcSnap.exists() && fcSnap.data()?.userId !== user.uid) {
+        throw new Error("Friend code already claimed.");
+      }
+      const oldUsername = userSnap.data()?.username;
+      if (oldUsername && oldUsername !== cleanUsername) {
+        tx.delete(doc(db, "usernames", oldUsername));
+      }
+      tx.set(uRef, {
+        username: cleanUsername,
+        userId: user.uid,
+        displayName,
+        friendCode: cleanUsername,
+        updatedAt: serverTimestamp(),
+      });
+      tx.set(fcRef, {
+        friendCode: cleanUsername,
+        userId: user.uid,
+        displayName,
+        updatedAt: serverTimestamp(),
+      });
+      if (eHash) {
+        tx.set(doc(db, "email_lookup", eHash), {
+          emailHash: eHash,
+          userId: user.uid,
+          displayName,
+          friendCode: cleanUsername,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      tx.update(userRef, {
+        displayName,
+        username: cleanUsername,
+        friendCode: cleanUsername,
+        acceptedTerms: true,
+        onboardingCompleted: true,
+        ageVerified18Plus: true,
+        updatedAt: serverTimestamp(),
+      });
+    });
+    showToast("Welcome to G Chat!");
+  } catch (e) {
+    err.textContent = e?.message || "Could not complete setup.";
+    err.classList.remove("hidden");
+  }
+});
+
+// -------------------- Global Firestore Listeners --------------------
+function startGlobalListeners(user) {
+  const uid = user.uid;
+
+  // 1. My Profile
+  state.unsubs.push(
+    onSnapshot(doc(db, "users", uid), (snap) => {
+      state.myProfile = snap.exists() ? { id: snap.id, ...snap.data() } : null;
+      const p = state.myProfile;
+
+      if (p?.banned) {
+        $("login-error").textContent = p.banReason || "This account is suspended.";
+        $("login-error").classList.remove("hidden");
+        signOut(auth);
+        return;
+      }
+
+      if (!state.isAdmin && (!p || !p.onboardingCompleted)) {
+        $("login-view").classList.add("hidden");
+        $("app-view").classList.add("hidden");
+        $("onboarding-view").classList.remove("hidden");
+        if (!$("ob-display-name").value && p?.displayName) $("ob-display-name").value = p.displayName;
+        return;
+      }
+
+      $("login-view").classList.add("hidden");
+      $("onboarding-view").classList.add("hidden");
+      $("app-view").classList.remove("hidden");
+
+      const liveName = state.isAdmin ? "G Chat" : p?.displayName || "Member";
+      const liveHandle = state.isAdmin ? "@g_chat" : p?.username ? `@${p.username}` : p?.friendCode || "";
+      $("my-display-name").textContent = liveName;
+      $("my-username-line").textContent = liveHandle;
+      $("my-avatar-letter").textContent = liveName.charAt(0).toUpperCase();
+      $("admin-badge").classList.toggle("hidden", !state.isAdmin);
+      $("open-admin-btn").classList.toggle("hidden", !state.isAdmin);
+
+      syncPresenceHeartbeat();
+    })
+  );
+
+  // 2. Friendships
+  state.unsubs.push(
+    onSnapshot(query(collection(db, "friendships"), where("memberUids", "array-contains", uid)), (snap) => {
+      state.friendships = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      renderSidebar();
+      checkIncomingOrRingingCalls();
+      syncPresenceHeartbeat();
+    })
+  );
+
+  // 3. Family Rooms
+  state.unsubs.push(
+    onSnapshot(query(collection(db, "family_rooms"), where("memberUids", "array-contains", uid)), (snap) => {
+      state.familyRooms = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      renderSidebar();
+      if (state.activeMode === "family" && state.activeId) {
+        renderActiveHeader();
+        renderRoomMusicState();
+      }
+    })
+  );
+
+  // 4. Support Admin Config
+  state.unsubs.push(
+    onSnapshot(doc(db, "app_config", "support_admin"), (snap) => {
+      state.supportAdminConfig = snap.exists() ? snap.data() : null;
+    })
+  );
+
+  // 5. Catalog Tracks
+  state.unsubs.push(
+    onSnapshot(query(collection(db, "catalog_tracks"), where("active", "==", true)), (snap) => {
+      state.catalogTracks = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      if (state.activeMode === "family" || state.activeMode === "private") {
+        renderMusicTracksList();
+      }
+    })
+  );
+
+  // 6. WebRTC ICE & App Update Config
+  state.unsubs.push(
+    onSnapshot(doc(db, "app_config", "webrtc_ice"), (snap) => {
+      state.iceConfig = snap.exists() ? snap.data() : null;
+    })
+  );
+  state.unsubs.push(
+    onSnapshot(doc(db, "app_config", "app_update"), (snap) => {
+      state.appUpdateConfig = snap.exists() ? snap.data() : null;
+      const url = state.appUpdateConfig?.updateUrl;
+      if (url && url.startsWith("https://")) {
+        const link = $("apk-download-link");
+        link.href = url;
+        link.classList.remove("hidden");
+      }
+    })
+  );
+
+  // 7. Peer Presence Listener (friends + family members + admin)
+  state.unsubs.push(
+    onSnapshot(query(collection(db, "presence"), where("friendUids", "array-contains", uid)), (snap) => {
+      snap.docs.forEach((d) => state.presenceMap.set(d.id, d.data()));
+      renderSidebar();
+      if (state.activeMode === "friend") renderActiveHeader();
+    })
+  );
+
+  clearInterval(state.heartbeatTimer);
+  state.heartbeatTimer = setInterval(syncPresenceHeartbeat, 25_000);
+}
+
+async function syncPresenceHeartbeat() {
+  if (!state.user || !state.myProfile) return;
+  const uid = state.user.uid;
+  const friendUids = Array.from(
+    new Set([
+      ...state.friendships.flatMap((f) => f.memberUids || []),
+      ...state.familyRooms.flatMap((r) => r.memberUids || []),
+    ].filter((id) => id && id !== uid))
+  );
+  const myName = state.isAdmin ? "G Chat" : state.myProfile.displayName || "Member";
+  try {
+    await setDoc(doc(db, "presence", uid), {
+      userId: uid,
+      displayName: myName,
+      username: state.myProfile.username || "",
+      avatarBase64: state.myProfile.avatarBase64 || "",
+      activityStatus: state.activeMode === "private" ? "PRIVATE" : "",
+      online: true,
+      lastSeenMs: Date.now(),
+      friendUids,
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // ignore transient presence errors
+  }
+}
+
+window.addEventListener("beforeunload", () => {
+  if (state.user && db) {
+    setDoc(doc(db, "presence", state.user.uid), { online: false, lastSeenMs: Date.now() }, { merge: true }).catch(() => {});
+  }
+});
+
+// -------------------- Sidebar Tabs & Rendering --------------------
+$("tab-friends-btn").addEventListener("click", () => {
+  state.sidebarTab = "friends";
+  $("tab-friends-btn").classList.add("active");
+  $("tab-family-btn").classList.remove("active");
+  $("sidebar-friends").classList.remove("hidden");
+  $("sidebar-family").classList.add("hidden");
+});
+
+$("tab-family-btn").addEventListener("click", () => {
+  state.sidebarTab = "family";
+  $("tab-family-btn").classList.add("active");
+  $("tab-friends-btn").classList.remove("active");
+  $("sidebar-family").classList.remove("hidden");
+  $("sidebar-friends").classList.add("hidden");
+});
+
+function renderSidebar() {
+  if (!state.user) return;
+  const uid = state.user.uid;
+
+  // Hide "Talking with G Chat" support thread from Friend List for non-admins (moved into Settings!)
+  const acceptedFriends = state.friendships.filter(
+    (f) => f.status === "ACCEPTED" && (state.isAdmin || !f.isAdminSupport)
+  );
+  const incoming = state.friendships.filter(
+    (f) => f.status === "PENDING" && f.recipientUid === uid
+  );
+
+  $("tab-friends-btn").textContent = `Friends (${acceptedFriends.length})`;
+  $("tab-family-btn").textContent = `Family (${state.familyRooms.length})`;
+
+  // Incoming Friend Requests
+  const reqBox = $("incoming-requests-box");
+  clear(reqBox);
+  if (incoming.length > 0) {
+    reqBox.classList.remove("hidden");
+    incoming.forEach((req) => {
+      const name = resolveDisplayName(req.requesterUid, req.requesterName);
+      reqBox.appendChild(
+        el("div", { class: "card" }, [
+          el("div", { class: "friend-name", text: `Friend Request: ${name}` }),
+          el("div", { style: "display:flex;gap:8px;" }, [
+            el("button", { class: "btn btn-emerald btn-sm", text: "Accept", onclick: () => acceptFriend(req) }),
+            el("button", { class: "btn btn-danger btn-sm", text: "Decline", onclick: () => deleteDoc(doc(db, "friendships", req.id)) }),
+          ]),
+        ])
+      );
+    });
+  } else {
+    reqBox.classList.add("hidden");
+  }
+
+  // Accepted Friends List
+  const fBox = $("friends-list-box");
+  clear(fBox);
+  if (acceptedFriends.length === 0) {
+    fBox.appendChild(el("div", { class: "card" }, [
+      el("div", { class: "muted", text: "No friends yet. Add a friend above or open Talking with G Chat in Settings." })
+    ]));
+  } else {
+    acceptedFriends.forEach((f) => {
+      const pUid = getPartnerUid(f);
+      const pPres = state.presenceMap.get(pUid);
+      const pName = resolveDisplayName(pUid, getFriendshipNameFallback(f));
+      const online = isPresenceOnline(pPres);
+      const isPrivate = pPres?.activityStatus === "PRIVATE";
+      const isSelected = state.activeMode === "friend" && state.activeId === f.id;
+
+      const card = el("div", { class: `card ${isSelected ? "selected" : ""}` }, [
+        el("div", { class: "card-row", style: "cursor:pointer;", onclick: () => openFriendChat(f.id) }, [
+          el("div", { style: "min-width:0;" }, [
+            el("div", { class: "friend-name", text: pName }),
+            el("div", {
+              class: "friend-sub",
+              text: isPrivate ? "Busy (Private Mode)" : online ? "Online" : "Offline",
+            }),
+          ]),
+          el("span", {
+            class: `pill ${online ? "pill-emerald" : "pill-muted"}`,
+            text: online ? "Live" : "Offline",
+          }),
+        ]),
+        el("div", { style: "display:flex;gap:6px;flex-wrap:wrap;" }, [
+          el("button", { class: "btn btn-secondary btn-sm", text: "Chat", onclick: () => openFriendChat(f.id) }),
+          el("button", { class: "btn btn-secondary btn-sm", text: "Audio", onclick: () => startFriendCall(f, "VOICE") }),
+          el("button", { class: "btn btn-primary btn-sm", text: "Video", onclick: () => startFriendCall(f, "VIDEO") }),
+        ]),
+      ]);
+      fBox.appendChild(card);
+    });
+  }
+
+  // Family Rooms List (always show who the ../4 members are!)
+  const famBox = $("family-list-box");
+  clear(famBox);
+  if (state.familyRooms.length === 0) {
+    famBox.appendChild(el("div", { class: "card" }, [
+      el("div", { class: "muted", text: "No Family Rooms yet. Create one above (up to 4 members)." })
+    ]));
+  } else {
+    state.familyRooms.forEach((room) => {
+      const uids = room.memberUids || [];
+      const names = uids.map((m) =>
+        m === uid ? "You" : resolveDisplayName(m, room.memberNames?.[m] || "Member")
+      );
+      const selected = state.activeMode === "family" && state.activeId === room.id;
+      famBox.appendChild(
+        el("div", {
+          class: `card ${selected ? "selected" : ""}`,
+          style: "cursor:pointer;",
+          onclick: () => openFamilyRoom(room.id),
+        }, [
+          el("div", { class: "card-row" }, [
+            el("div", { class: "friend-name", text: room.roomName || "Family Room" }),
+            el("span", { class: "pill", text: `${uids.length}/4` }),
+          ]),
+          el("div", { class: "friend-sub", text: `Members: ${names.join(", ")}` }),
+        ])
+      );
+    });
+  }
+}
+
+// -------------------- Friend Actions --------------------
+$("add-friend-btn").addEventListener("click", async () => {
+  const raw = $("add-friend-input").value.trim();
+  if (!raw || !state.user) return;
+  try {
+    const uid = state.user.uid;
+    let targetUid = "";
+    let targetName = "Friend";
+
+    if (raw.includes("@") && !raw.startsWith("@") && raw.split("@")[1]?.includes(".")) {
+      const h = await sha256Hex(raw.toLowerCase());
+      const s = await getDoc(doc(db, "email_lookup", h));
+      if (!s.exists()) throw new Error("No user found with that Gmail.");
+      targetUid = s.data().userId;
+      targetName = s.data().displayName || "Friend";
+    } else {
+      const cleanU = raw.replace(/^@/, "").toLowerCase();
+      let s = USERNAME_REGEX.test(cleanU) ? await getDoc(doc(db, "usernames", cleanU)) : null;
+      if (s && s.exists()) {
+        targetUid = s.data().userId;
+        targetName = s.data().displayName || "Friend";
+      } else {
+        const code = raw.replace(/^@/, "");
+        let fc = await getDoc(doc(db, "friend_codes", code));
+        if (!fc.exists()) fc = await getDoc(doc(db, "friend_codes", code.toUpperCase()));
+        if (!fc.exists()) throw new Error(`No user found for ${raw}`);
+        targetUid = fc.data().userId;
+        targetName = fc.data().displayName || "Friend";
+      }
+    }
+
+    if (!targetUid || targetUid === uid) throw new Error("Cannot add yourself.");
+    const sorted = [uid, targetUid].sort();
+    const pairId = `${sorted[0]}_${sorted[1]}`;
+    const existing = await getDoc(doc(db, "friendships", pairId));
+    if (existing.exists()) throw new Error("Friendship or request already exists.");
+
+    const myName = state.isAdmin ? "G Chat" : state.myProfile?.displayName || "Member";
+    await setDoc(doc(db, "friendships", pairId), {
+      memberUids: sorted,
+      requesterUid: uid,
+      requesterName: myName,
+      recipientUid: targetUid,
+      recipientName: targetName,
+      status: "PENDING",
+      isAdminSupport: false,
+      call: { callStatus: "IDLE", callType: "VOICE", callerUid: "", callerName: "", callerMuted: false, calleeMuted: false, cameraOn: false, videoPausedForGame: false, wasVideoBeforeGame: false, startedEpochMillis: 0 },
+      privateInviteStatus: "NONE",
+      privateInviteByUid: "",
+      privateInviteByName: "",
+      privateRoomId: "",
+      privateAutoKey: "",
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    $("add-friend-input").value = "";
+    showToast(`Friend request sent to ${targetName}!`);
+  } catch (e) {
+    showToast(e?.message || "Failed to add friend.");
+  }
+});
+
+async function acceptFriend(req) {
+  await updateDoc(doc(db, "friendships", req.id), { status: "ACCEPTED", updatedAt: serverTimestamp() });
+  await syncPresenceHeartbeat();
+  showToast("Friend request accepted!");
+}
+
+async function openSupportChatInSettings() {
+  if (!state.user || state.isAdmin) return;
+  const uid = state.user.uid;
+  const adminUid = state.supportAdminConfig?.adminUid;
+  if (!adminUid) {
+    showToast("G Chat Support is not initialized yet. Admin needs to sign in once.");
+    return;
+  }
+  const sorted = [uid, adminUid].sort();
+  const pairId = `${sorted[0]}_${sorted[1]}`;
+  const ref = doc(db, "friendships", pairId);
+  const snap = await getDoc(ref);
+  if (!snap.exists()) {
+    const myName = state.myProfile?.displayName || "Member";
+    await setDoc(ref, {
+      memberUids: sorted,
+      requesterUid: adminUid,
+      requesterName: "G Chat",
+      recipientUid: uid,
+      recipientName: myName,
+      status: "ACCEPTED",
+      isAdminSupport: true,
+      call: { callStatus: "IDLE", callType: "VOICE", callerUid: "", callerName: "", callerMuted: false, calleeMuted: false, cameraOn: false, videoPausedForGame: false, wasVideoBeforeGame: false, startedEpochMillis: 0 },
+      privateInviteStatus: "NONE",
+      privateInviteByUid: "",
+      privateInviteByName: "",
+      privateRoomId: "",
+      privateAutoKey: "",
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+  closeModal();
+  openFriendChat(pairId);
+}
+
+// -------------------- Open Conversations --------------------
+$("mobile-back-btn").addEventListener("click", () => {
+  $("workspace").classList.remove("chat-open");
+});
+
+function switchSubtab(tab) {
+  state.activeSubtab = tab;
+  document.querySelectorAll(".room-subtab").forEach((b) => {
+    b.classList.toggle("active", b.dataset.subtab === tab);
+  });
+  $("subview-chat").classList.toggle("hidden", tab !== "chat");
+  $("subview-music").classList.toggle("hidden", tab !== "music");
+  $("subview-games").classList.toggle("hidden", tab !== "games");
+}
+
+document.querySelectorAll(".room-subtab").forEach((btn) => {
+  btn.addEventListener("click", () => switchSubtab(btn.dataset.subtab));
+});
+
+function renderActiveHeader() {
+  const uid = state.user.uid;
+  const actBox = $("conv-actions");
+  clear(actBox);
+  $("family-member-strip").classList.add("hidden");
+  $("room-subtabs").classList.add("hidden");
+  $("conv-badge").classList.add("hidden");
+
+  if (state.activeMode === "friend") {
+    const f = state.friendships.find((x) => x.id === state.activeId);
+    if (!f) return;
+    const pUid = getPartnerUid(f);
+    const pPres = state.presenceMap.get(pUid);
+    const pName = f.isAdminSupport && !state.isAdmin ? "G Chat" : resolveDisplayName(pUid, getFriendshipNameFallback(f));
+    const online = isPresenceOnline(pPres);
+
+    $("conv-title").textContent = pName;
+    $("conv-subtitle").textContent = online ? "Online" : "Offline";
+    switchSubtab("chat");
+
+    actBox.append(
+      el("button", { class: "btn btn-secondary btn-sm", text: "Audio", onclick: () => startFriendCall(f, "VOICE") }),
+      el("button", { class: "btn btn-primary btn-sm", text: "Video", onclick: () => startFriendCall(f, "VIDEO") }),
+      el("button", { class: "btn btn-secondary btn-sm", text: "Go Private", onclick: () => startOrJoinPrivateRoom(f) })
+    );
+  } else if (state.activeMode === "family") {
+    const room = state.familyRooms.find((r) => r.id === state.activeId);
+    if (!room) return;
+    const uids = room.memberUids || [];
+    $("conv-title").textContent = room.roomName || "Family Room";
+    $("conv-subtitle").textContent = `Room ${room.roomCode || room.id}`;
+    const badge = $("conv-badge");
+    badge.textContent = `${uids.length}/4 Members`;
+    badge.classList.remove("hidden");
+    badge.style.cursor = "pointer";
+    badge.onclick = () => showFamilyMembersModal(room);
+
+    $("room-subtabs").classList.remove("hidden");
+    const strip = $("family-member-strip");
+    clear(strip);
+    strip.classList.remove("hidden");
+    uids.forEach((mUid) => {
+      const mName = resolveDisplayName(mUid, room.memberNames?.[mUid] || "Member");
+      const peer = state.familyPeers.find((p) => p.uid === mUid);
+      const label = `${mUid === uid ? `${mName} (You)` : mName}${mUid === room.ownerUid ? " ★" : ""}${peer ? (peer.micMuted ? " 🔇" : " 🎙") : ""}`;
+      strip.appendChild(el("span", { class: "member-chip", text: label, onclick: () => showFamilyMembersModal(room) }));
+    });
+    if (uids.length < 4) {
+      actBox.appendChild(el("button", { class: "btn btn-primary btn-sm", text: "+ Invite Friend", onclick: () => showInviteToFamilyModal(room) }));
+    }
+    actBox.appendChild(el("button", { class: "btn btn-secondary btn-sm", text: "Members", onclick: () => showFamilyMembersModal(room) }));
+  } else if (state.activeMode === "private") {
+    const r = state.privateRoom;
+    $("conv-title").textContent = r?.roomName || "Private Room";
+    $("conv-subtitle").textContent = `E2E AES-256-GCM • Code ${r?.roomCode || state.activeId}`;
+    const badge = $("conv-badge");
+    badge.textContent = "E2E Encrypted";
+    badge.classList.remove("hidden");
+    $("room-subtabs").classList.remove("hidden");
+  }
+}
+
+function openFriendChat(pairId) {
+  cleanupConvListeners();
+  state.activeMode = "friend";
+  state.activeId = pairId;
+  state.messages = [];
+  $("empty-pane-placeholder").classList.add("hidden");
+  $("active-conversation-pane").classList.remove("hidden");
+  $("workspace").classList.add("chat-open");
+  renderSidebar();
+  renderActiveHeader();
+
+  state.convUnsubs.push(
+    onSnapshot(
+      query(collection(db, "friendships", pairId, "messages"), where("memberUids", "array-contains", state.user.uid)),
+      (snap) => {
+        state.messages = snap.docs
+          .map((d) => ({ id: d.id, ...d.data() }))
+          .sort((a, b) => (a.createdAt?.toMillis?.() || 0) - (b.createdAt?.toMillis?.() || 0));
+        renderMessages();
+      }
+    )
+  );
+  attachCallSignalListener(pairId);
+}
+
+// -------------------- Family Room Creation, Members Dialog, Music & Chat --------------------
+$("create-family-btn").addEventListener("click", async () => {
+  if (!state.user) return;
+  const name = $("create-family-input").value.trim() || "Family Room";
+  const uid = state.user.uid;
+  const code = generateRoomCode("FAM");
+  const myName = state.isAdmin ? "G Chat" : state.myProfile?.displayName || "Member";
+  const t = BUILT_IN_TRACKS[0];
+  await setDoc(doc(db, "family_rooms", code), {
+    roomCode: code,
+    roomName: name.slice(0, 50),
+    ownerUid: uid,
+    memberUids: [uid],
+    memberNames: { [uid]: myName },
+    themeId: "MIDNIGHT_OBSIDIAN",
+    music: { trackId: t.id, trackTitle: t.title, artist: t.artist, playing: false, positionSec: 0, updatedByUid: uid, updatedByName: myName },
+    game: { gameType: "NONE", status: "IDLE", board: [], currentTurnUid: "", winnerUid: "", playerXUid: "", playerOUid: "", updatedAtEpochMillis: 0 },
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+  $("create-family-input").value = "";
+  openFamilyRoom(code);
+  showToast(`Created Family Room ${code}`);
+});
+
+function openFamilyRoom(familyId) {
+  cleanupConvListeners();
+  state.activeMode = "family";
+  state.activeId = familyId;
+  state.messages = [];
+  state.familyPeers = [];
+  $("empty-pane-placeholder").classList.add("hidden");
+  $("active-conversation-pane").classList.remove("hidden");
+  $("workspace").classList.add("chat-open");
+  switchSubtab("chat");
+  renderSidebar();
+  renderActiveHeader();
+  renderMusicTracksList();
+  renderGamesList();
+
+  state.convUnsubs.push(
+    onSnapshot(
+      query(collection(db, "family_rooms", familyId, "messages"), where("memberUids", "array-contains", state.user.uid)),
+      (snap) => {
+        state.messages = snap.docs
+          .map((d) => ({ id: d.id, ...d.data() }))
+          .sort((a, b) => (a.createdAt?.toMillis?.() || 0) - (b.createdAt?.toMillis?.() || 0));
+        renderMessages();
+      }
+    )
+  );
+  state.convUnsubs.push(
+    onSnapshot(
+      query(collection(db, "family_rooms", familyId, "voice_peers"), where("memberUids", "array-contains", state.user.uid)),
+      (snap) => {
+        state.familyPeers = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        renderActiveHeader();
+      }
+    )
+  );
+}
+
+function showFamilyMembersModal(room) {
+  const uid = state.user.uid;
+  const uids = room.memberUids || [];
+  showModal((card, close) => {
+    card.appendChild(el("h3", { text: `Family Members (${uids.length}/4)` }));
+    uids.forEach((mUid) => {
+      const mName = resolveDisplayName(mUid, room.memberNames?.[mUid] || "Member");
+      const peer = state.familyPeers.find((p) => p.uid === mUid);
+      card.appendChild(
+        el("div", { class: "track-row" }, [
+          el("div", {}, [
+            el("strong", { text: mUid === uid ? `${mName} (You)` : mName }),
+            el("div", { class: "muted", text: mUid === room.ownerUid ? "Room Host" : "Member" }),
+          ]),
+          el("span", {
+            class: `pill ${peer?.micMuted === false ? "pill-emerald" : "pill-muted"}`,
+            text: peer ? (peer.micMuted ? "Mic Muted" : "Mic Live") : "Voice Off",
+          }),
+        ])
+      );
+    });
+    card.appendChild(el("button", { class: "btn btn-secondary", text: "Close", onclick: close }));
+  });
+}
+
+function showInviteToFamilyModal(room) {
+  const accepted = state.friendships.filter((f) => f.status === "ACCEPTED" && !f.isAdminSupport);
+  const existing = new Set(room.memberUids || []);
+  showModal((card, close) => {
+    card.appendChild(el("h3", { text: "Invite Friend to Family Room" }));
+    const candidates = accepted.filter((f) => !existing.has(getPartnerUid(f)));
+    if (candidates.length === 0) {
+      card.appendChild(el("p", { class: "muted", text: "No eligible friends outside this room yet." }));
+    } else {
+      candidates.forEach((f) => {
+        const pUid = getPartnerUid(f);
+        const pName = resolveDisplayName(pUid, getFriendshipNameFallback(f));
+        card.appendChild(
+          el("div", { class: "track-row" }, [
+            el("strong", { text: pName }),
+            el("button", {
+              class: "btn btn-primary btn-sm",
+              text: "Invite",
+              onclick: async () => {
+                const newMembers = [...(room.memberUids || []), pUid];
+                if (newMembers.length > 4) {
+                  showToast("Family Room supports up to 4 members.");
+                  return;
+                }
+                const nextNames = { ...(room.memberNames || {}), [pUid]: pName };
+                await updateDoc(doc(db, "family_rooms", room.id), {
+                  memberUids: newMembers,
+                  memberNames: nextNames,
+                  updatedAt: serverTimestamp(),
+                });
+                close();
+                showToast(`${pName} added to Family Room!`);
+              },
+            }),
+          ])
+        );
+      });
+    }
+    card.appendChild(el("button", { class: "btn btn-secondary", text: "Close", onclick: close }));
+  });
+}
+
+// -------------------- Private E2E Room --------------------
+async function startOrJoinPrivateRoom(friendship) {
+  try {
+    if (friendship.privateInviteStatus === "PENDING" && friendship.privateInviteByUid !== state.user.uid && friendship.privateRoomId && friendship.privateAutoKey) {
+      const secret = friendship.privateAutoKey;
+      const roomId = friendship.privateRoomId;
+      await updateDoc(doc(db, "friendships", friendship.id), {
+        privateInviteStatus: "ACTIVE",
+        privateAutoKey: "",
+        updatedAt: serverTimestamp(),
+      });
+      await openPrivateRoom(roomId, secret);
+      return;
+    }
+
+    const myName = state.isAdmin ? "G Chat" : state.myProfile?.displayName || "Member";
+    const pUid = getPartnerUid(friendship);
+    const pName = resolveDisplayName(pUid, getFriendshipNameFallback(friendship));
+    const roomId = generateRoomCode("GPR");
+    const autoSecret = bytesToBase64(crypto.getRandomValues(new Uint8Array(24)));
+    const verifier = await passcodeVerifierHash(roomId, autoSecret);
+
+    const batch = writeBatch(db);
+    batch.set(doc(db, "rooms", roomId), {
+      roomCode: roomId,
+      roomName: `${myName} & ${pName}`.slice(0, 50),
+      ownerUid: state.user.uid,
+      memberOneUid: state.user.uid,
+      memberOneName: myName,
+      memberTwoUid: pUid,
+      memberTwoName: pName,
+      memberUids: [state.user.uid, pUid],
+      passcodeHash: verifier,
+      epoch: 1,
+      themeId: "MIDNIGHT_OBSIDIAN",
+      music: { trackId: "midnight_lofi", trackTitle: "Midnight Lo-Fi Drift", artist: "G Private Synth", playing: false, positionSec: 0, updatedByUid: state.user.uid, updatedByName: myName },
+      call: { callStatus: "IDLE", callType: "VOICE", callerUid: "", callerName: "", callerMuted: false, calleeMuted: false, cameraOn: false, videoPausedForGame: false, wasVideoBeforeGame: false, startedEpochMillis: 0 },
+      game: { gameType: "NONE", status: "IDLE", board: [], currentTurnUid: "", winnerUid: "", playerXUid: "", playerOUid: "", updatedAtEpochMillis: 0 },
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    batch.update(doc(db, "friendships", friendship.id), {
+      privateInviteStatus: "PENDING",
+      privateInviteByUid: state.user.uid,
+      privateInviteByName: myName,
+      privateRoomId: roomId,
+      privateAutoKey: autoSecret,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+    await openPrivateRoom(roomId, autoSecret);
+  } catch (e) {
+    showToast(e?.message || "Could not open Private Room.");
+  }
+}
+
+async function openPrivateRoom(roomId, secret) {
+  cleanupConvListeners();
+  state.activeMode = "private";
+  state.activeId = roomId;
+  state.privateSecret = secret;
+  state.privateKey = await deriveEpochKey(roomId, secret, 1);
+  state.messages = [];
+  state.decryptedTexts.clear();
+
+  $("empty-pane-placeholder").classList.add("hidden");
+  $("active-conversation-pane").classList.remove("hidden");
+  $("workspace").classList.add("chat-open");
+  switchSubtab("chat");
+  renderMusicTracksList();
+  renderGamesList();
+
+  state.convUnsubs.push(
+    onSnapshot(doc(db, "rooms", roomId), async (snap) => {
+      if (!snap.exists()) return;
+      state.privateRoom = { id: snap.id, ...snap.data() };
+      const ep = state.privateRoom.epoch || 1;
+      state.privateKey = await deriveEpochKey(roomId, state.privateSecret, ep);
+      renderActiveHeader();
+      renderRoomMusicState();
+    })
+  );
+
+  state.convUnsubs.push(
+    onSnapshot(
+      query(collection(db, "rooms", roomId, "messages"), where("memberUids", "array-contains", state.user.uid)),
+      async (snap) => {
+        state.messages = snap.docs
+          .map((d) => ({ id: d.id, ...d.data() }))
+          .sort((a, b) => (a.createdAt?.toMillis?.() || 0) - (b.createdAt?.toMillis?.() || 0));
+        for (const m of state.messages) {
+          if (m.ciphertext && m.iv && m.messageType === "TEXT" && !state.decryptedTexts.has(m.id)) {
+            try {
+              const txt = await decryptRoomText(m.ciphertext, m.iv, state.privateKey, roomId, m.epoch || 1);
+              state.decryptedTexts.set(m.id, txt);
+            } catch {
+              state.decryptedTexts.set(m.id, "[Encrypted with another passcode/epoch]");
+            }
+          }
+        }
+        renderMessages();
+      }
+    )
+  );
+}
+
+// -------------------- Messaging (Friend / Family / Private E2E) --------------------
+function renderMessages() {
+  const box = $("chat-messages");
+  clear(box);
+  const uid = state.user.uid;
+  if (state.messages.length === 0) {
+    box.appendChild(el("div", { class: "muted", style: "margin:auto;text-align:center;", text: "No messages yet. Say hello!" }));
+    return;
+  }
+  state.messages.forEach((m) => {
+    const mine = m.senderUid === uid;
+    const senderLabel = mine ? "You" : resolveDisplayName(m.senderUid, m.senderName || "Member");
+    const bodyText =
+      state.activeMode === "private" && m.messageType === "TEXT"
+        ? state.decryptedTexts.get(m.id) || "Decrypting..."
+        : m.text || `[${m.messageType || "Media"}]`;
+
+    const bubble = el("div", { class: "msg-bubble" });
+    bubble.appendChild(el("div", { text: bodyText }));
+    box.appendChild(
+      el("div", { class: `msg-row ${mine ? "mine" : "theirs"}` }, [
+        el("div", { class: "msg-sender", text: senderLabel }),
+        bubble,
+      ])
+    );
+  });
+  box.scrollTop = box.scrollHeight;
+}
+
+$("chat-composer").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const input = $("chat-text-input");
+  const text = input.value.trim();
+  if (!text || !state.user || !state.activeId) return;
+  input.value = "";
+  const uid = state.user.uid;
+  const myName = state.isAdmin ? "G Chat" : state.myProfile?.displayName || "Member";
+
+  try {
+    if (state.activeMode === "friend") {
+      const f = state.friendships.find((x) => x.id === state.activeId);
+      if (!f) return;
+      await addDoc(collection(db, "friendships", f.id, "messages"), {
+        pairId: f.id,
+        senderUid: uid,
+        senderName: myName,
+        memberUids: f.memberUids,
+        text: text.slice(0, 4000),
+        messageType: "TEXT",
+        replyToId: "",
+        replyPreview: "",
+        reactions: {},
+        mediaId: "",
+        chunkCount: 0,
+        mimeType: "",
+        durationSec: 0,
+        sizeBytes: 0,
+        createdAt: serverTimestamp(),
+      });
+    } else if (state.activeMode === "family") {
+      const room = state.familyRooms.find((r) => r.id === state.activeId);
+      if (!room) return;
+      await addDoc(collection(db, "family_rooms", room.id, "messages"), {
+        familyId: room.id,
+        senderUid: uid,
+        senderName: myName,
+        senderAvatarBase64: state.myProfile?.avatarBase64 || "",
+        memberUids: room.memberUids,
+        text: text.slice(0, 4000),
+        messageType: "TEXT",
+        replyToId: "",
+        replyPreview: "",
+        reactions: {},
+        mediaId: "",
+        chunkCount: 0,
+        mimeType: "",
+        durationSec: 0,
+        sizeBytes: 0,
+        createdAt: serverTimestamp(),
+      });
+    } else if (state.activeMode === "private" && state.privateRoom && state.privateKey) {
+      const room = state.privateRoom;
+      const enc = await encryptRoomText(text, state.privateKey, room.roomCode, room.epoch || 1);
+      await addDoc(collection(db, "rooms", room.roomCode, "messages"), {
+        roomId: room.roomCode,
+        senderUid: uid,
+        senderName: myName,
+        memberUids: room.memberUids,
+        epoch: room.epoch || 1,
+        messageType: "TEXT",
+        ciphertext: enc.ciphertext,
+        iv: enc.iv,
+        replyToId: "",
+        replyCiphertext: "",
+        replyIv: "",
+        reactions: {},
+        mediaId: "",
+        chunkCount: 0,
+        mimeType: "",
+        durationSec: 0,
+        sizeBytes: 0,
+        createdAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    showToast(err?.message || "Message failed to send.");
+  }
+});
+
+// -------------------- Music Player --------------------
+function renderMusicTracksList() {
+  const list = $("music-tracks-list");
+  clear(list);
+  const custom = state.catalogTracks.filter((t) =>
+    state.activeMode === "family" ? t.audienceScope !== "PRIVATE_ADULT" : true
+  );
+  const all = [...custom, ...BUILT_IN_TRACKS];
+  all.forEach((t) => {
+    list.appendChild(
+      el("div", { class: "track-row" }, [
+        el("div", {}, [
+          el("strong", { text: t.title }),
+          el("div", { class: "muted", text: `${t.artist || "Music"} • ${t.mood || "Chill"}` }),
+        ]),
+        el("button", {
+          class: "btn btn-primary btn-sm",
+          text: "Play",
+          onclick: () => playRoomTrack(t),
+        }),
+      ])
+    );
+  });
+}
+
+async function playRoomTrack(track) {
+  const targetCol = state.activeMode === "family" ? "family_rooms" : "rooms";
+  const myName = state.isAdmin ? "G Chat" : state.myProfile?.displayName || "Member";
+  await updateDoc(doc(db, targetCol, state.activeId), {
+    music: {
+      trackId: track.trackId || track.id,
+      trackTitle: track.title,
+      artist: track.artist || "Music",
+      playing: true,
+      positionSec: 0,
+      updatedByUid: state.user.uid,
+      updatedByName: myName,
+    },
+    updatedAt: serverTimestamp(),
+  });
+}
+
+function renderRoomMusicState() {
+  const room = state.activeMode === "family" ? state.familyRooms.find((r) => r.id === state.activeId) : state.privateRoom;
+  if (!room || !room.music) return;
+  $("now-playing-title").textContent = room.music.trackTitle || "No track";
+  $("now-playing-artist").textContent = room.music.artist || "";
+  const match = state.catalogTracks.find((t) => t.trackId === room.music.trackId || t.id === room.music.trackId);
+  const audio = $("room-audio-player");
+  if (match && match.mp3Url && match.mp3Url.startsWith("https://")) {
+    if (audio.src !== match.mp3Url) audio.src = match.mp3Url;
+    if (room.music.playing && audio.paused) audio.play().catch(() => {});
+    else if (!room.music.playing && !audio.paused) audio.pause();
+  }
+}
+
+$("music-play-pause-btn").addEventListener("click", async () => {
+  const room = state.activeMode === "family" ? state.familyRooms.find((r) => r.id === state.activeId) : state.privateRoom;
+  if (!room || !room.music) return;
+  const targetCol = state.activeMode === "family" ? "family_rooms" : "rooms";
+  await updateDoc(doc(db, targetCol, state.activeId), {
+    "music.playing": !room.music.playing,
+    updatedAt: serverTimestamp(),
+  });
+});
+
+function renderGamesList() {
+  const box = $("games-list-box");
+  clear(box);
+  const games = [
+    { name: "3D Nepali Ludo (4-Player)", desc: "Available inside the Android APK with live room sync." },
+    { name: "Bagh Chal (बाघ चाल)", desc: "Classic Nepali Tiger & Goat strategy board on Android." },
+  ];
+  games.forEach((g) => {
+    box.appendChild(
+      el("div", { class: "card" }, [
+        el("strong", { text: g.name }),
+        el("div", { class: "muted", text: g.desc }),
+      ])
+    );
+  });
+}
+
+// -------------------- WebRTC Calling (Offline Block + 28s Auto-Cut + Full-Screen Answered Video) --------------------
+async function getRtcIceConfig() {
+  const iceServers = [{ urls: "stun:stun.l.google.com:19302" }, { urls: "stun:stun1.l.google.com:19302" }];
+  const ic = state.iceConfig;
+  if (ic?.meteredApiUrl && ic.meteredApiUrl.startsWith("https://")) {
+    try {
+      const resp = await fetch(ic.meteredApiUrl);
+      if (resp.ok) {
+        const data = await resp.json();
+        if (Array.isArray(data)) return { iceServers: [...iceServers, ...data] };
+      }
+    } catch {
+      // fallback to static config
+    }
+  }
+  if (ic?.turnUrls?.length && ic.turnUsername && ic.turnCredential) {
+    iceServers.push({ urls: ic.turnUrls, username: ic.turnUsername, credential: ic.turnCredential });
+  }
+  return { iceServers };
+}
+
+async function startFriendCall(friendship, callType) {
+  const pUid = getPartnerUid(friendship);
+  const pName = resolveDisplayName(pUid, getFriendshipNameFallback(friendship));
+  const pPres = state.presenceMap.get(pUid);
+  // Strictly refuse RINGING when partner is offline
+  if (!isPresenceOnline(pPres)) {
+    showToast(`${pName} is offline right now.`);
+    return;
+  }
+  const myName = state.isAdmin ? "G Chat" : state.myProfile?.displayName || "Member";
+  openFriendChat(friendship.id);
+  state.callMinimized = false;
+  await updateDoc(doc(db, "friendships", friendship.id), {
+    call: {
+      callStatus: "RINGING",
+      callType,
+      callerUid: state.user.uid,
+      callerName: myName,
+      callerMuted: false,
+      calleeMuted: false,
+      cameraOn: callType === "VIDEO",
+      videoPausedForGame: false,
+      wasVideoBeforeGame: false,
+      startedEpochMillis: Date.now(),
+    },
+    updatedAt: serverTimestamp(),
+  });
+  await beginWebRtc(friendship, callType, true);
+}
+
+function checkIncomingOrRingingCalls() {
+  if (!state.user) return;
+  const uid = state.user.uid;
+  const incoming = state.friendships.find(
+    (f) => f.call?.callStatus === "RINGING" && f.call?.callerUid !== uid
+  );
+  const banner = $("incoming-call-banner");
+  if (incoming) {
+    const cName = resolveDisplayName(incoming.call.callerUid, incoming.call.callerName);
+    $("incoming-call-title").textContent = `${cName} • ${incoming.call.callType === "VIDEO" ? "Video Call" : "Voice Call"}`;
+    $("incoming-call-subtitle").textContent = "Incoming call...";
+    banner.classList.remove("hidden");
+    $("accept-call-btn").onclick = async () => {
+      banner.classList.add("hidden");
+      openFriendChat(incoming.id);
+      state.callMinimized = false;
+      await updateDoc(doc(db, "friendships", incoming.id), {
+        "call.callStatus": "ACTIVE",
+        updatedAt: serverTimestamp(),
+      });
+      await beginWebRtc(incoming, incoming.call.callType || "VIDEO", false);
+    };
+    $("decline-call-btn").onclick = () => endFriendCall(incoming);
+  } else {
+    banner.classList.add("hidden");
+  }
+
+  // Outgoing RINGING timeout + auto-cut if partner goes offline
+  const outgoingRinging = state.friendships.find(
+    (f) => f.call?.callStatus === "RINGING" && f.call?.callerUid === uid
+  );
+  clearTimeout(state.ringTimer);
+  if (outgoingRinging) {
+    const pUid = getPartnerUid(outgoingRinging);
+    const pPres = state.presenceMap.get(pUid);
+    if (!isPresenceOnline(pPres)) {
+      endFriendCall(outgoingRinging);
+      showToast(`${resolveDisplayName(pUid)} went offline — call ended.`);
+      return;
+    }
+    const elapsed = Date.now() - (outgoingRinging.call.startedEpochMillis || Date.now());
+    const remain = Math.max(1000, RING_TIMEOUT_MS - elapsed);
+    state.ringTimer = setTimeout(() => {
+      endFriendCall(outgoingRinging);
+      showToast("No answer — call ended.");
+    }, remain);
+  }
+
+  // Update inline or full-screen overlay for active/ringing friend call
+  const activeF = state.friendships.find(
+    (f) => f.id === state.activeCallPairId || f.call?.callStatus === "ACTIVE" || (f.call?.callStatus === "RINGING" && f.call?.callerUid === uid)
+  );
+  updateCallUiOverlay(activeF);
+}
+
+function updateCallUiOverlay(friendship) {
+  const inline = $("call-stage-inline");
+  const fs = $("call-fullscreen");
+  if (!friendship || !friendship.call || friendship.call.callStatus === "IDLE") {
+    inline.classList.add("hidden");
+    fs.classList.add("hidden");
+    if (state.pc) teardownWebRtc();
+    return;
+  }
+
+  const isVideo = friendship.call.callType === "VIDEO";
+  const isAnswered = friendship.call.callStatus === "ACTIVE";
+  const pUid = getPartnerUid(friendship);
+  const pName = resolveDisplayName(pUid, getFriendshipNameFallback(friendship));
+
+  // Once answered, open Full-Screen Video Call overlay automatically
+  if (isVideo && isAnswered && !state.callMinimized) {
+    inline.classList.add("hidden");
+    fs.classList.remove("hidden");
+    $("fs-partner-name").textContent = pName;
+    $("fs-call-status").textContent = "HD Video Connected";
+    $("fs-end-btn").onclick = () => endFriendCall(friendship);
+    $("fs-minimize-btn").onclick = () => {
+      state.callMinimized = true;
+      updateCallUiOverlay(friendship);
+    };
+  } else {
+    fs.classList.add("hidden");
+    inline.classList.remove("hidden");
+    $("inline-call-label").textContent = `${isVideo ? "Video Call" : "Voice Call"} • ${pName}`;
+    $("inline-call-sub").textContent = friendship.call.callStatus === "RINGING" ? "Ringing..." : "Connected";
+    $("inline-expand-btn").classList.toggle("hidden", !(isVideo && isAnswered));
+    $("inline-expand-btn").onclick = () => {
+      state.callMinimized = false;
+      updateCallUiOverlay(friendship);
+    };
+    $("inline-end-btn").onclick = () => endFriendCall(friendship);
+  }
+}
+
+function attachCallSignalListener(pairId) {
+  state.convUnsubs.push(
+    onSnapshot(
+      query(collection(db, "friendships", pairId, "call_signals"), where("memberUids", "array-contains", state.user.uid)),
+      async (snap) => {
+        if (!state.pc) return;
+        for (const d of snap.docs) {
+          if (state.processedSignalIds.has(d.id)) continue;
+          const sig = d.data();
+          if (sig.senderUid === state.user.uid) continue;
+          state.processedSignalIds.add(d.id);
+          try {
+            if (sig.signalType === "OFFER") {
+              await state.pc.setRemoteDescription(new RTCSessionDescription({ type: "offer", sdp: sig.payload }));
+              const ans = await state.pc.createAnswer();
+              await state.pc.setLocalDescription(ans);
+              await sendCallSignal(pairId, "ANSWER", ans.sdp);
+            } else if (sig.signalType === "ANSWER") {
+              await state.pc.setRemoteDescription(new RTCSessionDescription({ type: "answer", sdp: sig.payload }));
+            } else if (sig.signalType === "ICE") {
+              await state.pc.addIceCandidate(new RTCIceCandidate(JSON.parse(sig.payload)));
+            }
+          } catch {
+            // ignore out-of-order signal
+          }
+        }
+      }
+    )
+  );
+}
+
+async function sendCallSignal(pairId, signalType, payload) {
+  const f = state.friendships.find((x) => x.id === pairId);
+  if (!f) return;
+  await addDoc(collection(db, "friendships", pairId, "call_signals"), {
+    pairId,
+    senderUid: state.user.uid,
+    memberUids: f.memberUids,
+    signalType,
+    payload: String(payload).slice(0, 31500),
+    createdAt: serverTimestamp(),
+  });
+}
+
+async function beginWebRtc(friendship, callType, isCaller) {
+  teardownWebRtc();
+  state.activeCallPairId = friendship.id;
+  state.processedSignalIds.clear();
+  const rtcCfg = await getRtcIceConfig();
+  const pc = new RTCPeerConnection(rtcCfg);
+  state.pc = pc;
+
+  const stream = await navigator.mediaDevices.getUserMedia({
+    audio: true,
+    video: callType === "VIDEO" ? { facingMode: state.facingMode } : false,
+  });
+  state.localStream = stream;
+  $("local-video").srcObject = stream;
+  stream.getTracks().forEach((tr) => pc.addTrack(tr, stream));
+
+  pc.ontrack = (evt) => {
+    const remoteVid = $("remote-video");
+    if (evt.streams?.[0]) remoteVid.srcObject = evt.streams[0];
+  };
+  pc.onicecandidate = (evt) => {
+    if (evt.candidate) sendCallSignal(friendship.id, "ICE", JSON.stringify(evt.candidate)).catch(() => {});
+  };
+
+  if (isCaller) {
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    await sendCallSignal(friendship.id, "OFFER", offer.sdp);
+  }
+}
+
+async function endFriendCall(friendship) {
+  teardownWebRtc();
+  try {
+    await updateDoc(doc(db, "friendships", friendship.id), {
+      call: {
+        callStatus: "IDLE",
+        callType: "VOICE",
+        callerUid: "",
+        callerName: "",
+        callerMuted: false,
+        calleeMuted: false,
+        cameraOn: false,
+        videoPausedForGame: false,
+        wasVideoBeforeGame: false,
+        startedEpochMillis: 0,
+      },
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // ignore cleanup error
+  }
+}
+
+function teardownWebRtc() {
+  if (state.pc) { try { state.pc.close(); } catch {} state.pc = null; }
+  if (state.localStream) { state.localStream.getTracks().forEach((t) => t.stop()); state.localStream = null; }
+  $("local-video").srcObject = null;
+  $("remote-video").srcObject = null;
+  state.activeCallPairId = null;
+  clearTimeout(state.ringTimer);
+}
+
+$("fs-mute-btn").addEventListener("click", () => {
+  state.micMuted = !state.micMuted;
+  state.localStream?.getAudioTracks().forEach((t) => { t.enabled = !state.micMuted; });
+  $("fs-mute-btn").textContent = state.micMuted ? "🔇" : "🎤";
+});
+
+$("fs-cam-btn").addEventListener("click", () => {
+  state.camOff = !state.camOff;
+  state.localStream?.getVideoTracks().forEach((t) => { t.enabled = !state.camOff; });
+  $("fs-cam-btn").textContent = state.camOff ? "🚫" : "📹";
+});
+
+$("fs-flip-cam-btn").addEventListener("click", async () => {
+  if (!state.pc || !state.localStream) return;
+  state.facingMode = state.facingMode === "user" ? "environment" : "user";
+  try {
+    const nextStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: state.facingMode }, audio: false });
+    const newTrack = nextStream.getVideoTracks()[0];
+    const sender = state.pc.getSenders().find((s) => s.track?.kind === "video");
+    if (sender && newTrack) await sender.replaceTrack(newTrack);
+    state.localStream.getVideoTracks().forEach((t) => t.stop());
+    state.localStream.addTrack(newTrack);
+    $("local-video").srcObject = state.localStream;
+  } catch (e) {
+    showToast("Camera switch unavailable on this device.");
+  }
+});
+
+// -------------------- Settings Modal (with "Talking with G Chat" moved here!) --------------------
+$("open-settings-btn").addEventListener("click", () => {
+  if (!state.user || !state.myProfile) return;
+  const p = state.myProfile;
+  showModal((card, close) => {
+    card.appendChild(el("h3", { text: "Profile & Settings" }));
+
+    // Moved "Talking with G Chat" here for non-admin users so Friend List stays clean!
+    if (!state.isAdmin) {
+      card.appendChild(
+        el("div", { class: "card", style: "border-color:rgba(167,139,250,0.45);" }, [
+          el("div", { class: "card-row" }, [
+            el("div", {}, [
+              el("strong", { text: "Talking with G Chat" }),
+              el("div", { class: "muted", text: "Message G Chat support directly without cluttering your Friend List." }),
+            ]),
+            el("button", {
+              class: "btn btn-primary btn-sm",
+              text: "Open",
+              onclick: openSupportChatInSettings,
+            }),
+          ]),
+        ])
+      );
+    }
+
+    const nameInput = el("input", { class: "input", value: state.isAdmin ? "G Chat" : p.displayName || "", maxlength: "60" });
+    if (state.isAdmin) nameInput.disabled = true;
+
+    card.appendChild(el("label", {}, [el("span", { class: "muted", text: "Display Name (shown instead of Gmail)" }), nameInput]));
+    card.appendChild(el("div", { class: "muted", text: `Friend Code: ${p.friendCode || ""}` }));
+
+    const saveBtn = el("button", {
+      class: "btn btn-primary",
+      text: "Save Profile",
+      onclick: async () => {
+        if (!state.isAdmin) {
+          const val = nameInput.value.trim().slice(0, 60);
+          if (!val) return showToast("Display name cannot be empty.");
+          await updateDoc(doc(db, "users", state.user.uid), { displayName: val, updatedAt: serverTimestamp() });
+        }
+        close();
+        showToast("Settings updated.");
+      },
+    });
+
+    const signoutBtn = el("button", {
+      class: "btn btn-danger btn-sm",
+      text: "Sign Out",
+      onclick: () => {
+        close();
+        signOut(auth);
+      },
+    });
+
+    card.appendChild(el("div", { style: "display:flex;justify-content:space-between;gap:8px;margin-top:8px;" }, [signoutBtn, saveBtn]));
+  });
+});
+
+// -------------------- Admin Studio Modal (Primary Admin Only) --------------------
+$("open-admin-btn").addEventListener("click", () => {
+  if (!state.isAdmin) return;
+  showModal((card, close) => {
+    card.appendChild(el("h3", { text: "Admin Studio (G Chat Control)" }));
+    card.appendChild(el("p", { class: "muted", text: "Manage Cloudflare R2 MP3 songs, Bulk upload, TURN ICE servers, and App APK Update link." }));
+
+    // 1. Single MP3 with Auto Title/Artist
+    const urlInput = el("input", { class: "input", placeholder: "https://pub-xxx.r2.dev/Artist%20-%20Song.mp3" });
+    const titleInput = el("input", { class: "input", placeholder: "Title (auto-filled from MP3 link)" });
+    const artistInput = el("input", { class: "input", placeholder: "Artist (auto-filled)" });
+    urlInput.addEventListener("input", () => {
+      const meta = parseMp3Metadata(urlInput.value.trim());
+      if (!titleInput.value.trim()) titleInput.value = meta.title;
+      if (!artistInput.value.trim()) artistInput.value = meta.artist;
+    });
+    const addTrackBtn = el("button", {
+      class: "btn btn-primary btn-sm",
+      text: "Save Track",
+      onclick: async () => {
+        const mp3Url = urlInput.value.trim();
+        if (!mp3Url.startsWith("https://")) return showToast("MP3 URL must start with https://");
+        const meta = parseMp3Metadata(mp3Url);
+        const id = generateId("trk");
+        await setDoc(doc(db, "catalog_tracks", id), {
+          trackId: id,
+          title: (titleInput.value.trim() || meta.title).slice(0, 80),
+          artist: (artistInput.value.trim() || meta.artist).slice(0, 80),
+          mood: "Chill",
+          mp3Url,
+          audienceScope: "BOTH",
+          active: true,
+          addedByUid: state.user.uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        urlInput.value = "";
+        titleInput.value = "";
+        artistInput.value = "";
+        showToast("Track published to Android & Web!");
+      },
+    });
+    card.appendChild(el("div", { class: "card" }, [
+      el("strong", { text: "Add Cloudflare R2 / HTTPS MP3" }),
+      urlInput,
+      titleInput,
+      artistInput,
+      addTrackBtn,
+    ]));
+
+    // 2. Bulk MP3 URLs (one URL per line or JSON array)
+    const bulkInput = el("textarea", { class: "textarea", placeholder: "Paste multiple https://...mp3 links (one per line) or JSON array" });
+    const bulkBtn = el("button", {
+      class: "btn btn-secondary btn-sm",
+      text: "Bulk Import Songs",
+      onclick: async () => {
+        const raw = bulkInput.value.trim();
+        if (!raw) return;
+        let urls = [];
+        try {
+          if (raw.startsWith("[")) urls = JSON.parse(raw);
+          else urls = raw.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+        } catch {
+          return showToast("Invalid bulk format.");
+        }
+        const batch = writeBatch(db);
+        let count = 0;
+        urls.forEach((item) => {
+          const mp3Url = typeof item === "string" ? item : item.mp3Url || item.url;
+          if (!mp3Url || !mp3Url.startsWith("https://")) return;
+          const meta = parseMp3Metadata(mp3Url);
+          const id = generateId("trk");
+          batch.set(doc(db, "catalog_tracks", id), {
+            trackId: id,
+            title: (typeof item === "object" && item.title) || meta.title,
+            artist: (typeof item === "object" && item.artist) || meta.artist,
+            mood: "Chill",
+            mp3Url,
+            audienceScope: "BOTH",
+            active: true,
+            addedByUid: state.user.uid,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          count += 1;
+        });
+        if (count === 0) return showToast("No valid https:// MP3 URLs found.");
+        await batch.commit();
+        bulkInput.value = "";
+        showToast(`Imported ${count} songs!`);
+      },
+    });
+    card.appendChild(el("div", { class: "card" }, [
+      el("strong", { text: "Bulk Upload MP3 Links" }),
+      bulkInput,
+      bulkBtn,
+    ]));
+
+    // 3. App Update & TURN URL Quick Config
+    const apkUrlInput = el("input", {
+      class: "input",
+      value: state.appUpdateConfig?.updateUrl || "",
+      placeholder: "https://github.com/USER/REPO/releases/download/latest-apk/G-Private-Room.apk",
+    });
+    const meteredInput = el("input", {
+      class: "input",
+      value: state.iceConfig?.meteredApiUrl || "",
+      placeholder: "https://your-app.metered.live/api/v1/turn/credentials?apiKey=...",
+    });
+    const saveInfraBtn = el("button", {
+      class: "btn btn-emerald btn-sm",
+      text: "Save APK Update & TURN Config",
+      onclick: async () => {
+        await setDoc(doc(db, "app_config", "app_update"), {
+          configId: "app_update",
+          latestVersionCode: (state.appUpdateConfig?.latestVersionCode || 1) + 1,
+          latestVersionName: "1.1",
+          releaseNotes: "Latest APK build from GitHub Releases",
+          updateUrl: apkUrlInput.value.trim(),
+          githubRepo: "",
+          forceUpdate: false,
+          updatedByUid: state.user.uid,
+          updatedAt: serverTimestamp(),
+        });
+        await setDoc(doc(db, "app_config", "webrtc_ice"), {
+          configId: "webrtc_ice",
+          turnUrls: state.iceConfig?.turnUrls || [],
+          turnUsername: state.iceConfig?.turnUsername || "",
+          turnCredential: state.iceConfig?.turnCredential || "",
+          meteredApiUrl: meteredInput.value.trim(),
+          usePublicOpenRelay: true,
+          updatedByUid: state.user.uid,
+          updatedAt: serverTimestamp(),
+        });
+        showToast("APK Update & TURN ICE saved!");
+      },
+    });
+    card.appendChild(el("div", { class: "card" }, [
+      el("strong", { text: "In-App APK Update & WebRTC TURN" }),
+      apkUrlInput,
+      meteredInput,
+      saveInfraBtn,
+    ]));
+
+    card.appendChild(el("button", { class: "btn btn-secondary", text: "Close", onclick: close }));
+  });
+});

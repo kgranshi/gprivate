@@ -393,14 +393,16 @@ private fun AppContent() {
             var dismissedUpdateVersion by remember { mutableStateOf<Long?>(null) }
 
             LaunchedEffect(myProfile?.displayName, myProfile?.avatarBase64, friendViewModel.isAdmin) {
+                val liveName = if (friendViewModel.isAdmin) {
+                    "G Chat"
+                } else {
+                    myProfile?.displayName?.takeIf { it.isNotBlank() } ?: displayName
+                }
                 familyViewModel.updateIdentity(
-                    displayName = if (friendViewModel.isAdmin) {
-                        "G Chat"
-                    } else {
-                        myProfile?.displayName?.takeIf { it.isNotBlank() } ?: displayName
-                    },
+                    displayName = liveName,
                     avatarBase64 = myProfile?.avatarBase64.orEmpty(),
                 )
+                roomViewModel.updateIdentity(displayName = liveName)
             }
 
             LaunchedEffect(enteredPrivateRoomId) {
@@ -535,7 +537,7 @@ private fun AppContent() {
                             ) {
                                 CircularProgressIndicator(color = resolvedGlobalTheme.primary)
                             }
-                        } else if (myProfile == null || !myProfile!!.onboardingCompleted) {
+                        } else if (!friendViewModel.isAdmin && (myProfile == null || !myProfile!!.onboardingCompleted)) {
                             OnboardingScreen(
                                 suggestedDisplayName = myProfile?.displayName?.takeIf { it.isNotBlank() } ?: displayName,
                                 userEmail = email,
@@ -760,6 +762,7 @@ private fun AppContent() {
                                     onSubmitFamilyScrambleGuess = familyViewModel::submitFamilyScrambleGuess,
                                     onUpdateFamilyTheme = familyViewModel::updateFamilyTheme,
                                     onOpenAdminPanel = { showAdminPanel = true },
+                                    onOpenSupportChat = friendViewModel::openSupportChat,
                                     onSignOut = doSignOut,
                                 )
                             }

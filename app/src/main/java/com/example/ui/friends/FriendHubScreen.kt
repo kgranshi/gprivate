@@ -168,6 +168,7 @@ fun FriendHubScreen(
     onSubmitFamilyScrambleGuess: (FamilyRoom, List<CatalogGame>, String) -> Unit,
     onUpdateFamilyTheme: (FamilyRoom, CatalogTheme?, String) -> Unit,
     onOpenAdminPanel: () -> Unit,
+    onOpenSupportChat: () -> Unit = {},
     onSignOut: () -> Unit,
 ) {
     val resolvedTheme = LocalResolvedRoomTheme.current
@@ -250,7 +251,10 @@ fun FriendHubScreen(
                         val acceptedFriends = remember(data.friendships) {
                             data.friendships
                                 .filter { it.status == "ACCEPTED" }
-                                .sortedByDescending { it.isAdminSupport }
+                        }
+                        val visibleFriends = remember(acceptedFriends, data.isAdmin) {
+                            acceptedFriends
+                                .filter { data.isAdmin || !it.isAdminSupport }
                         }
                         val incomingRequests = data.friendships.filter {
                             it.status == "PENDING" && it.recipientUid == currentUserId
@@ -259,7 +263,7 @@ fun FriendHubScreen(
                             it.status == "PENDING" && it.requesterUid == currentUserId
                         }
                         val privateInvites = if (isAdult) {
-                            acceptedFriends.filter { it.privateInviteStatus == "PENDING" }
+                            visibleFriends.filter { it.privateInviteStatus == "PENDING" }
                         } else emptyList()
 
                         val insideFamilyRoom = hubTabIndex == 1 && familyUiData.selectedRoom != null
@@ -406,7 +410,7 @@ fun FriendHubScreen(
                                                 leadingIcon = {
                                                     Icon(Icons.Filled.Group, contentDescription = null, modifier = Modifier.size(18.dp))
                                                 },
-                                                label = { Text("Friends (${acceptedFriends.size})") },
+                                                label = { Text("Friends (${visibleFriends.size})") },
                                                 modifier = Modifier.weight(1f).testTag("hub_tab_friends"),
                                             )
                                             FilterChip(
@@ -477,10 +481,14 @@ fun FriendHubScreen(
                             }
 
                             if (hubTabIndex == 1) {
-                                val availableFamilyFriends = remember(acceptedFriends, currentUserId) {
-                                    acceptedFriends
+                                val availableFamilyFriends = remember(visibleFriends, data.presenceByUid, currentUserId) {
+                                    visibleFriends
                                         .filter { !it.isAdminSupport }
-                                        .map { it.partnerUidFor(currentUserId) to it.partnerNameFor(currentUserId) }
+                                        .map {
+                                            val pUid = it.partnerUidFor(currentUserId)
+                                            val pName = resolveFriendDisplayName(it, data.presenceByUid[pUid], currentUserId, data.isAdmin)
+                                            pUid to pName
+                                        }
                                 }
                                 FamilyRoomScreen(
                                     uiData = familyUiData,
@@ -534,7 +542,8 @@ fun FriendHubScreen(
                                     // Incoming Private Room Invites Banner (18+ only)
                                     items(privateInvites, key = { "priv_${it.id}" }) { invite ->
                                         val isIncoming = invite.privateInviteByUid != currentUserId
-                                        val partnerName = invite.partnerNameFor(currentUserId)
+                                        val pUid = invite.partnerUidFor(currentUserId)
+                                        val partnerName = resolveFriendDisplayName(invite, data.presenceByUid[pUid], currentUserId, data.isAdmin)
                                         Card(
                                             shape = RoundedCornerShape(18.dp),
                                             colors = CardDefaults.cardColors(
@@ -613,10 +622,13 @@ fun FriendHubScreen(
                                                     horizontalArrangement = Arrangement.SpaceBetween,
                                                 ) {
                                                     Column(modifier = Modifier.weight(1f)) {
+                                                        val reqUid = req.partnerUidFor(currentUserId)
+                                                        val reqName = resolveFriendDisplayName(req, data.presenceByUid[reqUid], currentUserId, data.isAdmin)
                                                         Text(
-                                                            text = req.partnerNameFor(currentUserId),
+                                                            text = reqName,
                                                             style = MaterialTheme.typography.titleSmall,
                                                             fontWeight = FontWeight.SemiBold,
+                                                            color = MaterialTheme.colorScheme.onSurface,
                                                         )
                                                         Text(
                                                             text = "Wants to connect with you",
@@ -682,7 +694,14 @@ fun FriendHubScreen(
                                                     horizontalArrangement = Arrangement.SpaceBetween,
                                                 ) {
                                                     Column(modifier = Modifier.weight(1f)) {
-                                                        Text(text = req.partnerNameFor(currentUserId), style = MaterialTheme.typography.bodyLarge)
+                                                        val reqUid = req.partnerUidFor(currentUserId)
+                                                        val reqName = resolveFriendDisplayName(req, data.presenceByUid[reqUid], currentUserId, data.isAdmin)
+                                                        Text(
+                                                            text = reqName,
+                                                            style = MaterialTheme.typography.bodyLarge,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = MaterialTheme.colorScheme.onSurface,
+                                                        )
                                                         Text(
                                                             text = "Pending approval",
                                                             style = MaterialTheme.typography.bodySmall,
@@ -697,29 +716,35 @@ fun FriendHubScreen(
                                         }
                                     }
 
-                                    // Clean Friends List (G Chat Support pinned top; no outer Go Private button)
-                                    if (acceptedFriends.isEmpty()) {
+                                    // Clean Friends List (Admin Support moved into Settings -> Talking with G Chat)
+                                    if (visibleFriends.isEmpty()) {
                                         item {
                                             Card(
                                                 shape = RoundedCornerShape(18.dp),
                                                 colors = CardDefaults.cardColors(
-                                                    containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f)
+                                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f)
                                                 ),
-                                                modifier = Modifier.fillMaxWidth(),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .border(
+                                                        1.dp,
+                                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                                        RoundedCornerShape(18.dp),
+                                                    ),
                                             ) {
                                                 Text(
                                                     text = "No friends yet. Enter a friend's G Code (@username) or Gmail in the top bar to connect.",
                                                     style = MaterialTheme.typography.bodyMedium,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    color = MaterialTheme.colorScheme.onSurface,
                                                     modifier = Modifier.padding(18.dp),
                                                 )
                                             }
                                         }
                                     } else {
-                                        items(acceptedFriends, key = { it.id }) { friend ->
+                                        items(visibleFriends, key = { it.id }) { friend ->
                                             val partnerUid = friend.partnerUidFor(currentUserId)
-                                            val partnerName = if (friend.isAdminSupport && !data.isAdmin) "G Chat" else friend.partnerNameFor(currentUserId)
                                             val presence = data.presenceByUid[partnerUid]
+                                            val partnerName = resolveFriendDisplayName(friend, presence, currentUserId, data.isAdmin)
                                             val isOnlineNow = isPresenceOnline(presence)
                                             val isBusyInPrivate = isOnlineNow && presence?.activityStatus == "PRIVATE"
                                             val presenceText = formatPresenceText(presence)
@@ -739,10 +764,15 @@ fun FriendHubScreen(
                                             Card(
                                                 shape = RoundedCornerShape(18.dp),
                                                 colors = CardDefaults.cardColors(
-                                                    containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.92f)
+                                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f)
                                                 ),
                                                 modifier = Modifier
                                                     .fillMaxWidth()
+                                                    .border(
+                                                        1.dp,
+                                                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                                        RoundedCornerShape(18.dp),
+                                                    )
                                                     .clip(RoundedCornerShape(18.dp))
                                                     .combinedClickable(
                                                         onClick = { onOpenFriendChat(friend) },
@@ -776,7 +806,7 @@ fun FriendHubScreen(
                                                                 modifier = Modifier
                                                                     .size(13.dp)
                                                                     .background(dotColor, CircleShape)
-                                                                    .border(2.dp, MaterialTheme.colorScheme.surfaceContainer, CircleShape)
+                                                                    .border(2.dp, MaterialTheme.colorScheme.surfaceContainerHigh, CircleShape)
                                                             )
                                                         }
 
@@ -788,7 +818,8 @@ fun FriendHubScreen(
                                                                 Text(
                                                                     text = partnerName,
                                                                     style = MaterialTheme.typography.titleMedium,
-                                                                    fontWeight = FontWeight.SemiBold,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    color = MaterialTheme.colorScheme.onSurface,
                                                                     maxLines = 1,
                                                                     overflow = TextOverflow.Ellipsis,
                                                                 )
@@ -819,7 +850,7 @@ fun FriendHubScreen(
                                                                     Text(
                                                                         text = "@${presence?.username}",
                                                                         style = MaterialTheme.typography.labelSmall,
-                                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                        color = MaterialTheme.colorScheme.primary,
                                                                         maxLines = 1,
                                                                         overflow = TextOverflow.Ellipsis,
                                                                     )
@@ -832,6 +863,7 @@ fun FriendHubScreen(
                                                                     else -> presenceText
                                                                 },
                                                                 style = MaterialTheme.typography.bodySmall,
+                                                                fontWeight = FontWeight.Medium,
                                                                 color = statusColor,
                                                             )
                                                             if (!presence?.mood.isNullOrBlank()) {
@@ -861,7 +893,12 @@ fun FriendHubScreen(
                         }
 
                         longPressedFriend?.let { friend ->
-                            val friendName = friend.partnerNameFor(currentUserId)
+                            val friendName = resolveFriendDisplayName(
+                                friend,
+                                data.presenceByUid[friend.partnerUidFor(currentUserId)],
+                                currentUserId,
+                                data.isAdmin,
+                            )
                             AlertDialog(
                                 onDismissRequest = { longPressedFriend = null },
                                 title = { Text(friendName) },
@@ -900,7 +937,12 @@ fun FriendHubScreen(
                         }
 
                         reportingFriend?.let { friend ->
-                            val friendName = friend.partnerNameFor(currentUserId)
+                            val friendName = resolveFriendDisplayName(
+                                friend,
+                                data.presenceByUid[friend.partnerUidFor(currentUserId)],
+                                currentUserId,
+                                data.isAdmin,
+                            )
                             var selectedReason by remember(friend.id) { mutableStateOf("Spam") }
                             var details by remember(friend.id) { mutableStateOf("") }
                             AlertDialog(
@@ -983,6 +1025,7 @@ fun FriendHubScreen(
                                 onCheckForUpdates = onCheckForUpdates,
                                 onPostBanner = onPostLocalBanner,
                                 onOpenAdminPanel = onOpenAdminPanel,
+                                onOpenSupportChat = onOpenSupportChat,
                                 onSignOut = onSignOut,
                             )
                         }
@@ -991,6 +1034,17 @@ fun FriendHubScreen(
             }
         }
     }
+}
+
+fun resolveFriendDisplayName(
+    friendship: Friendship,
+    presence: UserPresence?,
+    currentUserId: String,
+    isCurrentUserAdmin: Boolean,
+): String {
+    if (friendship.isAdminSupport && !isCurrentUserAdmin) return "G Chat"
+    return presence?.displayName?.trim()?.takeIf { it.isNotBlank() }
+        ?: friendship.partnerNameFor(currentUserId)
 }
 
 fun isPresenceOnline(presence: UserPresence?): Boolean {

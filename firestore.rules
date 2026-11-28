@@ -679,7 +679,7 @@ service cloud.firestore {
       allow list: if false;
       allow create: if isSignedIn() &&
                        isValidUsername(username) &&
-                       !(username in ['admin', 'g', 'support', 'system', 'moderator']) &&
+                       (!(username in ['admin', 'g', 'support', 'system', 'moderator']) || isAdmin()) &&
                        isNotBanned() &&
                        isValidUsernameClaim(incoming(), username);
       allow update: if isSignedIn() &&

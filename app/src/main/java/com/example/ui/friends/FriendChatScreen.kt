@@ -115,6 +115,7 @@ import com.example.media.InAppVideoPlayerDialog
 import com.example.media.InlineVoiceNotePlayer
 import com.example.media.VoiceNoteRecorder
 import com.example.media.WebRtcTelemetryState
+import com.example.ui.call.FullScreenVideoCallOverlay
 import com.example.ui.call.LiveCallStage
 import com.example.ui.room.RoomThemeBackdrop
 import com.example.ui.theme.LocalResolvedRoomTheme
@@ -223,7 +224,8 @@ fun FriendChatScreen(
     val partnerName = if (friendship.isAdminSupport && !isCurrentUserAdmin) {
         "G Chat"
     } else {
-        friendship.partnerNameFor(currentUserId)
+        partnerPresence?.displayName?.trim()?.takeIf { it.isNotBlank() }
+            ?: friendship.partnerNameFor(currentUserId)
     }
     val isOnline = isPresenceOnline(partnerPresence)
     val isBusyInPrivate = isOnline && partnerPresence?.activityStatus == "PRIVATE"
@@ -231,6 +233,7 @@ fun FriendChatScreen(
     val call = friendship.call
     val isCaller = call.callerUid == currentUserId
     val myMuted = if (isCaller) call.callerMuted else call.calleeMuted
+    var videoCallMinimized by remember(call.startedEpochMillis) { mutableStateOf(false) }
 
     val callPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -759,6 +762,37 @@ fun FriendChatScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
+                            val hasCamPerm = ContextCompat.checkSelfPermission(
+                                context, Manifest.permission.CAMERA
+                            ) == PackageManager.PERMISSION_GRANTED
+                            val showFullScreenVideo = call.callStatus == "ACTIVE" &&
+                                (call.callType == "VIDEO" || call.cameraOn || remoteVideoTrack != null) &&
+                                !videoCallMinimized
+                            if (showFullScreenVideo) {
+                                FullScreenVideoCallOverlay(
+                                    partnerName = partnerName,
+                                    callStatus = call.callStatus,
+                                    cameraOn = call.cameraOn,
+                                    videoPausedForGame = false,
+                                    hasCameraPermission = hasCamPerm,
+                                    myMuted = myMuted,
+                                    localSpeakerOn = localSpeakerOn,
+                                    localTrack = localVideoTrack,
+                                    remoteTrack = remoteVideoTrack,
+                                    eglContext = eglContext,
+                                    telemetry = telemetry,
+                                    onMinimize = { videoCallMinimized = true },
+                                    onToggleMute = onToggleMute,
+                                    onToggleCamera = {
+                                        if (!call.cameraOn) requestPermissionsAndRun(true, onToggleCamera)
+                                        else onToggleCamera()
+                                    },
+                                    onToggleSpeaker = onToggleSpeaker,
+                                    onFlipCamera = onFlipCamera,
+                                    onEndCall = onEndCall,
+                                )
+                            }
+
                             LiveCallStage(
                                 partnerName = partnerName,
                                 callStatus = call.callStatus,
@@ -774,6 +808,9 @@ fun FriendChatScreen(
                                 telemetry = telemetry,
                                 onFlipCamera = onFlipCamera,
                                 onSelectQualityMode = onSelectQualityMode,
+                                onExpandFullScreen = if (call.callStatus == "ACTIVE") {
+                                    { videoCallMinimized = false }
+                                } else null,
                                 stageHeightDp = if (call.callType == "VIDEO" || remoteVideoTrack != null || call.cameraOn) 270 else 190,
                             )
                             Row(

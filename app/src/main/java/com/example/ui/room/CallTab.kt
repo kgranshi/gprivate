@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.example.data.CallSignal
 import com.example.data.PrivateRoom
+import com.example.data.UserPresence
 import com.example.media.CallQualityMode
 import com.example.media.WebRtcTelemetryState
 import com.example.ui.call.LiveCallStage
@@ -64,6 +65,7 @@ import org.webrtc.VideoTrack
 fun CallTab(
     room: PrivateRoom,
     currentUserId: String,
+    partnerPresence: UserPresence? = null,
     localSpeakerOn: Boolean,
     callSignals: List<CallSignal>,
     localVideoTrack: VideoTrack?,
@@ -79,11 +81,14 @@ fun CallTab(
     onToggleSpeaker: () -> Unit,
     onFlipCamera: () -> Unit,
     onSelectQualityMode: (CallQualityMode) -> Unit,
+    onExpandFullScreen: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val call = room.call
-    val partnerName = room.partnerNameFor(currentUserId) ?: "Partner"
+    val partnerName = partnerPresence?.displayName?.trim()?.takeIf { it.isNotBlank() }
+        ?: room.partnerNameFor(currentUserId)
+        ?: "Partner"
     val isCaller = call.callerUid == currentUserId
     val myMuted = if (isCaller) call.callerMuted else call.calleeMuted
 
@@ -243,6 +248,7 @@ fun CallTab(
                 telemetry = telemetry,
                 onFlipCamera = onFlipCamera,
                 onSelectQualityMode = onSelectQualityMode,
+                onExpandFullScreen = onExpandFullScreen,
                 stageHeightDp = 340,
             )
 
