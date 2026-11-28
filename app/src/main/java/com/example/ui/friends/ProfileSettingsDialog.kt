@@ -164,8 +164,10 @@ fun ProfileSettingsDialog(
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
 
-    var displayName by remember(profile?.displayName) {
-        mutableStateOf(profile?.displayName?.ifBlank { fallbackName } ?: fallbackName)
+    var displayName by remember(profile?.displayName, isAdmin) {
+        mutableStateOf(
+            if (isAdmin) "G Chat" else (profile?.displayName?.ifBlank { fallbackName } ?: fallbackName)
+        )
     }
     var avatarBase64 by remember(profile?.avatarBase64) {
         mutableStateOf(profile?.avatarBase64.orEmpty())
@@ -364,9 +366,10 @@ fun ProfileSettingsDialog(
                             }
 
                             OutlinedTextField(
-                                value = displayName,
-                                onValueChange = { displayName = it },
-                                label = { Text("Display Name") },
+                                value = if (isAdmin) "G Chat" else displayName,
+                                onValueChange = { if (!isAdmin) displayName = it },
+                                label = { Text(if (isAdmin) "Display Name (Admin is G Chat)" else "Display Name") },
+                                enabled = !isAdmin,
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth().testTag("settings_display_name_input"),
                             )

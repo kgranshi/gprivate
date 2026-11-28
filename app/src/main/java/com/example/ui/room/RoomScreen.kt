@@ -1,5 +1,7 @@
 package com.example.ui.room
 
+import android.content.Context
+import android.media.AudioManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
@@ -130,6 +132,31 @@ fun RoomExperienceRoot(
     }
 
     val successData = (uiState as? UiState.Success)?.data
+    val activeRoomCall = successData?.room?.call
+    LaunchedEffect(
+        localSpeakerOn,
+        activeRoomCall?.callStatus,
+        activeRoomCall?.callType,
+        activeRoomCall?.videoPausedForGame,
+    ) {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val status = activeRoomCall?.callStatus.orEmpty()
+        if (status == "ACTIVE" || status == "RINGING") {
+            am.mode = AudioManager.MODE_IN_COMMUNICATION
+            val wantsVideoSpeaker = activeRoomCall?.callType == "VIDEO" && activeRoomCall.videoPausedForGame != true
+            @Suppress("DEPRECATION")
+            am.isSpeakerphoneOn = localSpeakerOn || wantsVideoSpeaker
+        } else {
+            am.mode = AudioManager.MODE_NORMAL
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            am.mode = AudioManager.MODE_NORMAL
+        }
+    }
+
     val roomPreset = RoomThemePreset.fromId(successData?.room?.themeId)
     val baseResolvedTheme = if (successData != null) {
         val safeThemes = successData.catalogThemes.filter { it.supportsAge(ageVerified18Plus) }
@@ -391,6 +418,12 @@ fun RoomExperienceRoot(
                                                 room = room,
                                                 currentUserId = currentUserId,
                                                 catalogGames = safeCatalogGames,
+                                                localSpeakerOn = localSpeakerOn,
+                                                onStartVoiceCall = { viewModel.startCall(room, "VOICE") },
+                                                onAcceptCall = { viewModel.acceptCall(room) },
+                                                onEndCall = { viewModel.endCall(room) },
+                                                onToggleMute = { viewModel.toggleCallMute(room) },
+                                                onToggleSpeaker = viewModel::toggleLocalSpeaker,
                                                 onProposeGame = { type -> viewModel.proposeGame(room, type) },
                                                 onProposeCustomGame = { cg -> viewModel.proposeCustomGame(room, cg) },
                                                 onAcceptOrStartGame = { viewModel.acceptOrStartGame(room) },

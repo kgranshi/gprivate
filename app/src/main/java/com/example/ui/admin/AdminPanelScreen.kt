@@ -870,7 +870,7 @@ private fun AdminMusicTab(
                     ) {
                         listOf(
                             "BOTH" to "All Rooms",
-                            "FAMILY_ONLY" to "Family Safe Only",
+                            "FAMILY_ONLY" to "Family Only",
                             "PRIVATE_ADULT" to "18+ Private Only",
                         ).forEach { (scopeKey, lbl) ->
                             FilterChip(
@@ -990,7 +990,7 @@ private fun AdminMusicTab(
         items(tracks, key = { it.trackId }) { track ->
             val playingThis = previewingUrl == track.mp3Url
             val scopeLabel = when (track.audienceScope) {
-                "FAMILY_ONLY" -> "Family Safe"
+                "FAMILY_ONLY" -> "Family"
                 "PRIVATE_ADULT" -> "18+ Private"
                 else -> "All Rooms"
             }
@@ -1366,7 +1366,7 @@ private fun AdminGamesTab(
                     ) {
                         listOf(
                             "BOTH" to "All Rooms",
-                            "FAMILY_ONLY" to "Family Safe Only",
+                            "FAMILY_ONLY" to "Family Only",
                             "PRIVATE_ADULT" to "18+ Private Only",
                         ).forEach { (scopeKey, lbl) ->
                             FilterChip(
@@ -1424,7 +1424,7 @@ private fun AdminGamesTab(
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(game.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         val scopeLabel = when (game.audienceScope) {
-                            "FAMILY_ONLY" -> "Family Safe"
+                            "FAMILY_ONLY" -> "Family"
                             "PRIVATE_ADULT" -> "18+ Private"
                             else -> "All Rooms"
                         }

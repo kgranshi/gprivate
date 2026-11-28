@@ -1,9 +1,11 @@
 package com.example.ui.friends
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.AudioManager
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -46,6 +48,7 @@ import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
@@ -57,10 +60,12 @@ import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.PhoneInTalk
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircleFilled
@@ -69,6 +74,7 @@ import androidx.compose.material.icons.filled.RadioButtonChecked
 import androidx.compose.material.icons.filled.Spellcheck
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.VideoFile
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -151,6 +157,12 @@ fun FamilyRoomScreen(
     statusBanner: String?,
     mediaBytesCache: Map<String, ByteArray>,
     loadingMediaIds: Set<String>,
+    voiceJoined: Boolean,
+    voiceMicMuted: Boolean,
+    localSpeakerOn: Boolean,
+    onToggleOrJoinVoice: (FamilyRoom) -> Unit,
+    onLeaveVoice: (FamilyRoom) -> Unit,
+    onToggleSpeaker: () -> Unit,
     onClearError: () -> Unit,
     onClearBanner: () -> Unit,
     onPostBanner: (String) -> Unit,
@@ -210,6 +222,12 @@ fun FamilyRoomScreen(
             isBusy = isBusy,
             mediaBytesCache = mediaBytesCache,
             loadingMediaIds = loadingMediaIds,
+            voiceJoined = voiceJoined,
+            voiceMicMuted = voiceMicMuted,
+            localSpeakerOn = localSpeakerOn,
+            onToggleOrJoinVoice = { onToggleOrJoinVoice(room) },
+            onLeaveVoice = { onLeaveVoice(room) },
+            onToggleSpeaker = onToggleSpeaker,
             onBackToLobby = { onOpenRoom(null) },
             onAddMember = { queryOrUid, knownName -> onAddMember(room, queryOrUid, knownName) },
             onLeaveRoom = { onLeaveRoom(room) },
@@ -287,7 +305,7 @@ private fun FamilyLobbyView(
                             color = MaterialTheme.colorScheme.onBackground,
                         )
                         Text(
-                            text = "Kid-safe rooms with up to 12 members via G Code.",
+                            text = "Family rooms with up to 4 members via G Code.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -363,7 +381,7 @@ private fun FamilyLobbyView(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = "${room.memberUids.size}/12 members" +
+                                    text = "${room.memberUids.size}/4 members" +
                                         if (room.ownerUid == currentUserId) " • Host" else "",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -403,8 +421,9 @@ private fun FamilyLobbyView(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("family_create_name_input"),
                     )
+                    val maxInvitees = 3
                     Text(
-                        text = "Add initial members (optional, or add inside room with +):",
+                        text = "Add up to $maxInvitees initial members (4 max including you):",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -422,12 +441,12 @@ private fun FamilyLobbyView(
                         OutlinedButton(
                             onClick = {
                                 val clean = gCodeDraft.trim()
-                                if (clean.isNotBlank() && clean !in gCodeList) {
+                                if (clean.isNotBlank() && clean !in gCodeList && (gCodeList.size + selectedFriends.size) < maxInvitees) {
                                     gCodeList = gCodeList + clean
                                 }
                                 gCodeDraft = ""
                             },
-                            enabled = gCodeDraft.isNotBlank(),
+                            enabled = gCodeDraft.isNotBlank() && (gCodeList.size + selectedFriends.size) < maxInvitees,
                         ) {
                             Icon(Icons.Filled.Add, contentDescription = "Add G Code", modifier = Modifier.size(16.dp))
                         }
@@ -452,7 +471,11 @@ private fun FamilyLobbyView(
                                 FilterChip(
                                     selected = picked,
                                     onClick = {
-                                        selectedFriends = if (picked) selectedFriends - pair else selectedFriends + pair
+                                        if (picked) {
+                                            selectedFriends = selectedFriends - pair
+                                        } else if (selectedFriends.size + gCodeList.size < maxInvitees) {
+                                            selectedFriends = selectedFriends + pair
+                                        }
                                     },
                                     label = { Text(pair.second) },
                                 )
@@ -492,6 +515,12 @@ private fun ActiveFamilyRoomView(
     isBusy: Boolean,
     mediaBytesCache: Map<String, ByteArray>,
     loadingMediaIds: Set<String>,
+    voiceJoined: Boolean,
+    voiceMicMuted: Boolean,
+    localSpeakerOn: Boolean,
+    onToggleOrJoinVoice: () -> Unit,
+    onLeaveVoice: () -> Unit,
+    onToggleSpeaker: () -> Unit,
     onBackToLobby: () -> Unit,
     onAddMember: (String, String?) -> Unit,
     onLeaveRoom: () -> Unit,
@@ -516,9 +545,37 @@ private fun ActiveFamilyRoomView(
     onUpdateFamilyTheme: (CatalogTheme?, String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     var activeTab by remember { mutableStateOf(FamilyRoomTab.CHAT) }
     var showLeaveDialog by remember { mutableStateOf(false) }
     var showAddMemberDialog by remember { mutableStateOf(false) }
+
+    val voicePermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            onToggleOrJoinVoice()
+        } else {
+            onPostBanner("Microphone permission is needed to talk with family.")
+        }
+    }
+
+    LaunchedEffect(voiceJoined, localSpeakerOn) {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        if (voiceJoined) {
+            am.mode = AudioManager.MODE_IN_COMMUNICATION
+            @Suppress("DEPRECATION")
+            am.isSpeakerphoneOn = localSpeakerOn
+        } else {
+            am.mode = AudioManager.MODE_NORMAL
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            am.mode = AudioManager.MODE_NORMAL
+        }
+    }
 
     val safeThemes = remember(uiData.catalogThemes) {
         uiData.catalogThemes.filter { it.isAllowedInFamily() }
@@ -570,7 +627,7 @@ private fun ActiveFamilyRoomView(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = "${room.memberUids.size}/12 members • Kid-safe room",
+                                    text = "${room.memberUids.size}/4 members • Family Room",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary,
                                 )
@@ -580,7 +637,7 @@ private fun ActiveFamilyRoomView(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(
                                 onClick = { showAddMemberDialog = true },
-                                enabled = !isBusy && room.memberUids.size < 12,
+                                enabled = !isBusy && room.memberUids.size < 4,
                                 modifier = Modifier.minimumInteractiveComponentSize().testTag("family_add_member_button"),
                             ) {
                                 Icon(
@@ -615,6 +672,125 @@ private fun ActiveFamilyRoomView(
                                 label = { Text(tab.label) },
                                 modifier = Modifier.testTag("family_tab_${tab.name.lowercase()}"),
                             )
+                        }
+                    }
+                }
+            }
+
+            // Always-visible Live Family Mic bar (especially right in front during games & music)
+            Surface(
+                color = when {
+                    voiceJoined && !voiceMicMuted -> Color(0xFF14532D).copy(alpha = 0.88f)
+                    voiceJoined -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f)
+                    else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f)
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .testTag("family_live_mic_bar"),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        val activeSpeakers = uiData.voicePeers
+                        val title = when {
+                            voiceJoined && !voiceMicMuted -> "Room Mic Live (${activeSpeakers.size}/4)"
+                            voiceJoined -> "Your Mic is Muted (${activeSpeakers.size}/4)"
+                            activeSpeakers.isNotEmpty() -> "${activeSpeakers.size} in voice • Tap Mic to join"
+                            else -> "Family Voice Mic • Tap to Talk"
+                        }
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (voiceJoined && !voiceMicMuted) Color.White else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val namesPreview = if (activeSpeakers.isNotEmpty()) {
+                            activeSpeakers.joinToString(", ") { peer ->
+                                val tag = if (peer.micMuted) "🔇" else "🎙️"
+                                "$tag${peer.displayName}"
+                            }
+                        } else if (room.music.playing) {
+                            "Music auto-ducks on mic • No echo loop"
+                        } else {
+                            "Up to 4 members live voice"
+                        }
+                        Text(
+                            text = namesPreview,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (voiceJoined && !voiceMicMuted) Color(0xFFD1FAE5) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Button(
+                            onClick = {
+                                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                    onToggleOrJoinVoice()
+                                } else {
+                                    voicePermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = when {
+                                    voiceJoined && !voiceMicMuted -> Color(0xFF16A34A)
+                                    voiceJoined -> MaterialTheme.colorScheme.error
+                                    else -> MaterialTheme.colorScheme.primary
+                                },
+                                contentColor = Color.White,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.minimumInteractiveComponentSize().testTag("family_mic_toggle_button"),
+                        ) {
+                            Icon(
+                                imageVector = if (voiceJoined && voiceMicMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
+                                contentDescription = "Toggle Mic",
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = when {
+                                    !voiceJoined -> "Mic On"
+                                    voiceMicMuted -> "Muted"
+                                    else -> "Mic On"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                        if (voiceJoined) {
+                            IconButton(
+                                onClick = onToggleSpeaker,
+                                modifier = Modifier.minimumInteractiveComponentSize().testTag("family_mic_speaker_button"),
+                            ) {
+                                Icon(
+                                    imageVector = if (localSpeakerOn) Icons.Filled.VolumeUp else Icons.Filled.PhoneInTalk,
+                                    contentDescription = if (localSpeakerOn) "Speaker On" else "Earpiece",
+                                    tint = if (!voiceMicMuted) Color.White else MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                            IconButton(
+                                onClick = onLeaveVoice,
+                                modifier = Modifier.minimumInteractiveComponentSize().testTag("family_mic_leave_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.CallEnd,
+                                    contentDescription = "Leave voice",
+                                    tint = MaterialTheme.colorScheme.error,
+                                )
+                            }
                         }
                     }
                 }
@@ -1479,7 +1655,7 @@ private fun FamilyMusicPane(
         if (tracks.isNotEmpty()) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(Icons.Filled.LibraryMusic, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                Text("Family Safe MP3 Library (${tracks.size})", style = MaterialTheme.typography.titleMedium)
+                Text("Family MP3 Library (${tracks.size})", style = MaterialTheme.typography.titleMedium)
             }
             tracks.forEach { track ->
                 val selected = track.trackId == music.trackId
@@ -1728,12 +1904,12 @@ private fun FamilyGamesPane(
             }
         } else {
             Text(
-                text = "Kid-Safe Family Arena",
+                text = "Family Arena",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
             )
             Text(
-                text = "Board games & family-safe activities filtered automatically for everyone.",
+                text = "Board games & family activities ready for everyone.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -1745,7 +1921,7 @@ private fun FamilyGamesPane(
             FamilyGameCard("8-Ball Pool", "Friendly pocket billiards", Icons.Filled.SportsEsports) { onStartBuiltInGame("POOL") }
 
             if (safeGames.isNotEmpty()) {
-                Text("Family Safe Admin Games (${safeGames.size})", style = MaterialTheme.typography.titleMedium)
+                Text("Family Admin Games (${safeGames.size})", style = MaterialTheme.typography.titleMedium)
                 safeGames.forEach { cg ->
                     val icon = when (cg.templateType) {
                         "COUPLE_QUIZ" -> Icons.Filled.Quiz
@@ -1820,9 +1996,9 @@ private fun FamilyThemeAndMembersPane(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Filled.Group, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Text("Family Members (${room.memberUids.size}/12)", style = MaterialTheme.typography.titleMedium)
+                        Text("Family Members (${room.memberUids.size}/4)", style = MaterialTheme.typography.titleMedium)
                     }
-                    if (room.memberUids.size < 12) {
+                    if (room.memberUids.size < 4) {
                         OutlinedButton(
                             onClick = onOpenAddMember,
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
@@ -1862,7 +2038,7 @@ private fun FamilyThemeAndMembersPane(
                     Text("Family Room Wallpapers & Themes", style = MaterialTheme.typography.titleMedium)
                 }
                 Text(
-                    text = "Only family-safe & seasonal wallpapers are shown here. Bold/adult themes stay hidden.",
+                    text = "Family & seasonal wallpapers are shown here.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

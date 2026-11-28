@@ -796,7 +796,7 @@ test("Admin seasonal themes (catalog_themes), live mood/typing presence, friend/
   );
 });
 
-test("Onboarding @username claim, profile update, non-admin privacy, and Admin G support restrictions", async () => {
+test("Onboarding @username claim, profile update, non-admin privacy, and G Chat support restrictions", async () => {
   const adminDb = testEnv
     .authenticatedContext("admin_uid_001", {
       email: "koiralagopalpd@gmail.com",
@@ -809,12 +809,12 @@ test("Onboarding @username claim, profile update, non-admin privacy, and Admin G
   const salt = "a".repeat(32);
   const hash = "b".repeat(64);
 
-  // Admin publishes official support_admin config ('G')
+  // Admin publishes official support_admin config ('G Chat')
   await assertSucceeds(
     adminDb.collection("app_config").doc("support_admin").set({
       configId: "support_admin",
       adminUid: "admin_uid_001",
-      displayName: "G",
+      displayName: "G Chat",
       updatedAt: now,
     })
   );
@@ -967,7 +967,7 @@ test("Onboarding @username claim, profile update, non-admin privacy, and Admin G
   );
 });
 
-test("User moderation reports, catalog audienceScope, custom private wallpaper, and Kid-Safe Family Rooms", async () => {
+test("User moderation reports, catalog audienceScope, custom private wallpaper, and Family Rooms", async () => {
   const adminDb = testEnv
     .authenticatedContext("admin_uid_001", {
       email: "koiralagopalpd@gmail.com",
@@ -1018,7 +1018,7 @@ test("User moderation reports, catalog audienceScope, custom private wallpaper, 
     adminDb.collection("catalog_themes").doc("thm_family_bright").set({
       themeId: "thm_family_bright",
       name: "Sunny Family Park",
-      subtitle: "Kid-safe cheerful sky theme",
+      subtitle: "Cheerful sky Family theme",
       seasonTag: "Family",
       wallpaperUrl: "",
       ambientEffect: "SPARKLES",
@@ -1068,8 +1068,11 @@ test("User moderation reports, catalog audienceScope, custom private wallpaper, 
     })
   );
 
-  // 3. Kid-Safe Family Room: create, add member by existing member, unfiltered list denied, Truth or Dare blocked, own-only delete
+  // 3. Family Room: max 4 members, unfiltered list denied, Truth or Dare blocked, voice mesh & own-only delete
   const famCode = "FAM7K2P9Q";
+  const daveUid = "dave_uid_004";
+  const fifthUid = "fifth_uid_005";
+  const daveDb = testEnv.authenticatedContext(daveUid).firestore();
   await assertSucceeds(
     aliceDb.collection("family_rooms").doc(famCode).set({
       roomCode: famCode,
@@ -1137,7 +1140,7 @@ test("User moderation reports, catalog audienceScope, custom private wallpaper, 
     aliceDb.collection("family_rooms").doc(famCode).collection("messages").doc("fm_1").delete()
   );
 
-  // Existing member Alice adds Eve directly to Family Room using G Code lookup
+  // Add Eve (3rd) and Dave (4th) -> succeeds; adding a 5th member fails!
   await assertSucceeds(
     aliceDb.collection("family_rooms").doc(famCode).update({
       memberUids: [ALICE_UID, BOB_UID, EVE_UID],
@@ -1147,6 +1150,49 @@ test("User moderation reports, catalog audienceScope, custom private wallpaper, 
   );
   await assertSucceeds(
     eveDb.collection("family_rooms").where("memberUids", "array-contains", EVE_UID).get()
+  );
+  await assertSucceeds(
+    daveDb.collection("family_rooms").doc(famCode).update({
+      memberUids: [ALICE_UID, BOB_UID, EVE_UID, daveUid],
+      memberNames: { [ALICE_UID]: "Alice", [BOB_UID]: "Bob", [EVE_UID]: "Eve", [daveUid]: "Dave" },
+      updatedAt: new Date(Date.now() - 350),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("family_rooms").doc(famCode).update({
+      memberUids: [ALICE_UID, BOB_UID, EVE_UID, daveUid, fifthUid],
+      memberNames: {
+        [ALICE_UID]: "Alice",
+        [BOB_UID]: "Bob",
+        [EVE_UID]: "Eve",
+        [daveUid]: "Dave",
+        [fifthUid]: "Fifth",
+      },
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+
+  // Voice peers and signals inside 4-member Family Room
+  await assertSucceeds(
+    aliceDb.collection("family_rooms").doc(famCode).collection("voice_peers").doc(ALICE_UID).set({
+      uid: ALICE_UID,
+      displayName: "Alice",
+      micMuted: false,
+      sessionEpoch: 1,
+      memberUids: [ALICE_UID, BOB_UID, EVE_UID, daveUid],
+      updatedAt: new Date(Date.now() - 250),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("family_rooms").doc(famCode).collection("voice_signals").doc("vs_1").set({
+      familyId: famCode,
+      senderUid: ALICE_UID,
+      targetUid: BOB_UID,
+      memberUids: [ALICE_UID, BOB_UID, EVE_UID, daveUid],
+      signalType: "OFFER",
+      payload: '{"sdp":"v=0"}',
+      createdAt: new Date(Date.now() - 200),
+    })
   );
 
   // Unified short @username G Code (3+ chars) works in users, usernames, and friend_codes

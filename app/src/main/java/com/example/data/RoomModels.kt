@@ -47,7 +47,7 @@ data class SupportAdminConfig(
     @DocumentId val id: String = "",
     val configId: String = "support_admin",
     val adminUid: String = "",
-    val displayName: String = "G",
+    val displayName: String = "G Chat",
     @ServerTimestamp val updatedAt: Timestamp? = null,
 )
 
@@ -601,6 +601,31 @@ data class FamilyMessage(
     val mimeType: String = "",
     val durationSec: Int = 0,
     val sizeBytes: Long = 0L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class FamilyVoicePeer(
+    @DocumentId val id: String = "",
+    val uid: String = "",
+    val displayName: String = "",
+    val micMuted: Boolean = false,
+    val sessionEpoch: Long = 1L,
+    val memberUids: List<String> = emptyList(),
+    @ServerTimestamp val updatedAt: Timestamp? = null,
+)
+
+@Keep
+@IgnoreExtraProperties
+data class FamilyVoiceSignal(
+    @DocumentId val id: String = "",
+    val familyId: String = "",
+    val senderUid: String = "",
+    val targetUid: String = "",
+    val memberUids: List<String> = emptyList(),
+    val signalType: String = "OFFER",
+    val payload: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
 )
 

@@ -54,8 +54,13 @@ class FriendRepository(
         val path = "users/${uid ?: "unauthenticated"}"
         return try {
             val resolvedUid = requireUserId()
-            val fallbackName = displayName.trim().ifBlank { "Member" }.take(60)
             val normalizedEmail = email?.trim()?.lowercase().orEmpty().take(120)
+            val isPrimaryAdmin = AdminRepository.isPrimaryAdminEmail(normalizedEmail)
+            val fallbackName = if (isPrimaryAdmin) {
+                "G Chat"
+            } else {
+                displayName.trim().ifBlank { "Member" }.take(60)
+            }
             val userRef = db.collection("users").document(resolvedUid)
             val existingUser = userRef.get().await()
             val friendCode = existingUser.getString("username")
@@ -66,9 +71,13 @@ class FriendRepository(
                     ?.takeIf { it.matches(Regex("^[a-zA-Z0-9_.-]{3,32}$")) }
                 ?: friendCodeForUid(resolvedUid)
 
-            val persistedName = existingUser.getString("displayName")
-                ?.takeIf { it.isNotBlank() }
-                ?: fallbackName
+            val persistedName = if (isPrimaryAdmin) {
+                "G Chat"
+            } else {
+                existingUser.getString("displayName")
+                    ?.takeIf { it.isNotBlank() }
+                    ?: fallbackName
+            }
 
             val friendCodeRef = db.collection("friend_codes").document(friendCode)
             val existingCodeSnap = friendCodeRef.get().await()
@@ -110,7 +119,9 @@ class FriendRepository(
                 if (normalizedEmail.isNotBlank() && existingUser.getString("email").isNullOrBlank()) {
                     updates["email"] = normalizedEmail
                 }
-                if (existingUser.getString("displayName").isNullOrBlank()) {
+                if (isPrimaryAdmin && existingUser.getString("displayName") != "G Chat") {
+                    updates["displayName"] = "G Chat"
+                } else if (existingUser.getString("displayName").isNullOrBlank()) {
                     updates["displayName"] = persistedName
                 }
                 batch.update(userRef, updates)
@@ -184,8 +195,12 @@ class FriendRepository(
             require(cleanUsername.matches(USERNAME_REGEX) && cleanUsername !in RESERVED_USERNAMES) {
                 "Username must be 3-24 lowercase letters, numbers, dots, or underscores."
             }
-            val safeName = displayName.trim().ifBlank { cleanUsername }.take(60)
             val normalizedEmail = email?.trim()?.lowercase().orEmpty().take(120)
+            val safeName = if (AdminRepository.isPrimaryAdminEmail(normalizedEmail)) {
+                "G Chat"
+            } else {
+                displayName.trim().ifBlank { cleanUsername }.take(60)
+            }
             require(passwordSalt.length == 32 && passwordHash.length == 64) {
                 "Set a valid App Password to protect your account."
             }
@@ -341,7 +356,11 @@ class FriendRepository(
         return try {
             val uid = requireUserId()
             require(uid == profile.userId) { "Unauthorized profile update." }
-            val safeName = newDisplayName.trim().ifBlank { "Member" }.take(60)
+            val safeName = if (AdminRepository.isPrimaryAdminEmail(profile.email)) {
+                "G Chat"
+            } else {
+                newDisplayName.trim().ifBlank { "Member" }.take(60)
+            }
             val safeAvatar = newAvatarBase64.take(40_000)
             val safeMode = if (newPrivatePresenceMode.uppercase() == "OFFLINE") "OFFLINE" else "BUSY"
 
@@ -419,11 +438,18 @@ class FriendRepository(
 
     suspend fun ensureAdminSupportFriendship(
         adminUid: String,
-        adminDisplayName: String = "G",
+        adminDisplayName: String = "G Chat",
         myDisplayName: String,
     ): Result<Unit> {
         val uid = auth.currentUser?.uid ?: return Result.success(Unit)
         if (adminUid.isBlank() || uid == adminUid) return Result.success(Unit)
+        val normalizedAdminName = adminDisplayName.trim().let {
+            if (it.isBlank() || it.equals("G", ignoreCase = true) || it.contains("gopal", ignoreCase = true)) {
+                "G Chat"
+            } else {
+                it.take(60)
+            }
+        }
         val pairId = Friendship.pairIdFor(uid, adminUid)
         val path = "friendships/$pairId"
         return try {
@@ -436,7 +462,7 @@ class FriendRepository(
                         "requesterUid" to uid,
                         "requesterName" to myDisplayName.trim().ifBlank { "Member" }.take(60),
                         "recipientUid" to adminUid,
-                        "recipientName" to adminDisplayName.trim().ifBlank { "G" }.take(60),
+                        "recipientName" to normalizedAdminName,
                         "status" to "ACCEPTED",
                         "isAdminSupport" to true,
                         "call" to CallState().toMap(),

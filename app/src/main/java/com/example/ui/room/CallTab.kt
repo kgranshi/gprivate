@@ -1,9 +1,7 @@
 package com.example.ui.room
 
 import android.Manifest
-import android.content.Context
 import android.content.pm.PackageManager
-import android.media.AudioManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -42,7 +40,6 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -105,17 +102,6 @@ fun CallTab(
             permissionNotice = "Microphone permission is required for voice and video calls."
         }
         pendingCallAction = null
-    }
-
-    LaunchedEffect(localSpeakerOn, call.callStatus, call.callType) {
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        if (call.callStatus == "ACTIVE" || call.callStatus == "RINGING") {
-            am.mode = AudioManager.MODE_IN_COMMUNICATION
-            @Suppress("DEPRECATION")
-            am.isSpeakerphoneOn = localSpeakerOn || call.callType == "VIDEO"
-        } else {
-            am.mode = AudioManager.MODE_NORMAL
-        }
     }
 
     fun requestPermissionsAndRun(needsCamera: Boolean, action: () -> Unit) {

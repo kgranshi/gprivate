@@ -403,7 +403,7 @@ fun AdminThemesTab(
                     ) {
                         listOf(
                             "BOTH" to "All Rooms",
-                            "FAMILY_ONLY" to "Family Safe Only",
+                            "FAMILY_ONLY" to "Family Only",
                             "PRIVATE_ADULT" to "18+ Private Only",
                         ).forEach { (scopeKey, lbl) ->
                             FilterChip(
@@ -496,7 +496,7 @@ fun AdminThemesTab(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(theme.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             val scopeLabel = when (theme.audienceScope) {
-                                "FAMILY_ONLY" -> "Family Safe"
+                                "FAMILY_ONLY" -> "Family"
                                 "PRIVATE_ADULT" -> "18+ Private"
                                 else -> "All Rooms"
                             }

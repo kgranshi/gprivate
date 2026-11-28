@@ -25,6 +25,20 @@ class AmbientMusicEngine {
     private var activeMp3Url: String? = null
     private var isCurrentlyPlaying = false
     private var onTrackCompletedCallback: (() -> Unit)? = null
+    @Volatile
+    private var voiceVolumeScale: Float = 1.0f
+
+    fun setVoiceDucking(voiceActive: Boolean, micUnmuted: Boolean) {
+        val nextScale = when {
+            !voiceActive -> 1.0f
+            micUnmuted -> 0.14f
+            else -> 0.55f
+        }
+        voiceVolumeScale = nextScale
+        mediaPlayer?.let { mp ->
+            runCatching { mp.setVolume(nextScale, nextScale) }
+        }
+    }
 
     fun syncPlayback(
         trackId: String,
@@ -66,10 +80,14 @@ class AmbientMusicEngine {
                         .build()
                 )
                 isLooping = loopSingleTrack
+                val initialScale = voiceVolumeScale
+                runCatching { setVolume(initialScale, initialScale) }
                 setDataSource(url)
                 setOnPreparedListener { mp ->
                     if (isCurrentlyPlaying && activeTrackId == trackId) {
                         try {
+                            val scaleNow = voiceVolumeScale
+                            mp.setVolume(scaleNow, scaleNow)
                             mp.start()
                         } catch (_: Throwable) {
                         }
@@ -151,7 +169,8 @@ class AmbientMusicEngine {
                         val wave = 0.55 * sin(2.0 * PI * freq * globalPos / sampleRate) +
                             0.25 * sin(2.0 * PI * (freq * 1.5) * globalPos / sampleRate) * 0.4 +
                             0.20 * sin(2.0 * PI * fundamental * globalPos / sampleRate)
-                        val sample = (wave * env * 0.22 * Short.MAX_VALUE).toInt()
+                        val scale = voiceVolumeScale.toDouble()
+                        val sample = (wave * env * 0.22 * scale * Short.MAX_VALUE).toInt()
                             .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
                         pcm[i] = sample.toShort()
                     }

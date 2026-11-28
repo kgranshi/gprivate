@@ -10,9 +10,12 @@ import com.example.data.CatalogTrack
 import com.example.data.FamilyMessage
 import com.example.data.FamilyRepository
 import com.example.data.FamilyRoom
+import com.example.data.FamilyVoicePeer
+import com.example.data.FamilyVoiceSignal
 import com.example.data.GameState
 import com.example.data.MusicState
 import com.example.media.AmbientMusicEngine
+import com.example.media.FamilyVoiceMeshEngine
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -35,6 +38,7 @@ data class FamilyUiData(
     val catalogTracks: List<CatalogTrack> = emptyList(),
     val catalogGames: List<CatalogGame> = emptyList(),
     val catalogThemes: List<CatalogTheme> = emptyList(),
+    val voicePeers: List<FamilyVoicePeer> = emptyList(),
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -42,6 +46,7 @@ class FamilyViewModel(
     private val repository: FamilyRepository,
     private val adminRepository: AdminRepository,
     private val musicEngine: AmbientMusicEngine,
+    private val voiceMeshEngine: FamilyVoiceMeshEngine,
     private val currentUserId: String,
     private val currentUserName: String,
 ) : ViewModel() {
@@ -65,6 +70,17 @@ class FamilyViewModel(
     private val _loadingMediaIds = MutableStateFlow<Set<String>>(emptySet())
     val loadingMediaIds: StateFlow<Set<String>> = _loadingMediaIds.asStateFlow()
 
+    private val _voiceJoined = MutableStateFlow(false)
+    val voiceJoined: StateFlow<Boolean> = _voiceJoined.asStateFlow()
+
+    private val _voiceMicMuted = MutableStateFlow(false)
+    val voiceMicMuted: StateFlow<Boolean> = _voiceMicMuted.asStateFlow()
+
+    private val _localSpeakerOn = MutableStateFlow(false)
+    val localSpeakerOn: StateFlow<Boolean> = _localSpeakerOn.asStateFlow()
+
+    private val _voiceSessionEpoch = MutableStateFlow(0L)
+
     private val roomsStream: StateFlow<List<FamilyRoom>> =
         repository.observeMyFamilyRooms(currentUserId)
             .catch { error ->
@@ -80,6 +96,27 @@ class FamilyViewModel(
                 else repository.observeFamilyMessages(fid, currentUserId).catch { emit(emptyList()) }
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    private val voicePeersStream: StateFlow<List<FamilyVoicePeer>> =
+        _selectedFamilyId
+            .flatMapLatest { fid ->
+                if (fid.isNullOrBlank()) flowOf(emptyList())
+                else repository.observeFamilyVoicePeers(fid, currentUserId).catch { emit(emptyList()) }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    private val voiceSignalsStream: StateFlow<List<FamilyVoiceSignal>> =
+        _selectedFamilyId
+            .flatMapLatest { fid ->
+                if (fid.isNullOrBlank()) flowOf(emptyList())
+                else repository.observeFamilyVoiceSignals(fid, currentUserId).catch { emit(emptyList()) }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    private val iceConfigStream =
+        adminRepository.observeWebRtcIceConfig(currentUserId)
+            .catch { emit(null) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
 
     private val catalogTracksStream: StateFlow<List<CatalogTrack>> =
         adminRepository.observeActiveCatalogTracks(currentUserId)
@@ -103,6 +140,7 @@ class FamilyViewModel(
         catalogTracksStream,
         catalogGamesStream,
         catalogThemesStream,
+        voicePeersStream,
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val rooms = values[0] as List<FamilyRoom>
@@ -115,6 +153,8 @@ class FamilyViewModel(
         val games = (values[4] as List<CatalogGame>).filter { it.isAllowedInFamily() }
         @Suppress("UNCHECKED_CAST")
         val themes = (values[5] as List<CatalogTheme>).filter { it.isAllowedInFamily() }
+        @Suppress("UNCHECKED_CAST")
+        val peers = values[6] as List<FamilyVoicePeer>
 
         val selected = rooms.firstOrNull { it.roomCode == selectedId }
         FamilyUiData(
@@ -124,6 +164,7 @@ class FamilyViewModel(
             catalogTracks = tracks,
             catalogGames = games,
             catalogThemes = themes,
+            voicePeers = peers,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), FamilyUiData())
 
@@ -151,6 +192,54 @@ class FamilyViewModel(
                 }
             }
         }
+
+        // Multi-member WebRTC voice mesh sync & automatic music ducking to stop music looping back over mic
+        viewModelScope.launch {
+            combine(
+                uiData,
+                _voiceJoined,
+                _voiceMicMuted,
+                _voiceSessionEpoch,
+                voiceSignalsStream,
+                iceConfigStream,
+            ) { values ->
+                val data = values[0] as FamilyUiData
+                val joined = values[1] as Boolean
+                val muted = values[2] as Boolean
+                val epoch = values[3] as Long
+                @Suppress("UNCHECKED_CAST")
+                val signals = values[4] as List<FamilyVoiceSignal>
+                val iceCfg = values[5] as com.example.data.WebRtcIceConfig?
+                data to listOf(joined, muted, epoch, signals, iceCfg)
+            }.collectLatest { (data, extras) ->
+                val room = data.selectedRoom
+                val joined = extras[0] as Boolean
+                val muted = extras[1] as Boolean
+                val epoch = extras[2] as Long
+                @Suppress("UNCHECKED_CAST")
+                val signals = extras[3] as List<FamilyVoiceSignal>
+                val iceCfg = extras[4] as com.example.data.WebRtcIceConfig?
+
+                if (room == null || !joined) {
+                    musicEngine.setVoiceDucking(voiceActive = false, micUnmuted = false)
+                    voiceMeshEngine.endAll()
+                } else {
+                    musicEngine.setVoiceDucking(voiceActive = true, micUnmuted = !muted)
+                    voiceMeshEngine.syncSession(
+                        familyId = room.roomCode,
+                        joined = true,
+                        mySessionEpoch = epoch,
+                        micMuted = muted,
+                        peers = data.voicePeers,
+                        iceConfig = iceCfg,
+                        emitSignal = { targetUid, signalType, payload ->
+                            repository.sendFamilyVoiceSignal(room, targetUid, signalType, payload)
+                        },
+                    )
+                    voiceMeshEngine.processSignals(signals)
+                }
+            }
+        }
     }
 
     fun updateIdentity(displayName: String, avatarBase64: String) {
@@ -167,10 +256,73 @@ class FamilyViewModel(
     }
 
     fun openFamilyRoom(roomCode: String?) {
+        val prevId = _selectedFamilyId.value
+        if (prevId != null && prevId != roomCode && _voiceJoined.value) {
+            _voiceJoined.value = false
+            _voiceMicMuted.value = false
+            _voiceSessionEpoch.value = 0L
+            voiceMeshEngine.endAll()
+            musicEngine.setVoiceDucking(false, false)
+            viewModelScope.launch {
+                runCatching { repository.removeFamilyVoicePeer(prevId) }
+                runCatching { repository.clearMyFamilyVoiceSignals(prevId) }
+            }
+        }
         _selectedFamilyId.value = roomCode
         if (roomCode == null) {
             musicEngine.syncPlayback("midnight_lofi", false, null)
+            musicEngine.setVoiceDucking(false, false)
+            voiceMeshEngine.endAll()
         }
+    }
+
+    fun toggleOrJoinFamilyVoice(room: FamilyRoom) {
+        viewModelScope.launch {
+            if (!_voiceJoined.value) {
+                val epoch = System.currentTimeMillis().coerceAtLeast(1L)
+                _voiceSessionEpoch.value = epoch
+                _voiceMicMuted.value = false
+                runCatching { repository.clearMyFamilyVoiceSignals(room.roomCode) }
+                repository.upsertFamilyVoicePeer(
+                    room = room,
+                    displayName = activeDisplayName,
+                    micMuted = false,
+                    sessionEpoch = epoch,
+                ).onSuccess {
+                    _voiceJoined.value = true
+                }.onFailure { err ->
+                    _actionError.value = err.localizedMessage ?: "Could not start room mic."
+                }
+            } else {
+                val nextMuted = !_voiceMicMuted.value
+                _voiceMicMuted.value = nextMuted
+                val epoch = _voiceSessionEpoch.value.coerceAtLeast(1L)
+                repository.upsertFamilyVoicePeer(
+                    room = room,
+                    displayName = activeDisplayName,
+                    micMuted = nextMuted,
+                    sessionEpoch = epoch,
+                ).onFailure { err ->
+                    _actionError.value = err.localizedMessage ?: "Could not update mic."
+                }
+            }
+        }
+    }
+
+    fun leaveFamilyVoice(room: FamilyRoom) {
+        _voiceJoined.value = false
+        _voiceMicMuted.value = false
+        _voiceSessionEpoch.value = 0L
+        musicEngine.setVoiceDucking(false, false)
+        voiceMeshEngine.endAll()
+        viewModelScope.launch {
+            runCatching { repository.removeFamilyVoicePeer(room.roomCode) }
+            runCatching { repository.clearMyFamilyVoiceSignals(room.roomCode) }
+        }
+    }
+
+    fun toggleLocalSpeaker() {
+        _localSpeakerOn.value = !_localSpeakerOn.value
     }
 
     fun createFamilyRoom(
@@ -229,6 +381,11 @@ class FamilyViewModel(
     }
 
     fun leaveFamilyRoom(room: FamilyRoom) {
+        _voiceJoined.value = false
+        _voiceMicMuted.value = false
+        _voiceSessionEpoch.value = 0L
+        musicEngine.setVoiceDucking(false, false)
+        voiceMeshEngine.endAll()
         viewModelScope.launch {
             _isBusy.value = true
             musicEngine.syncPlayback("midnight_lofi", false, null)
@@ -418,7 +575,7 @@ class FamilyViewModel(
 
     fun startCatalogGame(room: FamilyRoom, game: CatalogGame) {
         if (!game.isAllowedInFamily()) {
-            _actionError.value = "Only family-safe games can run in Family Room."
+            _actionError.value = "This game is not enabled for Family Room."
             return
         }
         val board = when (game.templateType) {
@@ -576,5 +733,6 @@ class FamilyViewModel(
     override fun onCleared() {
         super.onCleared()
         musicEngine.release()
+        voiceMeshEngine.release()
     }
 }

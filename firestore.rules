@@ -553,8 +553,8 @@ service cloud.firestore {
              data.roomCode == familyId &&
              data.roomName is string && data.roomName.size() >= 1 && data.roomName.size() <= 50 &&
              data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
-             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 12 &&
-             data.memberNames is map && data.memberNames.size() >= 1 && data.memberNames.size() <= 12 &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 4 &&
+             data.memberNames is map && data.memberNames.size() >= 1 && data.memberNames.size() <= 4 &&
              data.themeId is string && data.themeId.size() >= 1 && data.themeId.size() <= 64 &&
              data.themeId.matches('^[A-Za-z0-9_\\-]+$') &&
              isValidMusicState(data.music) &&
@@ -576,7 +576,7 @@ service cloud.firestore {
              data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 &&
              data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60 &&
              (!('senderAvatarBase64' in data) || (data.senderAvatarBase64 is string && data.senderAvatarBase64.size() <= 40000)) &&
-             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 12 &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 4 &&
              request.auth.uid in data.memberUids &&
              data.text is string && data.text.size() >= 1 && data.text.size() <= 4000 &&
              (!('messageType' in data) || data.messageType in ['TEXT', 'IMAGE', 'VOICE', 'VIDEO']) &&
@@ -598,9 +598,35 @@ service cloud.firestore {
              data.mediaId is string && data.mediaId.size() >= 1 && data.mediaId.size() <= 128 &&
              data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex <= 20 &&
              data.senderUid is string && data.senderUid == request.auth.uid &&
-             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 12 &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 4 &&
              request.auth.uid in data.memberUids &&
              data.data is string && data.data.size() >= 1 && data.data.size() <= 850000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidFamilyVoicePeer(data, peerUid) {
+      return data.keys().hasAll(['uid', 'displayName', 'micMuted', 'sessionEpoch', 'memberUids', 'updatedAt']) &&
+             data.keys().hasOnly(['uid', 'displayName', 'micMuted', 'sessionEpoch', 'memberUids', 'updatedAt']) &&
+             data.uid == peerUid &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             data.micMuted is bool &&
+             data.sessionEpoch is int && data.sessionEpoch >= 1 &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 4 &&
+             request.auth.uid in data.memberUids &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidFamilyVoiceSignal(data, familyId) {
+      return data.keys().hasAll(['familyId', 'senderUid', 'targetUid', 'memberUids', 'signalType', 'payload', 'createdAt']) &&
+             data.keys().hasOnly(['familyId', 'senderUid', 'targetUid', 'memberUids', 'signalType', 'payload', 'createdAt']) &&
+             data.familyId == familyId &&
+             data.senderUid is string && data.senderUid == request.auth.uid &&
+             data.targetUid is string && data.targetUid.size() >= 1 && data.targetUid.size() <= 128 &&
+             data.targetUid != request.auth.uid &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 4 &&
+             request.auth.uid in data.memberUids &&
+             data.signalType in ['OFFER', 'ANSWER', 'ICE', 'HANGUP'] &&
+             data.payload is string && data.payload.size() >= 1 && data.payload.size() <= 32000 &&
              data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
@@ -1047,7 +1073,7 @@ service cloud.firestore {
       }
     }
 
-    // Kid-Safe Multi-Member Family Room (up to 12 members, adult content blocked)
+    // Family Room (up to 4 members, family rules enforced)
     match /family_rooms/{familyId} {
       allow get: if isSignedIn() && isNotBanned() && isValidFamilyId(familyId);
       allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
@@ -1057,7 +1083,7 @@ service cloud.firestore {
                        isValidFamilyId(familyId) &&
                        incoming().ownerUid == request.auth.uid &&
                        incoming().memberUids.size() >= 1 &&
-                       incoming().memberUids.size() <= 12 &&
+                       incoming().memberUids.size() <= 4 &&
                        request.auth.uid in incoming().memberUids &&
                        isValidFamilyRoom(incoming(), familyId);
 
@@ -1081,16 +1107,16 @@ service cloud.firestore {
                              ) ||
                              (
                                incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'memberNames', 'updatedAt']) &&
-                               existing().memberUids.size() < 12 &&
+                               existing().memberUids.size() < 4 &&
                                incoming().memberUids.hasAll(existing().memberUids) &&
                                incoming().memberUids.size() == existing().memberUids.size() + 1 &&
-                               incoming().memberUids.size() <= 12
+                               incoming().memberUids.size() <= 4
                              )
                            )
                          ) ||
                          (
                            !(request.auth.uid in existing().memberUids) &&
-                           existing().memberUids.size() < 12 &&
+                           existing().memberUids.size() < 4 &&
                            request.auth.uid in incoming().memberUids &&
                            incoming().memberUids.hasAll(existing().memberUids) &&
                            incoming().memberUids.size() == existing().memberUids.size() + 1 &&
@@ -1173,6 +1199,60 @@ service cloud.firestore {
                          isValidFamilyId(familyId) &&
                          isValidId(chunkId) &&
                          existing().senderUid == request.auth.uid;
+      }
+
+      match /voice_peers/{peerUid} {
+        allow get: if isSignedIn() &&
+                      isValidFamilyId(familyId) &&
+                      isValidId(peerUid) &&
+                      (
+                        request.auth.uid in existing().memberUids ||
+                        (
+                          exists(/databases/$(database)/documents/family_rooms/$(familyId)) &&
+                          request.auth.uid in get(/databases/$(database)/documents/family_rooms/$(familyId)).data.memberUids
+                        )
+                      );
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+        allow create, update: if isSignedIn() &&
+                                 isValidFamilyId(familyId) &&
+                                 isValidId(peerUid) &&
+                                 peerUid == request.auth.uid &&
+                                 isNotBanned() &&
+                                 isValidFamilyVoicePeer(incoming(), peerUid) &&
+                                 exists(/databases/$(database)/documents/family_rooms/$(familyId)) &&
+                                 request.auth.uid in get(/databases/$(database)/documents/family_rooms/$(familyId)).data.memberUids &&
+                                 incoming().memberUids == get(/databases/$(database)/documents/family_rooms/$(familyId)).data.memberUids;
+        allow delete: if isSignedIn() &&
+                         isValidFamilyId(familyId) &&
+                         isValidId(peerUid) &&
+                         (
+                           peerUid == request.auth.uid ||
+                           (
+                             exists(/databases/$(database)/documents/family_rooms/$(familyId)) &&
+                             request.auth.uid in get(/databases/$(database)/documents/family_rooms/$(familyId)).data.memberUids
+                           )
+                         );
+      }
+
+      match /voice_signals/{signalId} {
+        allow get: if isSignedIn() &&
+                      isValidFamilyId(familyId) &&
+                      isValidId(signalId) &&
+                      request.auth.uid in existing().memberUids;
+        allow list: if isSignedIn() && request.auth.uid in resource.data.memberUids;
+        allow create: if isSignedIn() &&
+                         isValidFamilyId(familyId) &&
+                         isValidId(signalId) &&
+                         isNotBanned() &&
+                         isValidFamilyVoiceSignal(incoming(), familyId) &&
+                         exists(/databases/$(database)/documents/family_rooms/$(familyId)) &&
+                         request.auth.uid in get(/databases/$(database)/documents/family_rooms/$(familyId)).data.memberUids &&
+                         incoming().memberUids == get(/databases/$(database)/documents/family_rooms/$(familyId)).data.memberUids;
+        allow update: if false;
+        allow delete: if isSignedIn() &&
+                         isValidFamilyId(familyId) &&
+                         isValidId(signalId) &&
+                         request.auth.uid in existing().memberUids;
       }
     }
   }

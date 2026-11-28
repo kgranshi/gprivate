@@ -1,11 +1,16 @@
 package com.example.ui.room
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -19,19 +24,25 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.PhoneInTalk
 import androidx.compose.material.icons.filled.QuestionAnswer
 import androidx.compose.material.icons.filled.Quiz
 import androidx.compose.material.icons.filled.RadioButtonChecked
 import androidx.compose.material.icons.filled.Spellcheck
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.ViewModule
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -51,12 +62,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import com.example.data.CatalogGame
 import com.example.data.PrivateRoom
 import com.example.ui.games.baghchal.BaghChal3DArena
@@ -68,6 +83,12 @@ fun GamesTab(
     room: PrivateRoom,
     currentUserId: String,
     catalogGames: List<CatalogGame>,
+    localSpeakerOn: Boolean,
+    onStartVoiceCall: () -> Unit,
+    onAcceptCall: () -> Unit,
+    onEndCall: () -> Unit,
+    onToggleMute: () -> Unit,
+    onToggleSpeaker: () -> Unit,
     onProposeGame: (String) -> Unit,
     onProposeCustomGame: (CatalogGame) -> Unit,
     onAcceptOrStartGame: () -> Unit,
@@ -83,13 +104,37 @@ fun GamesTab(
     onShowGameNotice: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     val game = room.game
     val partnerName = room.partnerNameFor(currentUserId) ?: "Partner"
-    val videoActive = room.call.callStatus == "ACTIVE" && (room.call.callType == "VIDEO" || room.call.cameraOn)
+    val call = room.call
+    val isCaller = call.callerUid == currentUserId
+    val myMuted = if (isCaller) call.callerMuted else call.calleeMuted
+    val videoActive = call.callStatus == "ACTIVE" && (call.callType == "VIDEO" || call.cameraOn)
     val resolvedTitle = gameTitle(game.gameType, game.board, catalogGames)
     val isMyTurnOrSolo = room.partnerUidFor(currentUserId) == null || game.turnUid == currentUserId
     val isHtmlGameActive = (game.gameStatus == "ACTIVE" || game.gameStatus == "FINISHED") &&
         game.gameType in setOf("LUDO", "BAGH_CHAL", "CHESS", "CARROM", "POOL", "HTML_WEB_GAME")
+
+    var pendingVoiceAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val audioPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            pendingVoiceAction?.invoke()
+        } else {
+            onShowGameNotice("Microphone permission is needed to talk during games.")
+        }
+        pendingVoiceAction = null
+    }
+    fun runWithMicPermission(action: () -> Unit) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            action()
+        } else {
+            pendingVoiceAction = action
+            audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
 
     val rootModifier = if (isHtmlGameActive) {
         modifier
@@ -106,6 +151,140 @@ fun GamesTab(
         modifier = rootModifier,
         verticalArrangement = Arrangement.spacedBy(if (isHtmlGameActive) 8.dp else 16.dp),
     ) {
+        // Always-visible live voice mic bar right in front of players during games
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = when {
+                call.callStatus == "ACTIVE" && !myMuted -> Color(0xFF14532D).copy(alpha = 0.88f)
+                call.callStatus == "ACTIVE" -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f)
+                call.callStatus == "RINGING" -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f)
+                else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f)
+            },
+            modifier = Modifier.fillMaxWidth().testTag("game_live_mic_bar"),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    val statusTitle = when (call.callStatus) {
+                        "ACTIVE" -> if (myMuted) "Game Mic Muted" else "Game Mic Live • $partnerName"
+                        "RINGING" -> if (isCaller) "Calling $partnerName..." else "Incoming Voice from ${call.callerName}"
+                        else -> "Game Voice Mic"
+                    }
+                    Text(
+                        text = statusTitle,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (call.callStatus == "ACTIVE" && !myMuted) Color.White else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val subtitleText = when {
+                        call.callStatus == "ACTIVE" && room.music.playing -> "Music auto-ducked • Echo-safe"
+                        call.callStatus == "ACTIVE" -> "Talk live with echo cancellation"
+                        else -> "Tap Mic to talk while playing"
+                    }
+                    Text(
+                        text = subtitleText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (call.callStatus == "ACTIVE" && !myMuted) Color(0xFFD1FAE5) else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    when (call.callStatus) {
+                        "IDLE" -> {
+                            Button(
+                                onClick = { runWithMicPermission(onStartVoiceCall) },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.minimumInteractiveComponentSize().testTag("game_mic_start_button"),
+                            ) {
+                                Icon(Icons.Filled.Mic, contentDescription = "Start Mic", modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.size(4.dp))
+                                Text("Mic On")
+                            }
+                        }
+                        "RINGING" -> {
+                            if (!isCaller) {
+                                Button(
+                                    onClick = { runWithMicPermission(onAcceptCall) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.tertiary),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier.minimumInteractiveComponentSize().testTag("game_mic_accept_button"),
+                                ) {
+                                    Icon(Icons.Filled.Mic, contentDescription = "Answer Mic", modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.size(4.dp))
+                                    Text("Answer")
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = onToggleMute,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.minimumInteractiveComponentSize().testTag("game_mic_toggle_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = if (myMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
+                                        contentDescription = if (myMuted) "Unmute Mic" else "Mute Mic",
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = onEndCall,
+                                modifier = Modifier.minimumInteractiveComponentSize().testTag("game_mic_end_button"),
+                            ) {
+                                Icon(Icons.Filled.CallEnd, contentDescription = "End voice", tint = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                        else -> {
+                            Button(
+                                onClick = { runWithMicPermission(onToggleMute) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (myMuted) MaterialTheme.colorScheme.error else Color(0xFF16A34A),
+                                    contentColor = Color.White,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.minimumInteractiveComponentSize().testTag("game_mic_toggle_button"),
+                            ) {
+                                Icon(
+                                    imageVector = if (myMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
+                                    contentDescription = if (myMuted) "Unmute Mic" else "Mute Mic",
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(Modifier.size(4.dp))
+                                Text(if (myMuted) "Muted" else "Mic On")
+                            }
+                            IconButton(
+                                onClick = onToggleSpeaker,
+                                modifier = Modifier.minimumInteractiveComponentSize().testTag("game_mic_speaker_button"),
+                            ) {
+                                Icon(
+                                    imageVector = if (localSpeakerOn) Icons.Filled.VolumeUp else Icons.Filled.PhoneInTalk,
+                                    contentDescription = if (localSpeakerOn) "Speaker On" else "Earpiece",
+                                    tint = if (!myMuted) Color.White else MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                            IconButton(
+                                onClick = onEndCall,
+                                modifier = Modifier.minimumInteractiveComponentSize().testTag("game_mic_end_button"),
+                            ) {
+                                Icon(Icons.Filled.CallEnd, contentDescription = "Leave voice", tint = MaterialTheme.colorScheme.error)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         when (game.gameStatus) {
             "IDLE" -> {
                 Text(

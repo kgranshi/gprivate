@@ -172,6 +172,7 @@ class FriendViewModel(
     private var lastTypingTarget: String = ""
 
     private fun resolvedDisplayName(): String {
+        if (isAdmin) return "G Chat"
         return myProfileStream.value?.displayName?.takeIf { it.isNotBlank() } ?: currentUserName
     }
 
@@ -471,9 +472,16 @@ class FriendViewModel(
                         supportAdmin.adminUid.isNotBlank() &&
                         supportAdmin.adminUid != currentUserId
                     ) {
+                        val adminName = supportAdmin.displayName.trim().let {
+                            if (it.isBlank() || it.equals("G", ignoreCase = true) || it.contains("gopal", ignoreCase = true)) {
+                                "G Chat"
+                            } else {
+                                it
+                            }
+                        }
                         repository.ensureAdminSupportFriendship(
                             adminUid = supportAdmin.adminUid,
-                            adminDisplayName = supportAdmin.displayName.ifBlank { "G" },
+                            adminDisplayName = adminName,
                             myDisplayName = profile.displayName.ifBlank { currentUserName },
                         )
                     }
@@ -845,7 +853,7 @@ class FriendViewModel(
 
     fun declineOrRemoveFriend(friendship: Friendship) {
         if (friendship.isAdminSupport && !isAdmin) {
-            _actionError.value = "Official Admin Support (G) cannot be removed."
+            _actionError.value = "Official Admin Support (G Chat) cannot be removed."
             return
         }
         viewModelScope.launch {
@@ -906,7 +914,7 @@ class FriendViewModel(
         replyPreview: String = "",
     ) {
         if (friendship.isAdminSupport && !isAdmin) {
-            _actionError.value = "Admin G support chat allows text messages only."
+            _actionError.value = "G Chat support allows text messages only."
             return
         }
         clearTypingStatus()
@@ -974,7 +982,7 @@ class FriendViewModel(
     // --- NORMAL FRIEND VOICE & VIDEO CALLS ---
     fun startFriendCall(friendship: Friendship, callType: String) {
         if (friendship.isAdminSupport && !isAdmin) {
-            _actionError.value = "Users can send text messages to Admin G. Calls are Admin-initiated."
+            _actionError.value = "Users can send text messages to G Chat. Calls are Admin-initiated."
             return
         }
         val isVideo = callType == "VIDEO"
@@ -1048,7 +1056,7 @@ class FriendViewModel(
     // --- ZERO-CODE PRIVATE ROOM AUTO-INVITE & AUTO-CONNECT ---
     fun inviteToPrivateRoom(friendship: Friendship) {
         if (friendship.isAdminSupport) {
-            _actionError.value = "Admin G support chat stays in Normal Chat."
+            _actionError.value = "G Chat support stays in Normal Chat."
             return
         }
         if (myProfileStream.value?.ageVerified18Plus == false) {

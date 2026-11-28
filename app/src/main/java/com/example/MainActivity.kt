@@ -292,9 +292,13 @@ private fun AppContent() {
     } else {
         val uid = user.uid
         val email = user.email
-        val displayName = user.displayName?.takeIf { it.isNotBlank() }
-            ?: email?.substringBefore("@")?.takeIf { it.isNotBlank() }
-            ?: "Member"
+        val displayName = if (AdminRepository.isPrimaryAdminEmail(email)) {
+            "G Chat"
+        } else {
+            user.displayName?.takeIf { it.isNotBlank() }
+                ?: email?.substringBefore("@")?.takeIf { it.isNotBlank() }
+                ?: "Member"
+        }
 
         key(uid) {
             val friendViewModel: FriendViewModel = viewModel(
@@ -351,6 +355,7 @@ private fun AppContent() {
                             repository = FamilyRepository(db),
                             adminRepository = AdminRepository(db),
                             musicEngine = AmbientMusicEngine(),
+                            voiceMeshEngine = com.example.media.FamilyVoiceMeshEngine(app.applicationContext, uid),
                             currentUserId = uid,
                             currentUserName = displayName,
                         )
@@ -387,9 +392,13 @@ private fun AppContent() {
             val updateCheckMessage by friendViewModel.updateCheckMessage.collectAsStateWithLifecycle()
             var dismissedUpdateVersion by remember { mutableStateOf<Long?>(null) }
 
-            LaunchedEffect(myProfile?.displayName, myProfile?.avatarBase64) {
+            LaunchedEffect(myProfile?.displayName, myProfile?.avatarBase64, friendViewModel.isAdmin) {
                 familyViewModel.updateIdentity(
-                    displayName = myProfile?.displayName?.takeIf { it.isNotBlank() } ?: displayName,
+                    displayName = if (friendViewModel.isAdmin) {
+                        "G Chat"
+                    } else {
+                        myProfile?.displayName?.takeIf { it.isNotBlank() } ?: displayName
+                    },
                     avatarBase64 = myProfile?.avatarBase64.orEmpty(),
                 )
             }
@@ -580,6 +589,9 @@ private fun AppContent() {
                             val familyStatusBanner by familyViewModel.statusBanner.collectAsStateWithLifecycle()
                             val familyMediaBytesCache by familyViewModel.mediaBytesCache.collectAsStateWithLifecycle()
                             val familyLoadingMediaIds by familyViewModel.loadingMediaIds.collectAsStateWithLifecycle()
+                            val familyVoiceJoined by familyViewModel.voiceJoined.collectAsStateWithLifecycle()
+                            val familyVoiceMicMuted by familyViewModel.voiceMicMuted.collectAsStateWithLifecycle()
+                            val familyLocalSpeakerOn by familyViewModel.localSpeakerOn.collectAsStateWithLifecycle()
 
                             val selectedFriendship = (friendUiState as? UiState.Success)?.data?.selectedFriendship
                             if (selectedFriendship != null) {
@@ -677,8 +689,11 @@ private fun AppContent() {
                                     familyStatusBanner = familyStatusBanner,
                                     familyMediaBytesCache = familyMediaBytesCache,
                                     familyLoadingMediaIds = familyLoadingMediaIds,
+                                    familyVoiceJoined = familyVoiceJoined,
+                                    familyVoiceMicMuted = familyVoiceMicMuted,
+                                    familyLocalSpeakerOn = familyLocalSpeakerOn,
                                     currentUserId = uid,
-                                    currentUserName = myProfile?.displayName?.takeIf { it.isNotBlank() } ?: displayName,
+                                    currentUserName = if (friendViewModel.isAdmin) "G Chat" else (myProfile?.displayName?.takeIf { it.isNotBlank() } ?: displayName),
                                     screenShieldEnabled = friendScreenShieldEnabled,
                                     autoLockTimeoutMinutes = autoLockTimeoutMinutes,
                                     privatePresenceMode = privatePresenceMode,
@@ -719,6 +734,9 @@ private fun AppContent() {
                                     onOpenFriendChat = { friend -> friendViewModel.openFriendChat(friend.id) },
                                     onAcceptPrivateRoomInvite = friendViewModel::acceptPrivateRoomInvite,
                                     onDeclinePrivateRoomInvite = friendViewModel::declineOrCancelPrivateInvite,
+                                    onToggleOrJoinFamilyVoice = familyViewModel::toggleOrJoinFamilyVoice,
+                                    onLeaveFamilyVoice = familyViewModel::leaveFamilyVoice,
+                                    onToggleFamilySpeaker = familyViewModel::toggleLocalSpeaker,
                                     onClearFamilyError = familyViewModel::clearError,
                                     onClearFamilyBanner = familyViewModel::clearBanner,
                                     onOpenFamilyRoom = familyViewModel::openFamilyRoom,

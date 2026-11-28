@@ -221,7 +221,7 @@ fun FriendChatScreen(
         (nowMs - partnerPresence.typingAtMs) in 0L..8_000L
 
     val partnerName = if (friendship.isAdminSupport && !isCurrentUserAdmin) {
-        "G"
+        "G Chat"
     } else {
         friendship.partnerNameFor(currentUserId)
     }

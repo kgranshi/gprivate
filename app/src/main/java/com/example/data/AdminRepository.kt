@@ -106,7 +106,7 @@ class AdminRepository(
                 mapOf(
                     "configId" to "support_admin",
                     "adminUid" to uid,
-                    "displayName" to "G",
+                    "displayName" to "G Chat",
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
             ).await()

@@ -223,7 +223,7 @@ fun OnboardingScreen(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Room rules adapt automatically inside each space: Family Room stays kid-safe for everyone, Normal Chat follows community guidelines, and Private Room allows full freedom and clears all chat & media when you exit. Your real Gmail stays hidden from friends for privacy.",
+                        text = "Room rules adapt automatically inside each space: Family Room keeps things friendly for everyone, Normal Chat follows community guidelines, and Private Room allows full freedom and clears all chat & media when you exit. Your real Gmail stays hidden from friends for privacy.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

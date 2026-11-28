@@ -314,14 +314,19 @@ class RoomViewModel(
                 val room = (rState as? UiState.Success)?.data?.room
                 val call = room?.call
                 if (room == null || call == null || call.callStatus == "IDLE") {
+                    musicEngine.setVoiceDucking(voiceActive = false, micUnmuted = false)
                     webRtcEngine.endSession()
                 } else {
                     val isCaller = call.callerUid == currentUserId
                     val shouldRunWebRtc = isCaller || call.callStatus == "ACTIVE"
+                    val myMuted = if (isCaller) call.callerMuted else call.calleeMuted
+                    musicEngine.setVoiceDucking(
+                        voiceActive = call.callStatus == "ACTIVE" || call.callStatus == "RINGING",
+                        micUnmuted = shouldRunWebRtc && !myMuted,
+                    )
                     if (shouldRunWebRtc) {
                         val sessionEpoch = call.startedEpochMillis.takeIf { it > 0L } ?: 1L
                         val sessionKey = "room_${room.roomCode}_$sessionEpoch"
-                        val myMuted = if (isCaller) call.callerMuted else call.calleeMuted
                         val camOn = call.cameraOn && !call.videoPausedForGame
                         webRtcEngine.startOrUpdateSession(
                             sessionKey = sessionKey,

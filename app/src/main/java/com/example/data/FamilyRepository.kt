@@ -14,7 +14,9 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
@@ -151,6 +153,14 @@ class FamilyRepository(
         }
     }
 
+    private suspend fun loadSupportAdminUid(): String? {
+        return runCatching {
+            db.collection("app_config").document("support_admin").get().await()
+                .getString("adminUid")
+                ?.takeIf { it.isNotBlank() }
+        }.getOrNull()
+    }
+
     suspend fun createFamilyRoom(
         roomName: String,
         myDisplayName: String,
@@ -162,6 +172,7 @@ class FamilyRepository(
         val path = "family_rooms/$roomCode"
         return try {
             val uid = requireUserId()
+            val adminUid = loadSupportAdminUid()
             val safeMyName = myDisplayName.trim().ifBlank { "Member" }.take(60)
             val defaultTrack = BuiltInTracks.all.first()
             val music = MusicState(
@@ -176,14 +187,26 @@ class FamilyRepository(
             val game = GameState()
             val names = linkedMapOf(uid to safeMyName)
             initialMembers.forEach { (mUid, mName) ->
-                if (mUid.isNotBlank() && mUid != uid && names.size < 12) {
+                if (mUid.isNotBlank() && mUid != uid) {
+                    if (adminUid != null && mUid == adminUid && uid != adminUid) {
+                        return Result.failure(IllegalStateException("G Chat Support is available in Normal Chat only, not inside Family Rooms."))
+                    }
+                    if (names.size >= MAX_FAMILY_MEMBERS) {
+                        return Result.failure(IllegalStateException("Family Room supports up to $MAX_FAMILY_MEMBERS members."))
+                    }
                     names[mUid] = mName.trim().ifBlank { "Family Member" }.take(60)
                 }
             }
             for (q in initialGCodeQueries) {
-                if (q.isNotBlank() && names.size < 12) {
+                if (q.isNotBlank()) {
                     val resolved = resolveUserIdentity(q).getOrElse { return Result.failure(it) }
-                    if (resolved.first != uid) {
+                    if (adminUid != null && resolved.first == adminUid && uid != adminUid) {
+                        return Result.failure(IllegalStateException("G Chat Support is available in Normal Chat only, not inside Family Rooms."))
+                    }
+                    if (resolved.first != uid && resolved.first !in names) {
+                        if (names.size >= MAX_FAMILY_MEMBERS) {
+                            return Result.failure(IllegalStateException("Family Room supports up to $MAX_FAMILY_MEMBERS members."))
+                        }
                         names[resolved.first] = resolved.second
                     }
                 }
@@ -231,11 +254,15 @@ class FamilyRepository(
     ): Result<String> {
         val path = "family_rooms/${room.roomCode}"
         return try {
-            requireUserId()
+            val callerUid = requireUserId()
+            val adminUid = loadSupportAdminUid()
             val (targetUid, targetName) = if (!knownDisplayName.isNullOrBlank()) {
                 rawQueryOrUid.trim() to knownDisplayName.trim().ifBlank { "Family Member" }.take(60)
             } else {
                 resolveUserIdentity(rawQueryOrUid).getOrElse { return Result.failure(it) }
+            }
+            if (adminUid != null && targetUid == adminUid && callerUid != adminUid) {
+                return Result.failure(IllegalStateException("G Chat Support is available in Normal Chat only, not inside Family Rooms."))
             }
             if (targetUid in room.memberUids) {
                 return Result.failure(IllegalStateException("$targetName is already in this Family Room."))
@@ -252,8 +279,8 @@ class FamilyRepository(
                 if (targetUid in currentMembers) {
                     throw IllegalStateException("$targetName is already in this Family Room.")
                 }
-                if (currentMembers.size >= 12) {
-                    throw IllegalStateException("Family Room already has the maximum 12 members.")
+                if (currentMembers.size >= MAX_FAMILY_MEMBERS) {
+                    throw IllegalStateException("Family Room already has the maximum $MAX_FAMILY_MEMBERS members.")
                 }
                 currentMembers.add(targetUid)
                 val existingNames = (snap.get("memberNames") as? Map<*, *>)
@@ -302,8 +329,8 @@ class FamilyRepository(
                 if (uid in currentMembers) {
                     return@runTransaction code
                 }
-                if (currentMembers.size >= 12) {
-                    throw IllegalStateException("Family Room already has the maximum 12 members.")
+                if (currentMembers.size >= MAX_FAMILY_MEMBERS) {
+                    throw IllegalStateException("Family Room already has the maximum $MAX_FAMILY_MEMBERS members.")
                 }
                 currentMembers.add(uid)
                 val existingNames = (snap.get("memberNames") as? Map<*, *>)
@@ -337,6 +364,14 @@ class FamilyRepository(
         return try {
             val uid = requireUserId()
             require(uid in room.memberUids) { "You are not a member of this Family Room." }
+            runCatching {
+                db.collection("family_rooms")
+                    .document(room.roomCode)
+                    .collection("voice_peers")
+                    .document(uid)
+                    .delete()
+                    .await()
+            }
             val nextMembers = room.memberUids.filter { it != uid }
             if (nextMembers.isEmpty() || uid == room.ownerUid) {
                 db.collection("family_rooms").document(room.roomCode).delete().await()
@@ -618,9 +653,166 @@ class FamilyRepository(
         }
     }
 
+    fun observeFamilyVoicePeers(familyId: String, currentUid: String): Flow<List<FamilyVoicePeer>> =
+        callbackFlow {
+            val sub = db.collection("family_rooms")
+                .document(familyId)
+                .collection("voice_peers")
+                .whereArrayContains("memberUids", currentUid)
+                .addSnapshotListener { snap, err ->
+                    if (err != null) {
+                        close(err)
+                        return@addSnapshotListener
+                    }
+                    val peers = snap?.documents
+                        ?.mapNotNull { it.toObject(FamilyVoicePeer::class.java) }
+                        .orEmpty()
+                    trySend(peers)
+                }
+            awaitClose { sub.remove() }
+        }
+
+    fun observeFamilyVoiceSignals(familyId: String, currentUid: String): Flow<List<FamilyVoiceSignal>> =
+        callbackFlow {
+            val sub = db.collection("family_rooms")
+                .document(familyId)
+                .collection("voice_signals")
+                .whereArrayContains("memberUids", currentUid)
+                .addSnapshotListener { snap, err ->
+                    if (err != null) {
+                        close(err)
+                        return@addSnapshotListener
+                    }
+                    val sigs = snap?.documents
+                        ?.mapNotNull { it.toObject(FamilyVoiceSignal::class.java) }
+                        ?.sortedBy { it.createdAt?.toDate()?.time ?: 0L }
+                        .orEmpty()
+                    trySend(sigs)
+                }
+            awaitClose { sub.remove() }
+        }
+
+    suspend fun upsertFamilyVoicePeer(
+        room: FamilyRoom,
+        displayName: String,
+        micMuted: Boolean,
+        sessionEpoch: Long,
+    ): Result<Unit> {
+        val path = "family_rooms/${room.roomCode}/voice_peers"
+        return try {
+            val uid = requireUserId()
+            require(uid in room.memberUids) { "Not authorized." }
+            db.collection("family_rooms")
+                .document(room.roomCode)
+                .collection("voice_peers")
+                .document(uid)
+                .set(
+                    mapOf(
+                        "uid" to uid,
+                        "displayName" to displayName.trim().ifBlank { "Member" }.take(60),
+                        "micMuted" to micMuted,
+                        "sessionEpoch" to sessionEpoch.coerceAtLeast(1L),
+                        "memberUids" to room.memberUids,
+                        "updatedAt" to FieldValue.serverTimestamp(),
+                    )
+                )
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun removeFamilyVoicePeer(familyId: String): Result<Unit> {
+        val path = "family_rooms/$familyId/voice_peers"
+        return try {
+            val uid = requireUserId()
+            db.collection("family_rooms")
+                .document(familyId)
+                .collection("voice_peers")
+                .document(uid)
+                .delete()
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun sendFamilyVoiceSignal(
+        room: FamilyRoom,
+        targetUid: String,
+        signalType: String,
+        payload: String,
+    ): Result<Unit> {
+        val path = "family_rooms/${room.roomCode}/voice_signals"
+        return try {
+            val uid = requireUserId()
+            if (targetUid == uid || targetUid.isBlank()) return Result.success(Unit)
+            db.collection("family_rooms")
+                .document(room.roomCode)
+                .collection("voice_signals")
+                .add(
+                    mapOf(
+                        "familyId" to room.roomCode,
+                        "senderUid" to uid,
+                        "targetUid" to targetUid.take(128),
+                        "memberUids" to room.memberUids,
+                        "signalType" to signalType,
+                        "payload" to payload.take(32_000),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                    )
+                )
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun clearMyFamilyVoiceSignals(familyId: String): Result<Unit> {
+        val path = "family_rooms/$familyId/voice_signals"
+        return try {
+            val uid = requireUserId()
+            val snap = db.collection("family_rooms")
+                .document(familyId)
+                .collection("voice_signals")
+                .whereArrayContains("memberUids", uid)
+                .get()
+                .await()
+            val mine = snap.documents.filter { doc ->
+                doc.getString("senderUid") == uid || doc.getString("targetUid") == uid
+            }
+            if (mine.isNotEmpty()) {
+                val batch = db.batch()
+                mine.forEach { batch.delete(it.reference) }
+                batch.commit().await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
     private fun generateFamilyCode(): String {
         val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
         val suffix = (1..6).map { chars[random.nextInt(chars.length)] }.joinToString("")
         return "FAM$suffix"
+    }
+
+    companion object {
+        const val MAX_FAMILY_MEMBERS = 4
     }
 }

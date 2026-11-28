@@ -104,6 +104,9 @@ fun FriendHubScreen(
     familyStatusBanner: String?,
     familyMediaBytesCache: Map<String, ByteArray>,
     familyLoadingMediaIds: Set<String>,
+    familyVoiceJoined: Boolean,
+    familyVoiceMicMuted: Boolean,
+    familyLocalSpeakerOn: Boolean,
     currentUserId: String,
     currentUserName: String,
     screenShieldEnabled: Boolean,
@@ -139,6 +142,9 @@ fun FriendHubScreen(
     onOpenFriendChat: (Friendship) -> Unit,
     onAcceptPrivateRoomInvite: (Friendship) -> Unit,
     onDeclinePrivateRoomInvite: (Friendship) -> Unit,
+    onToggleOrJoinFamilyVoice: (FamilyRoom) -> Unit,
+    onLeaveFamilyVoice: (FamilyRoom) -> Unit,
+    onToggleFamilySpeaker: () -> Unit,
     onClearFamilyError: () -> Unit,
     onClearFamilyBanner: () -> Unit,
     onOpenFamilyRoom: (String?) -> Unit,
@@ -235,7 +241,11 @@ fun FriendHubScreen(
                     is UiState.Success -> {
                         val data = uiState.data
                         val myProfile = data.myProfile
-                        val effectiveName = myProfile?.displayName?.takeIf { it.isNotBlank() } ?: currentUserName
+                        val effectiveName = if (data.isAdmin) {
+                            "G Chat"
+                        } else {
+                            myProfile?.displayName?.takeIf { it.isNotBlank() } ?: currentUserName
+                        }
                         val isAdult = myProfile?.ageVerified18Plus ?: true
                         val acceptedFriends = remember(data.friendships) {
                             data.friendships
@@ -481,6 +491,12 @@ fun FriendHubScreen(
                                     statusBanner = familyStatusBanner,
                                     mediaBytesCache = familyMediaBytesCache,
                                     loadingMediaIds = familyLoadingMediaIds,
+                                    voiceJoined = familyVoiceJoined,
+                                    voiceMicMuted = familyVoiceMicMuted,
+                                    localSpeakerOn = familyLocalSpeakerOn,
+                                    onToggleOrJoinVoice = onToggleOrJoinFamilyVoice,
+                                    onLeaveVoice = onLeaveFamilyVoice,
+                                    onToggleSpeaker = onToggleFamilySpeaker,
                                     onClearError = onClearFamilyError,
                                     onClearBanner = onClearFamilyBanner,
                                     onPostBanner = { msg ->
@@ -681,7 +697,7 @@ fun FriendHubScreen(
                                         }
                                     }
 
-                                    // Clean Friends List (Admin G pinned top; no outer Go Private button)
+                                    // Clean Friends List (G Chat Support pinned top; no outer Go Private button)
                                     if (acceptedFriends.isEmpty()) {
                                         item {
                                             Card(
@@ -702,7 +718,7 @@ fun FriendHubScreen(
                                     } else {
                                         items(acceptedFriends, key = { it.id }) { friend ->
                                             val partnerUid = friend.partnerUidFor(currentUserId)
-                                            val partnerName = if (friend.isAdminSupport && !data.isAdmin) "G" else friend.partnerNameFor(currentUserId)
+                                            val partnerName = if (friend.isAdminSupport && !data.isAdmin) "G Chat" else friend.partnerNameFor(currentUserId)
                                             val presence = data.presenceByUid[partnerUid]
                                             val isOnlineNow = isPresenceOnline(presence)
                                             val isBusyInPrivate = isOnlineNow && presence?.activityStatus == "PRIVATE"
