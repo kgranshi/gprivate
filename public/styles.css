@@ -13,6 +13,11 @@
   --emerald: #34d399;
   --danger: #fb7185;
   --amber: #fbbf24;
+  --my-bubble: #422c0e;
+  --my-text: #ffddb2;
+  --partner-bubble: #262b3d;
+  --partner-text: #f3efea;
+  --input-bar: #151822;
   --radius-lg: 18px;
   --radius-md: 12px;
   --radius-pill: 999px;
@@ -149,7 +154,7 @@ button {
 .auth-card {
   width: 100%;
   max-width: 460px;
-  background: rgba(20, 24, 38, 0.94);
+  background: var(--input-bar);
   border: 1px solid var(--border);
   border-radius: 24px;
   padding: 28px 24px;
@@ -453,13 +458,14 @@ button {
   border-radius: 16px;
   background: var(--surface-elevated);
   border: 1px solid var(--border);
-  color: #f8fafc;
+  color: var(--partner-text);
   word-break: break-word;
 }
 
 .msg-row.mine .msg-bubble {
-  background: linear-gradient(135deg, #5b21b6, #7c3aed);
-  border-color: rgba(196, 181, 253, 0.35);
+  background: var(--my-bubble);
+  border-color: var(--primary);
+  color: var(--my-text);
 }
 
 .msg-img {

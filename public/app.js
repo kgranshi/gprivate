@@ -249,6 +249,7 @@ const state = {
   familyRooms: [],
   catalogTracks: [],
   catalogGames: [],
+  catalogThemes: [],
   supportAdminConfig: null,
   iceConfig: null,
   appUpdateConfig: null,
@@ -676,6 +677,14 @@ function startGlobalListeners(user) {
     })
   );
 
+  // Shared admin-curated themes
+  state.unsubs.push(
+    onSnapshot(query(collection(db, "catalog_themes"), where("active", "==", true)), (snap) => {
+      state.catalogThemes = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      if(state.activeMode==="private"||state.activeMode==="family")applyRoomTheme();
+    })
+  );
+
   // 6. WebRTC ICE & App Update Config
   state.unsubs.push(
     onSnapshot(doc(db, "app_config", "webrtc_ice"), (snap) => {
@@ -1021,6 +1030,7 @@ function openPrivateRoomSettings() {
     const wallpaper=el("input",{class:"input",maxlength:"500",value:room.customWallpaperUrl||"",placeholder:"https:// wallpaper image URL"});
     const theme=el("select",{class:"input"});
     [["MIDNIGHT_OBSIDIAN","Midnight Obsidian"],["VELVET_ROSE","Velvet Rose"],["EMERALD_SANCTUARY","Emerald Sanctuary"],["SUNSET_EMBER","Sunset Ember"],["ARCTIC_SLATE","Arctic Slate"]].forEach(([v,t])=>theme.appendChild(el("option",{value:v,text:t})));
+    state.catalogThemes.forEach(t=>theme.appendChild(el("option",{value:t.themeId,text:t.name||t.themeId})));
     theme.value=room.themeId||"MIDNIGHT_OBSIDIAN";
     const preview=el("input",{type:"checkbox"});preview.checked=room.notificationPreviewsEnabled===true;
     const typing=el("input",{type:"checkbox"});typing.checked=state.typingEnabled;
@@ -1077,7 +1087,31 @@ document.querySelectorAll(".room-subtab").forEach((btn) => {
   btn.addEventListener("click", () => switchSubtab(btn.dataset.subtab));
 });
 
+const BUILTIN_ROOM_THEMES={
+ MIDNIGHT_OBSIDIAN:{bg:"#10121A",glow:"#2A2136",surface:"#151822",elevated:"#1D2130",bright:"#262B3D",text:"#F3EFEA",muted:"#B3B7C7",primary:"#E5B97E",secondary:"#E87A90",mine:"#422C0E",mineText:"#FFDBB2",partner:"#262B3D",partnerText:"#F3EFEA"},
+ VELVET_ROSE:{bg:"#160E14",glow:"#3D192B",surface:"#1E131B",elevated:"#291A24",bright:"#35222F",text:"#F9EFF3",muted:"#CBB4C0",primary:"#F29CB0",secondary:"#F3C68F",mine:"#5B1B2D",mineText:"#FFD9E1",partner:"#35222F",partnerText:"#F9EFF3"},
+ EMERALD_SANCTUARY:{bg:"#0D1514",glow:"#15362E",surface:"#121C1A",elevated:"#192724",bright:"#21332F",text:"#ECF4F1",muted:"#A3BEB6",primary:"#6CD9B4",secondary:"#E7C98B",mine:"#124234",mineText:"#B6F7DF",partner:"#21332F",partnerText:"#ECF4F1"},
+ SUNSET_EMBER:{bg:"#161013",glow:"#401E1D",surface:"#1E1619",elevated:"#2A1E22",bright:"#36272C",text:"#FBF0EC",muted:"#CBB5AE",primary:"#FF9E75",secondary:"#EAC27A",mine:"#5D2410",mineText:"#FFDBCC",partner:"#36272C",partnerText:"#FBF0EC"},
+ ARCTIC_SLATE:{bg:"#F4F6FA",glow:"#DDE6FA",surface:"#FFFFFF",elevated:"#EAEFF7",bright:"#E0E7F2",text:"#141824",muted:"#535B70",primary:"#2B59C3",secondary:"#C94B6D",mine:"#DCE5FF",mineText:"#08225E",partner:"#FFFFFF",partnerText:"#141824"}
+};
+function applyRoomTheme(){
+ const room=state.activeMode==="private"?state.privateRoom:state.activeMode==="family"?state.familyRooms.find(r=>r.id===state.activeId):null;
+ const id=room?.themeId||"MIDNIGHT_OBSIDIAN";
+ const custom=state.catalogThemes.find(t=>t.themeId===id);
+ const base=BUILTIN_ROOM_THEMES[id]||BUILTIN_ROOM_THEMES.MIDNIGHT_OBSIDIAN;
+ const color=custom?{bg:custom.bgHex||base.bg,glow:custom.bgGlowHex||base.glow,surface:base.surface,elevated:base.elevated,bright:base.bright,text:base.text,muted:base.muted,primary:custom.primaryHex||base.primary,secondary:custom.secondaryHex||base.secondary,mine:custom.myBubbleHex||base.mine,mineText:custom.myTextHex||base.mineText,partner:custom.partnerBubbleHex||base.partner,partnerText:custom.partnerTextHex||base.partnerText,input:custom.inputBarHex||base.surface}:base;
+ const root=document.documentElement;
+ root.style.setProperty("--bg",color.bg);root.style.setProperty("--bg-glow",color.glow);
+ root.style.setProperty("--surface",color.surface);root.style.setProperty("--surface-elevated",color.elevated);root.style.setProperty("--surface-bright",color.bright);
+ root.style.setProperty("--text",color.text);root.style.setProperty("--text-muted",color.muted);root.style.setProperty("--primary",color.primary);root.style.setProperty("--primary-strong",color.primary);root.style.setProperty("--secondary",color.secondary);
+ root.style.setProperty("--my-bubble",color.mine);root.style.setProperty("--my-text",color.mineText);root.style.setProperty("--partner-bubble",color.partner);root.style.setProperty("--partner-text",color.partnerText);root.style.setProperty("--input-bar",color.input||color.surface);
+ const wallpaper=room?.customWallpaperUrl||custom?.wallpaperUrl||"";
+ document.body.style.backgroundImage=wallpaper.startsWith("https://")?'linear-gradient(rgba(8,10,18,.48),rgba(8,10,18,.58)),url("'+wallpaper+'")':"";
+ document.body.style.backgroundSize=wallpaper?"cover":"";document.body.style.backgroundPosition=wallpaper?"center":"";
+}
+
 function renderActiveHeader() {
+  applyRoomTheme();
   const uid = state.user.uid;
   const actBox = $("conv-actions");
   clear(actBox);
