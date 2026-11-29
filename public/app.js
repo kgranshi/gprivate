@@ -2249,6 +2249,7 @@ function armPrivateRoomRingTimeout(room,call){
 \nfunction renderPrivateRoomCallUi() {
   const room=state.privateRoom, call=room?.call;
   if(!room || !call || call.callStatus==="IDLE") {
+    stopPrivateRoomRingtone();if(state.privateRingTimeout)clearTimeout(state.privateRingTimeout);state.privateRingTimeout=null;state.privateRingSession="";
     $("incoming-call-banner").classList.add("hidden");
     $("call-stage-inline").classList.add("hidden");
     if(state.privateRoomPc) teardownPrivateRoomRtc();
