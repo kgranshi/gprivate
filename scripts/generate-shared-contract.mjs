@@ -39,6 +39,6 @@ await writeFile(path.join(root,"public/shared-contract.js"),js);
 await writeFile(path.join(root,"public/design-tokens.css"),css);
 await writeFile(path.join(root,"app/src/main/java/com/example/shared/GChatContract.kt"),kotlin);
 const hexColors=Object.entries(c.designTokens).filter(([,v])=>/^#[0-9a-fA-F]{6}$/.test(v));
-const designKt=`package com.example.shared\n\nimport androidx.compose.ui.graphics.Color\n\n/** Generated from shared/contract/gchat-contract.json. Do not edit by hand. */\nobject GChatDesignTokens {\n${hexColors.map(([k,v])=>`    val ${kotlinName(k)} = Color(0xFF${v.slice(1).toUpperCase()})`).join("\\n")}\n}\n`;
+const designKt=`package com.example.shared\n\nimport androidx.compose.ui.graphics.Color\n\n/** Generated from shared/contract/gchat-contract.json. Do not edit by hand. */\nobject GChatDesignTokens {\n${hexColors.map(([k,v])=>`    val ${kotlinName(k)} = Color(0xFF${v.slice(1).toUpperCase()})`).join("\n")}\n}\n`;
 await writeFile(path.join(root,"app/src/main/java/com/example/shared/GChatDesignTokens.kt"),designKt);
 console.log("Generated Web + Android contracts and design tokens from one source.");
