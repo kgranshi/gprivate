@@ -1364,6 +1364,7 @@ async function openPrivateRoom(roomId, secret) {
   state.privateSecret = secret;
   state.privateKey = await deriveEpochKey(roomId, secret, 1);
   state.messages = [];
+  state.replyTo=null;clearReplyTarget();
   state.decryptedTexts.clear();
   clearPrivateMediaUrls();
 
@@ -1460,7 +1461,9 @@ async function sendPrivateMediaBytes(type,bytes,mimeType,durationSec=0) {
   }
   const label=type==="VOICE"?`Private Voice (${durationSec}s)`:`Private Video (${durationSec}s)`;
   const encLabel=await encryptRoomText(label,key,room.roomCode,epoch);
-  await addDoc(collection(db,"rooms",room.roomCode,"messages"),{roomId:room.roomCode,senderUid:state.user.uid,senderName:name,memberUids:room.memberUids,epoch,messageType:type,ciphertext:encLabel.ciphertext,iv:encLabel.iv,replyToId:"",replyCiphertext:"",replyIv:"",reactions:{},mediaId,chunkCount:count,mimeType:mimeType.slice(0,64),durationSec:Math.min(15,Math.max(0,durationSec)),sizeBytes:bytes.length,createdAt:serverTimestamp()});
+  const reply=state.replyTo;const encReply=reply?.preview?await encryptRoomText(reply.preview,key,room.roomCode,epoch):null;
+  await addDoc(collection(db,"rooms",room.roomCode,"messages"),{roomId:room.roomCode,senderUid:state.user.uid,senderName:name,memberUids:room.memberUids,epoch,messageType:type,ciphertext:encLabel.ciphertext,iv:encLabel.iv,replyToId:reply?.id||"",replyCiphertext:encReply?.ciphertext||"",replyIv:encReply?.iv||"",reactions:{},mediaId,chunkCount:count,mimeType:mimeType.slice(0,64),durationSec:Math.min(15,Math.max(0,durationSec)),sizeBytes:bytes.length,createdAt:serverTimestamp()});
+  clearReplyTarget();
 }
 async function hydratePrivateMedia(message) {
   if(state.privateMediaUrls.has(message.id)||!state.privateKey)return;
@@ -1507,7 +1510,7 @@ function partnerIsTyping(){
 }
 
 function setReplyToMessage(message){
- const preview=state.activeMode==="private"?(state.decryptedTexts.get(message.id)||message.messageType==="TEXT"?"[Private message]":`[${message.messageType}]`):(message.text||`[${message.messageType||"Message"}]`);
+ const preview=state.activeMode==="private"?(state.decryptedTexts.get(message.id)||`[${message.messageType||"Private message"}]`):(message.text||`[${message.messageType||"Message"}]`);
  state.replyTo={id:message.id,preview:String(preview).slice(0,160)};
  $("reply-preview-text").textContent="Replying to: "+state.replyTo.preview;
  $("reply-preview-box").classList.remove("hidden");
@@ -1515,7 +1518,8 @@ function setReplyToMessage(message){
 }
 function clearReplyTarget(){state.replyTo=null;$("reply-preview-box").classList.add("hidden");$("reply-preview-text").textContent="";}
 $("reply-cancel-btn").addEventListener("click",clearReplyTarget);
-\nfunction renderMessages() {
+
+function renderMessages() {
   const box = $("chat-messages");
   clear(box);
   const uid = state.user.uid;
@@ -1546,8 +1550,10 @@ $("reply-cancel-btn").addEventListener("click",clearReplyTarget);
     {
       const actions=el("div",{class:"msg-actions"});
       actions.appendChild(el("button",{class:"reaction-btn",text:"Reply",onclick:()=>setReplyToMessage(m)}));
-      ["❤️","😂","👍","🔥"].forEach(emoji=>actions.appendChild(el("button",{class:"reaction-btn",text:emoji,onclick:()=>togglePrivateReaction(m,emoji).catch(e=>showToast(e.message))})));
-      if(mine)actions.appendChild(el("button",{class:"reaction-btn",text:"Delete",onclick:()=>deletePrivateMessage(m).catch(e=>showToast(e.message))}));
+      if(state.activeMode==="private"){
+        ["❤️","😂","👍","🔥"].forEach(emoji=>actions.appendChild(el("button",{class:"reaction-btn",text:emoji,onclick:()=>togglePrivateReaction(m,emoji).catch(e=>showToast(e.message))})));
+        if(mine)actions.appendChild(el("button",{class:"reaction-btn",text:"Delete",onclick:()=>deletePrivateMessage(m).catch(e=>showToast(e.message))}));
+      }
       row.appendChild(actions);
       const existing=Object.entries(m.reactions||{}).map(([id,e])=>e).filter(Boolean);
       if(existing.length)row.appendChild(el("div",{class:"muted",text:existing.join(" ")}));
@@ -1580,8 +1586,8 @@ $("chat-composer").addEventListener("submit", async (e) => {
         memberUids: f.memberUids,
         text: text.slice(0, 4000),
         messageType: "TEXT",
-        replyToId: state.replyTo?.id || "",
-        replyPreview: state.replyTo?.preview || "",
+        replyToId: replyTarget?.id || "",
+        replyPreview: replyTarget?.preview || "",
         reactions: {},
         mediaId: "",
         chunkCount: 0,
@@ -1601,8 +1607,8 @@ $("chat-composer").addEventListener("submit", async (e) => {
         memberUids: room.memberUids,
         text: text.slice(0, 4000),
         messageType: "TEXT",
-        replyToId: "",
-        replyPreview: "",
+        replyToId: replyTarget?.id || "",
+        replyPreview: replyTarget?.preview || "",
         reactions: {},
         mediaId: "",
         chunkCount: 0,
@@ -1614,6 +1620,7 @@ $("chat-composer").addEventListener("submit", async (e) => {
     } else if (state.activeMode === "private" && state.privateRoom && state.privateKey) {
       const room = state.privateRoom;
       const enc = await encryptRoomText(text, state.privateKey, room.roomCode, room.epoch || 1);
+      const encReply = replyTarget?.preview ? await encryptRoomText(replyTarget.preview,state.privateKey,room.roomCode,room.epoch||1) : null;
       await addDoc(collection(db, "rooms", room.roomCode, "messages"), {
         roomId: room.roomCode,
         senderUid: uid,
@@ -1624,7 +1631,8 @@ $("chat-composer").addEventListener("submit", async (e) => {
         ciphertext: enc.ciphertext,
         iv: enc.iv,
         replyToId: replyTarget?.id || "",
-        ...(replyTarget?.preview ? (()=>{return {replyCiphertext:"",replyIv:""}})() : {replyCiphertext:"",replyIv:""}),
+        replyCiphertext: encReply?.ciphertext || "",
+        replyIv: encReply?.iv || "",
         reactions: {},
         mediaId: "",
         chunkCount: 0,
@@ -1634,6 +1642,7 @@ $("chat-composer").addEventListener("submit", async (e) => {
         createdAt: serverTimestamp(),
       });
     }
+    clearReplyTarget();
   } catch (err) {
     showToast(err?.message || "Message failed to send.");
   }
