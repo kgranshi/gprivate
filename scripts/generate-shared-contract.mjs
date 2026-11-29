@@ -36,7 +36,7 @@ ${Object.entries(c.limits).map(([k,v])=>"        const val "+kotlinName(k)+" = "
 await mkdir(path.join(root,"public"),{recursive:true});
 await mkdir(path.join(root,"app/src/main/java/com/example/shared"),{recursive:true});
 await writeFile(path.join(root,"public/shared-contract.js"),js);
-const themesJs="export const GCHAT_ROOM_THEMES = Object.freeze("+JSON.stringify(c.roomThemes,null,2)+");\\n";
+const themesJs="export const GCHAT_ROOM_THEMES = Object.freeze("+JSON.stringify(c.roomThemes,null,2)+");\n";
 await writeFile(path.join(root,"public/room-themes.js"),themesJs);
 await writeFile(path.join(root,"public/design-tokens.css"),css);
 await writeFile(path.join(root,"app/src/main/java/com/example/shared/GChatContract.kt"),kotlin);
@@ -45,6 +45,6 @@ const designKt=`package com.example.shared\n\nimport androidx.compose.ui.graphic
 await writeFile(path.join(root,"app/src/main/java/com/example/shared/GChatDesignTokens.kt"),designKt);
 const themePaletteKeys=["bg","glow","surface","elevated","bright","text","muted","primary","secondary","mine","mineText","partner","partnerText"];
 const themePalette=(name,p)=>"    val "+name+" = mapOf("+themePaletteKeys.map(k=>JSON.stringify(k)+" to Color(0xFF"+p[k].slice(1).toUpperCase()+")").join(", ")+")";
-const roomThemesKt=`package com.example.shared\\n\\nimport androidx.compose.ui.graphics.Color\\n\\n/** Generated from shared/contract/gchat-contract.json. Do not edit by hand. */\\nobject GChatRoomThemeTokens {\\n${Object.entries(c.roomThemes).map(([name,p])=>themePalette(name,p)).join("\\n")}\\n}\\n`;
+const roomThemesKt=`package com.example.shared\n\nimport androidx.compose.ui.graphics.Color\n\n/** Generated from shared/contract/gchat-contract.json. Do not edit by hand. */\nobject GChatRoomThemeTokens {\n${Object.entries(c.roomThemes).map(([name,p])=>themePalette(name,p)).join("\n")}\n}\n`;
 await writeFile(path.join(root,"app/src/main/java/com/example/shared/GChatRoomThemeTokens.kt"),roomThemesKt);
 console.log("Generated Web + Android contracts and design tokens from one source.");

@@ -2,6 +2,7 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 import com.example.shared.GChatDesignTokens
+import com.example.shared.GChatRoomThemeTokens
 
 enum class RoomThemePreset(
     val id: String,
