@@ -1,0 +1,41 @@
+import { readFile, writeFile, mkdir } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),"..");
+const c=JSON.parse(await readFile(path.join(root,"shared/contract/gchat-contract.json"),"utf8"));
+const js="export const GCHAT_CONTRACT = Object.freeze("+JSON.stringify(c,null,2)+");\n";
+const cssVars=Object.entries(c.designTokens).map(([k,v])=>"  --"+k.replace(/[A-Z]/g,m=>"-"+m.toLowerCase())+": "+v+";").join("\n");
+const css=":root {\n"+cssVars+"\n}\n";
+const kotlinName=s=>s[0].toUpperCase()+s.slice(1);
+const kt=(obj)=>Object.entries(obj).map(([k,v])=>"        const val "+kotlinName(k)+" = "+JSON.stringify(v)).join("\n");
+const kotlin=`package com.example.shared
+
+/** Generated from shared/contract/gchat-contract.json. Do not edit by hand. */
+object GChatContract {
+    const val SCHEMA_VERSION = ${c.schemaVersion}
+    object Collections {
+${kt(c.collections)}
+    }
+    object Subcollections {
+${kt(c.subcollections)}
+    }
+    object CallStatus {
+${kt(c.callStatus)}
+    }
+    object MessageTypes {
+${kt(c.messageTypes)}
+    }
+    object GameTypes {
+${kt(c.gameTypes)}
+    }
+    object Limits {
+${Object.entries(c.limits).map(([k,v])=>"        const val "+kotlinName(k)+" = "+v).join("\n")}
+    }
+}
+`;
+await mkdir(path.join(root,"public"),{recursive:true});
+await mkdir(path.join(root,"app/src/main/java/com/example/shared"),{recursive:true});
+await writeFile(path.join(root,"public/shared-contract.js"),js);
+await writeFile(path.join(root,"public/design-tokens.css"),css);
+await writeFile(path.join(root,"app/src/main/java/com/example/shared/GChatContract.kt"),kotlin);
+console.log("Generated Web + Android contracts and design tokens from one source.");
