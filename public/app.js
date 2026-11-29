@@ -1621,10 +1621,7 @@ function webGameName(type) {
 async function proposeWebGame(type) {
   const room = state.privateRoom;
   if (!room || state.activeMode !== "private") return;
-  if (!["LUDO", "CHESS", "CARROM", "POOL"].includes(type)) {
-    showToast("Bagh-Chal Web version is still being built.");
-    return;
-  }
+  if (!["LUDO", "CHESS", "CARROM", "POOL", "BAGH_CHAL", "TIC_TAC_TOE", "CONNECT_FOUR", "RPS_DUEL"].includes(type)) return;
   const game = {
     gameType: type, gameStatus: "CHALLENGE",
     proposedByUid: state.user.uid,

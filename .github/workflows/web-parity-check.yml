@@ -27,10 +27,18 @@ jobs:
           test -s public/games/chess.html
           test -s public/games/carrom.html
           test -s public/games/pool.html
+          test -s public/games/bagh_chal.html
+          test -s public/games/tic_tac_toe.html
+          test -s public/games/connect_four.html
+          test -s public/games/rps_duel.html
       - name: Verify game bridge hooks
         run: |
           grep -q 'GCHAT_ROOM_GAME_STATE' public/games/ludo.html
           grep -q 'GCHAT_ROOM_GAME_STATE' public/games/chess.html
           grep -q 'GCHAT_ROOM_GAME_STATE' public/games/carrom.html
           grep -q 'GCHAT_ROOM_GAME_STATE' public/games/pool.html
+          grep -q 'GCHAT_GAME_READY' public/games/bagh_chal.html
+          grep -q 'GCHAT_GAME_READY' public/games/tic_tac_toe.html
+          grep -q 'GCHAT_GAME_READY' public/games/connect_four.html
+          grep -q 'submitRpsChoice' public/games/rps_duel.html
           grep -q 'web-game-frame' public/index.html
