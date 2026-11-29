@@ -270,6 +270,7 @@ const state = {
   // Call state
   callMinimized: false,
   activeWebGame: null,
+  lastMusicSyncKey: "",
   privateRoomPc: null,
   privateRoomSignalUnsub: null,
   processedPrivateSignals: new Set(),
@@ -1661,6 +1662,8 @@ function renderRoomMusicState() {
   const audio = $("room-audio-player");
   if (match && match.mp3Url && match.mp3Url.startsWith("https://")) {
     if (audio.src !== match.mp3Url) audio.src = match.mp3Url;
+    const syncKey = `${room.music.trackId || ""}|${room.music.updatedByUid || ""}|${room.music.positionSec || 0}`;
+    if (syncKey !== state.lastMusicSyncKey) { if (Number.isFinite(Number(room.music.positionSec))) { try { audio.currentTime = Number(room.music.positionSec) || 0; } catch {} } state.lastMusicSyncKey = syncKey; }
     if (room.music.playing && audio.paused) audio.play().catch(() => {});
     else if (!room.music.playing && !audio.paused) audio.pause();
   }
@@ -1672,6 +1675,9 @@ $("music-play-pause-btn").addEventListener("click", async () => {
   const targetCol = state.activeMode === "family" ? "family_rooms" : "rooms";
   await updateDoc(doc(db, targetCol, state.activeId), {
     "music.playing": !room.music.playing,
+    "music.positionSec": Math.max(0, Math.floor($("room-audio-player").currentTime || room.music.positionSec || 0)),
+    "music.updatedByUid": state.user.uid,
+    "music.updatedByName": state.myProfile?.displayName || "Member",
     updatedAt: serverTimestamp(),
   });
 });
