@@ -248,6 +248,7 @@ const state = {
   presenceMap: new Map(),
   familyRooms: [],
   catalogTracks: [],
+  catalogGames: [],
   supportAdminConfig: null,
   iceConfig: null,
   appUpdateConfig: null,
@@ -658,7 +659,7 @@ function startGlobalListeners(user) {
     })
   );
 
-  // 6. WebRTC ICE & App Update Config
+  // 5b. Admin-curated game catalog shared with Android\n  state.unsubs.push(\n    onSnapshot(query(collection(db, "catalog_games"), where("active", "==", true)), (snap) => {\n      state.catalogGames = snap.docs.map((d) => ({ id: d.id, ...d.data() }));\n      if (state.activeMode === "private") renderGamesList();\n    })\n  );\n\n  // 6. WebRTC ICE & App Update Config
   state.unsubs.push(
     onSnapshot(doc(db, "app_config", "webrtc_ice"), (snap) => {
       state.iceConfig = snap.exists() ? snap.data() : null;
@@ -1675,6 +1676,79 @@ function webGameName(type) {
   return ({ LUDO: "Nepali Ludo", CHESS: "Chess", CARROM: "Carrom", POOL: "8-Ball Pool", BAGH_CHAL: "Bagh-Chal" })[type] || type;
 }
 
+async function proposeWebCustomGame(cg) {
+  const room=state.privateRoom;if(!room||state.activeMode!=="private")return;
+  const type=cg.templateType||"TRUTH_OR_DARE",id=cg.gameId;
+  let board=`${id}|0|READY`;
+  if(type==="HTML_WEB_GAME")board=`${id}|{}`;
+  if(type==="WORD_SCRAMBLE"){const word=(cg.prompts?.[0]||"").split("||")[0].trim();board=`${id}|0|${word.split("").sort(()=>Math.random()-.5).join("")}`;}
+  await updateDoc(doc(db,"rooms",room.roomCode),{game:{gameType:type,gameStatus:"CHALLENGE",proposedByUid:state.user.uid,proposedByName:state.myProfile?.displayName||"Player",turnUid:state.user.uid,board,winnerUid:"",playerOneScore:0,playerTwoScore:0},updatedAt:serverTimestamp()});
+  showToast((cg.title||"Custom game")+" invitation sent.");
+}
+async function submitCustomGameAction(action,value="") {
+  const room=state.privateRoom;if(!room)return;
+  const ref=doc(db,"rooms",room.roomCode);
+  await runTransaction(db,async tx=>{
+    const snap=await tx.get(ref);if(!snap.exists())return;
+    const live=snap.data(),g=live.game||{};
+    if(g.gameStatus!=="ACTIVE"||g.turnUid!==state.user.uid)return;
+    const parts=String(g.board||"").split("|"),gameId=parts[0],idx=Number(parts[1])||0;
+    const cg=state.catalogGames.find(x=>x.gameId===gameId);if(!cg)return;
+    let p1=g.playerOneScore||0,p2=g.playerTwoScore||0,board="",status="ACTIVE",winner="";
+    const partner=state.user.uid===live.memberOneUid?live.memberTwoUid:live.memberOneUid;
+    const nextIdx=idx+1,finished=nextIdx>=cg.prompts.length;
+    if(g.gameType==="TRUTH_OR_DARE"){
+      if(action==="DONE"){if(state.user.uid===live.memberOneUid)p1++;else p2++;}
+      status=finished?"FINISHED":"ACTIVE";winner=finished?(p1>p2?live.memberOneUid:p2>p1?(live.memberTwoUid||state.user.uid):"DRAW"):"";
+      board=finished?`${gameId}|${idx}|DONE`:`${gameId}|${nextIdx}|READY`;
+    }else if(g.gameType==="COUPLE_QUIZ"){
+      const fields=String(cg.prompts?.[idx]||"").split("||"),correct=Number(fields[4])||0,hit=Number(value)===correct;
+      if(hit){if(state.user.uid===live.memberOneUid)p1++;else p2++;}
+      status=finished?"FINISHED":"ACTIVE";winner=finished?(p1>p2?live.memberOneUid:p2>p1?(live.memberTwoUid||state.user.uid):"DRAW"):"";
+      board=finished?`${gameId}|${idx}|DONE`:`${gameId}|${nextIdx}|${hit?"CORRECT":"MISSED"}`;
+    }else if(g.gameType==="WORD_SCRAMBLE"){
+      const answer=String(cg.prompts?.[idx]||"").split("||")[0].trim();
+      if(String(value).trim().toLowerCase()!==answer.toLowerCase())throw new Error("Not quite — try again!");
+      if(state.user.uid===live.memberOneUid)p1++;else p2++;
+      status=finished?"FINISHED":"ACTIVE";winner=finished?(p1>p2?live.memberOneUid:p2>p1?(live.memberTwoUid||state.user.uid):"DRAW"):"";
+      const nextWord=String(cg.prompts?.[nextIdx]||"").split("||")[0].trim();
+      const scrambled=nextWord.split("").sort(()=>Math.random()-.5).join("");
+      board=finished?`${gameId}|${idx}|SOLVED`:`${gameId}|${nextIdx}|${scrambled}`;
+    }else return;
+    const next={...g,board,gameStatus:status,turnUid:finished?"":(partner||state.user.uid),winnerUid:winner,playerOneScore:p1,playerTwoScore:p2};
+    const updates={game:next,updatedAt:serverTimestamp()};
+    if(finished&&live.call?.callStatus==="ACTIVE"&&live.call.videoPausedForGame&&live.call.wasVideoBeforeGame)updates.call={...live.call,cameraOn:true,videoPausedForGame:false,wasVideoBeforeGame:false};
+    tx.update(ref,updates);
+  });
+}
+function renderCustomGamePanel(box,game){
+  const cg=state.catalogGames.find(x=>x.gameId===String(game.board||"").split("|")[0]);if(!cg)return;
+  const parts=String(game.board||"").split("|"),idx=Number(parts[1])||0,enabled=game.gameStatus==="ACTIVE"&&game.turnUid===state.user.uid;
+  box.appendChild(el("div",{class:"card"},[
+    el("strong",{text:cg.title||"Custom Game"}),
+    el("div",{class:"muted",text:game.gameStatus==="FINISHED"?"Finished":enabled?"Your turn":"Partner's turn"}),
+    el("div",{class:"muted",text:`Round ${Math.min(idx+1,cg.prompts.length)} / ${cg.prompts.length}`})
+  ]));
+  const raw=String(cg.prompts?.[idx]||""),fields=raw.split("||");
+  if(game.gameStatus==="FINISHED"){box.appendChild(el("div",{class:"card",text:game.winnerUid==="DRAW"?"It's a draw!":game.winnerUid===state.user.uid?"You won!":"Game completed."}));return;}
+  if(game.gameType==="TRUTH_OR_DARE"){
+    box.appendChild(el("div",{class:"card"},[el("strong",{text:(fields[0]||"CARD").toUpperCase()}),el("p",{text:fields[1]||"No prompt"}),el("div",{class:"card-row"},[
+      el("button",{class:"btn btn-secondary",text:"Skip",onclick:()=>submitCustomGameAction("SKIP").catch(e=>showToast(e.message))}),
+      el("button",{class:"btn btn-primary",text:"Done (+1)",onclick:()=>submitCustomGameAction("DONE").catch(e=>showToast(e.message))})
+    ])]));
+    box.querySelectorAll("button").forEach(b=>b.disabled=!enabled);
+  }else if(game.gameType==="COUPLE_QUIZ"){
+    const panel=el("div",{class:"card"},[el("strong",{text:fields[0]||"Question"})]);
+    fields.slice(1,4).forEach((opt,i)=>{if(opt)panel.appendChild(el("button",{class:"btn btn-secondary",style:"display:block;width:100%;margin-top:8px;",text:String.fromCharCode(65+i)+". "+opt,onclick:()=>submitCustomGameAction("ANSWER",String(i)).catch(e=>showToast(e.message))}));});
+    panel.querySelectorAll("button").forEach(b=>b.disabled=!enabled);box.appendChild(panel);
+  }else if(game.gameType==="WORD_SCRAMBLE"){
+    const input=el("input",{class:"input",placeholder:"Your answer"}),panel=el("div",{class:"card"},[
+      el("strong",{text:parts[2]?.split("").join(" ")||"Unscramble the word"}),
+      el("p",{class:"muted",text:"Hint: "+(fields[1]||"Unscramble the letters")}),input,
+      el("button",{class:"btn btn-primary",text:"Submit Guess",onclick:()=>submitCustomGameAction("GUESS",input.value).catch(e=>showToast(e.message))})
+    ]);panel.querySelector("button").disabled=!enabled;box.appendChild(panel);
+  }
+}
 async function proposeWebGame(type) {
   const room = state.privateRoom;
   if (!room || state.activeMode !== "private") return;
@@ -1858,6 +1932,7 @@ function renderGamesList() {
     return;
   }
   if (game.gameStatus === "ACTIVE" || game.gameStatus === "FINISHED") {
+    if (["TRUTH_OR_DARE","COUPLE_QUIZ","WORD_SCRAMBLE"].includes(game.gameType)) renderCustomGamePanel(box,game);
     box.appendChild(el("div", { class: "card" }, [
       el("strong", { text: webGameName(game.gameType) + (game.gameStatus === "FINISHED" ? " — Finished" : " — Live") }),
       el("div", { class: "muted", text: game.gameStatus === "FINISHED" ? "Game finished." : "Your turn: " + (game.turnUid === state.user.uid ? "You" : "Partner") }),
@@ -1869,6 +1944,10 @@ function renderGamesList() {
   options.forEach(([type, title]) => box.appendChild(el("div", { class: "card card-row" }, [
     el("strong", { text: title }),
     el("button", { class: "btn btn-primary btn-sm", text: "Play", onclick: () => proposeWebGame(type).catch(e => showToast(e.message)) })
+  ])));
+  state.catalogGames.filter(cg=>["TRUTH_OR_DARE","COUPLE_QUIZ","WORD_SCRAMBLE"].includes(cg.templateType)).forEach(cg=>box.appendChild(el("div",{class:"card card-row"},[
+    el("div",{},[el("strong",{text:cg.title||cg.gameId}),el("div",{class:"muted",text:cg.description||cg.templateType})]),
+    el("button",{class:"btn btn-primary btn-sm",text:"Play",onclick:()=>proposeWebCustomGame(cg).catch(e=>showToast(e.message))})
   ])));
 }
 
