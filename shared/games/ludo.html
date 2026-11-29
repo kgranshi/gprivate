@@ -1,0 +1,503 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>Ludo Duel</title>
+<style>
+  :root {
+    --bg: #0d1018;
+    --panel: #161b28;
+    --border: #2a3248;
+    --text: #f4f6fb;
+    --muted: #9aa4bf;
+    --p1: #ff4d6d;
+    --p1-soft: rgba(255, 77, 109, 0.22);
+    --p2: #fbbf24;
+    --p2-soft: rgba(251, 191, 36, 0.22);
+    --safe: #2dd4bf;
+  }
+  * { box-sizing: border-box; user-select: none; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+    background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+  }
+  .hud {
+    width: 100%; max-width: 440px; padding: 8px 12px 4px;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .badge {
+    display: flex; align-items: center; gap: 6px; padding: 6px 10px;
+    border-radius: 12px; background: var(--panel); border: 1px solid var(--border);
+    font-size: 12px; font-weight: 600;
+  }
+  .badge.active.p1 { border-color: var(--p1); box-shadow: 0 0 12px var(--p1-soft); }
+  .badge.active.p2 { border-color: var(--p2); box-shadow: 0 0 12px var(--p2-soft); }
+  .dot { width: 10px; height: 10px; border-radius: 50%; }
+  .status-bar {
+    width: 100%; max-width: 440px; padding: 2px 12px;
+    text-align: center; font-size: 12px; color: var(--muted); min-height: 18px;
+  }
+  .board-wrap {
+    flex: 1; width: 100%; display: flex; align-items: center; justify-content: center;
+    padding: 4px 8px; min-height: 0;
+  }
+  canvas {
+    border-radius: 14px; background: #131824;
+    box-shadow: 0 10px 28px rgba(0,0,0,0.45);
+    touch-action: manipulation;
+  }
+  .controls {
+    width: 100%; max-width: 440px; padding: 6px 12px 10px;
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  }
+  .dice-btn {
+    flex: 1; height: 48px; border: none; border-radius: 14px;
+    background: linear-gradient(135deg, #6366f1, #8b5cf6);
+    color: #fff; font-size: 15px; font-weight: 700;
+    display: flex; align-items: center; justify-content: center; gap: 10px;
+    cursor: pointer; transition: transform 0.1s, opacity 0.15s;
+  }
+  .dice-btn:active { transform: scale(0.97); }
+  .dice-btn:disabled { opacity: 0.42; cursor: not-allowed; }
+  .dice-face {
+    width: 32px; height: 32px; border-radius: 8px; background: #fff; color: #111827;
+    display: flex; align-items: center; justify-content: center;
+    font-size: 18px; font-weight: 800;
+  }
+</style>
+</head>
+<body>
+  <div class="hud">
+    <div id="p1Badge" class="badge p1"><span class="dot" style="background:var(--p1)"></span><span id="p1Name">Red (P1)</span> <span id="p1Home">0/4</span></div>
+    <div id="p2Badge" class="badge p2"><span class="dot" style="background:var(--p2)"></span><span id="p2Name">Gold (P2)</span> <span id="p2Home">0/4</span></div>
+  </div>
+  <div id="statusBar" class="status-bar">Roll the dice to begin!</div>
+  <div class="board-wrap">
+    <canvas id="board"></canvas>
+  </div>
+  <div class="controls">
+    <button id="rollBtn" class="dice-btn">
+      <span class="dice-face" id="diceFace">🎲</span>
+      <span id="rollLabel">Roll Dice</span>
+    </button>
+  </div>
+
+<script>if(!window.GPrivateRoomBridge&&window.parent!==window)window.GPrivateRoomBridge=window.parent.GPrivateRoomBridge;if(window.parent!==window){window.parent.postMessage({type:"GCHAT_GAME_READY"},location.origin);window.addEventListener("message",function(e){if(e.origin!==location.origin||e.data?.type!=="GCHAT_ROOM_GAME_STATE")return;try{window.onRoomGameState(e.data.board,e.data.context)}catch(_){}});}</script>
+<script>
+(function() {
+  // 52 outer cells [row, col] clockwise starting at P1 (Red) entry [13,6] going UP col 6?
+  // Let's trace standard Ludo 15x15 clockwise starting from Red start [13,6] going UP:
+  const OUTER = [
+    [13,6],[12,6],[11,6],[10,6],[9,6],
+    [8,5],[8,4],[8,3],[8,2],[8,1],[8,0],
+    [7,0],[6,0],
+    [6,1],[6,2],[6,3],[6,4],[6,5],
+    [5,6],[4,6],[3,6],[2,6],[1,6],[0,6],
+    [0,7],[0,8],
+    [1,8],[2,8],[3,8],[4,8],[5,8],
+    [6,9],[6,10],[6,11],[6,12],[6,13],[6,14],
+    [7,14],[8,14],
+    [8,13],[8,12],[8,11],[8,10],[8,9],
+    [9,8],[10,8],[11,8],[12,8],[13,8],[14,8],
+    [14,7],[14,6]
+  ];
+  // Red (P1) starts at index 0 ([13,6]), enters home col after index 50 ([14,7]) -> home stretch [13,7]..[9,7], goal [8,7]
+  // Gold (P2, top-right corner!) starts at index 26 ([1,8]), enters home col after index 24 ([0,7]) -> home stretch [1,7]..[5,7], goal [6,7]
+  const P1_STRETCH = [[13,7],[12,7],[11,7],[10,7],[9,7],[8,7]];
+  const P2_STRETCH = [[1,7],[2,7],[3,7],[4,7],[5,7],[6,7]];
+  const P1_YARD = [[10.8,1.8],[10.8,3.6],[12.6,1.8],[12.6,3.6]];
+  const P2_YARD = [[1.8,10.8],[1.8,12.6],[3.6,10.8],[3.6,12.6]];
+  const SAFE_INDICES = new Set([0, 8, 13, 21, 26, 34, 39, 47]);
+
+  let ctxInfo = { isPlayerOne: true, isSolo: true, isMyTurn: true, gameStatus: "ACTIVE", playerOneName: "P1", playerTwoName: "P2" };
+  let state = {
+    p1: [-1, -1, -1, -1],
+    p2: [-1, -1, -1, -1],
+    turn: 1, // 1 or 2
+    dice: null,
+    rolled: false,
+    msg: "Red's turn — Roll Dice!",
+    sixStreak: 0
+  };
+
+  const canvas = document.getElementById("board");
+  const c = canvas.getContext("2d");
+  const rollBtn = document.getElementById("rollBtn");
+  const diceFace = document.getElementById("diceFace");
+  const rollLabel = document.getElementById("rollLabel");
+  const statusBar = document.getElementById("statusBar");
+  const p1Badge = document.getElementById("p1Badge");
+  const p2Badge = document.getElementById("p2Badge");
+  let cellPx = 24;
+
+  function resize() {
+    const wrap = canvas.parentElement;
+    const size = Math.max(220, Math.min(wrap.clientWidth - 8, wrap.clientHeight - 8, 420));
+    const dpr = window.devicePixelRatio || 1;
+    canvas.style.width = size + "px";
+    canvas.style.height = size + "px";
+    canvas.width = Math.floor(size * dpr);
+    canvas.height = Math.floor(size * dpr);
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    cellPx = size / 15;
+    draw();
+  }
+  window.addEventListener("resize", resize);
+
+  function tokenCoords(player, idx, relPos) {
+    if (relPos < 0) {
+      const y = player === 1 ? P1_YARD[idx] : P2_YARD[idx];
+      return { r: y[0], c: y[1] };
+    }
+    if (relPos <= 50) {
+      const startIdx = player === 1 ? 0 : 26;
+      const gIdx = (startIdx + relPos) % 52;
+      const cell = OUTER[gIdx];
+      return { r: cell[0] + 0.5, c: cell[1] + 0.5 };
+    }
+    const stIdx = relPos - 51;
+    const stretch = player === 1 ? P1_STRETCH : P2_STRETCH;
+    const cell = stretch[Math.min(stIdx, 5)];
+    return { r: cell[0] + 0.5, c: cell[1] + 0.5 };
+  }
+
+  function globalIndex(player, relPos) {
+    if (relPos < 0 || relPos > 50) return -1;
+    const startIdx = player === 1 ? 0 : 26;
+    return (startIdx + relPos) % 52;
+  }
+
+  function legalTokens(player, dice) {
+    const arr = player === 1 ? state.p1 : state.p2;
+    const res = [];
+    for (let i = 0; i < 4; i++) {
+      const p = arr[i];
+      if (p === 56) continue;
+      if (p === -1) {
+        if (dice === 6) res.push(i);
+      } else if (p + dice <= 56) {
+        res.push(i);
+      }
+    }
+    return res;
+  }
+
+  function canLocalAct() {
+    if (ctxInfo.gameStatus !== "ACTIVE") return false;
+    if (ctxInfo.isSolo) return true;
+    const myPlayer = ctxInfo.isPlayerOne ? 1 : 2;
+    return state.turn === myPlayer;
+  }
+
+  function commitState(nextTurnPlayer) {
+    const nextTurnToken = ctxInfo.isSolo
+      ? "ME"
+      : (nextTurnPlayer === (ctxInfo.isPlayerOne ? 1 : 2) ? "ME" : "PARTNER");
+    const json = JSON.stringify(state);
+    if (window.GPrivateRoomBridge) {
+      window.GPrivateRoomBridge.sendState(json, nextTurnToken);
+    }
+  }
+
+  function checkWinner() {
+    if (state.p1.every(v => v === 56)) return 1;
+    if (state.p2.every(v => v === 56)) return 2;
+    return 0;
+  }
+
+  function performMove(tokenIdx) {
+    const p = state.turn;
+    const arr = p === 1 ? state.p1 : state.p2;
+    const opp = p === 1 ? state.p2 : state.p1;
+    const dice = state.dice;
+    const cur = arr[tokenIdx];
+    let nextPos = cur === -1 ? 0 : cur + dice;
+    arr[tokenIdx] = nextPos;
+
+    let captured = false;
+    const gIdx = globalIndex(p, nextPos);
+    if (gIdx >= 0 && !SAFE_INDICES.has(gIdx)) {
+      for (let j = 0; j < 4; j++) {
+        if (globalIndex(p === 1 ? 2 : 1, opp[j]) === gIdx) {
+          opp[j] = -1;
+          captured = true;
+        }
+      }
+    }
+
+    const won = checkWinner();
+    if (won > 0) {
+      state.rolled = false;
+      state.msg = (won === 1 ? ctxInfo.playerOneName : ctxInfo.playerTwoName) + " wins Ludo!";
+      commitState(won);
+      if (window.GPrivateRoomBridge) {
+        window.GPrivateRoomBridge.reportWin(won === 1 ? "P1" : "P2");
+      }
+      updateUi();
+      return;
+    }
+
+    const bonus = (dice === 6 || captured || nextPos === 56);
+    if (bonus) {
+      state.rolled = false;
+      state.msg = (p === 1 ? "Red" : "Gold") + (captured ? " captured! Bonus roll!" : nextPos === 56 ? " reached Home! Bonus roll!" : " rolled 6! Roll again!");
+      commitState(p);
+    } else {
+      state.turn = p === 1 ? 2 : 1;
+      state.rolled = false;
+      state.sixStreak = 0;
+      state.msg = (state.turn === 1 ? "Red" : "Gold") + "'s turn — Roll Dice!";
+      commitState(state.turn);
+    }
+    updateUi();
+  }
+
+  rollBtn.addEventListener("click", () => {
+    if (!canLocalAct() || state.rolled) return;
+    const d = Math.floor(Math.random() * 6) + 1;
+    state.dice = d;
+    if (d === 6) {
+      state.sixStreak = (state.sixStreak || 0) + 1;
+      if (state.sixStreak >= 3) {
+        state.sixStreak = 0;
+        state.rolled = false;
+        state.turn = state.turn === 1 ? 2 : 1;
+        state.msg = "Three 6s! Turn passes to " + (state.turn === 1 ? "Red" : "Gold");
+        commitState(state.turn);
+        updateUi();
+        return;
+      }
+    } else {
+      state.sixStreak = 0;
+    }
+
+    const moves = legalTokens(state.turn, d);
+    if (moves.length === 0) {
+      state.rolled = false;
+      state.turn = state.turn === 1 ? 2 : 1;
+      state.msg = "Rolled " + d + " (no moves). " + (state.turn === 1 ? "Red" : "Gold") + "'s turn!";
+      commitState(state.turn);
+      updateUi();
+      return;
+    }
+
+    // Auto-move if only 1 distinct effective option
+    const positions = new Set(moves.map(i => (state.turn === 1 ? state.p1 : state.p2)[i]));
+    if (moves.length === 1 || positions.size === 1) {
+      state.rolled = true;
+      updateUi();
+      setTimeout(() => performMove(moves[0]), 260);
+    } else {
+      state.rolled = true;
+      state.msg = "Rolled " + d + "! Tap a highlighted token to move.";
+      commitState(state.turn);
+      updateUi();
+    }
+  });
+
+  canvas.addEventListener("click", (ev) => {
+    if (!canLocalAct() || !state.rolled || !state.dice) return;
+    const rect = canvas.getBoundingClientRect();
+    const x = ev.clientX - rect.left;
+    const y = ev.clientY - rect.top;
+    const moves = legalTokens(state.turn, state.dice);
+    const arr = state.turn === 1 ? state.p1 : state.p2;
+
+    let bestIdx = -1;
+    let bestDist = cellPx * 1.15;
+    for (const i of moves) {
+      const pt = tokenCoords(state.turn, i, arr[i]);
+      const px = pt.c * cellPx;
+      const py = pt.r * cellPx;
+      const d = Math.hypot(x - px, y - py);
+      if (d < bestDist) {
+        bestDist = d;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx !== -1) {
+      performMove(bestIdx);
+    }
+  });
+
+  function draw() {
+    const s = cellPx;
+    c.clearRect(0, 0, s * 15, s * 15);
+
+    // Base grid cells
+    for (let r = 0; r < 15; r++) {
+      for (let col = 0; col < 15; col++) {
+        c.fillStyle = "#1d2436";
+        c.strokeStyle = "#2b354f";
+        c.lineWidth = 0.8;
+        c.fillRect(col * s, r * s, s, s);
+        c.strokeRect(col * s, r * s, s, s);
+      }
+    }
+
+    // 4 Corner yards
+    drawYard(0, 0, "#334155"); // top-left neutral
+    drawYard(0, 9, "#fbbf24"); // top-right P2 Gold
+    drawYard(9, 0, "#ff4d6d"); // bottom-left P1 Red
+    drawYard(9, 9, "#334155"); // bottom-right neutral
+
+    // Home stretches
+    P1_STRETCH.slice(0, 5).forEach(([r, col]) => fillCell(r, col, "rgba(255,77,109,0.55)"));
+    P2_STRETCH.slice(0, 5).forEach(([r, col]) => fillCell(r, col, "rgba(251,191,36,0.55)"));
+    fillCell(13, 6, "rgba(255,77,109,0.8)");
+    fillCell(1, 8, "rgba(251,191,36,0.8)");
+
+    // Safe stars
+    SAFE_INDICES.forEach(idx => {
+      const [r, col] = OUTER[idx];
+      c.fillStyle = "rgba(45, 212, 191, 0.25)";
+      c.fillRect(col * s + 1, r * s + 1, s - 2, s - 2);
+      c.fillStyle = "#2dd4bf";
+      c.font = Math.floor(s * 0.55) + "px sans-serif";
+      c.textAlign = "center";
+      c.textBaseline = "middle";
+      c.fillText("★", (col + 0.5) * s, (r + 0.53) * s);
+    });
+
+    // Center Home Box (6..8, 6..8)
+    c.fillStyle = "#0f172a";
+    c.fillRect(6 * s, 6 * s, 3 * s, 3 * s);
+    c.beginPath();
+    c.moveTo(6 * s, 9 * s); c.lineTo(9 * s, 9 * s); c.lineTo(7.5 * s, 7.5 * s); c.closePath();
+    c.fillStyle = "#ff4d6d"; c.fill();
+    c.beginPath();
+    c.moveTo(6 * s, 6 * s); c.lineTo(9 * s, 6 * s); c.lineTo(7.5 * s, 7.5 * s); c.closePath();
+    c.fillStyle = "#fbbf24"; c.fill();
+    c.strokeStyle = "#475569";
+    c.strokeRect(6 * s, 6 * s, 3 * s, 3 * s);
+
+    // Yard circle slots
+    P1_YARD.forEach(([r, col]) => drawSlot(r, col, "#ff4d6d"));
+    P2_YARD.forEach(([r, col]) => drawSlot(r, col, "#fbbf24"));
+
+    // Highlighted legal moves
+    const legal = (canLocalAct() && state.rolled && state.dice) ? new Set(legalTokens(state.turn, state.dice)) : new Set();
+
+    // Draw tokens with slight overlap offsets
+    const allTokens = [];
+    for (let i = 0; i < 4; i++) allTokens.push({ p: 1, i, pos: state.p1[i] });
+    for (let i = 0; i < 4; i++) allTokens.push({ p: 2, i, pos: state.p2[i] });
+
+    const buckets = {};
+    allTokens.forEach(t => {
+      const pt = tokenCoords(t.p, t.i, t.pos);
+      const key = pt.r.toFixed(1) + "," + pt.c.toFixed(1);
+      if (!buckets[key]) buckets[key] = [];
+      buckets[key].push({ ...t, pt });
+    });
+
+    Object.values(buckets).forEach(group => {
+      group.forEach((t, gIdx) => {
+        const off = group.length > 1 ? [(gIdx % 2 === 0 ? -0.16 : 0.16), (gIdx < 2 ? -0.16 : 0.16)] : [0, 0];
+        const x = (t.pt.c + off[0]) * s;
+        const y = (t.pt.r + off[1]) * s;
+        const isLegal = t.p === state.turn && legal.has(t.i);
+        const radius = s * (group.length > 1 ? 0.30 : 0.36);
+
+        if (isLegal) {
+          c.beginPath();
+          c.arc(x, y, radius + 4, 0, Math.PI * 2);
+          c.strokeStyle = "#ffffff";
+          c.lineWidth = 2.5;
+          c.stroke();
+        }
+
+        c.beginPath();
+        c.arc(x, y, radius, 0, Math.PI * 2);
+        c.fillStyle = t.p === 1 ? "#ff4d6d" : "#fbbf24";
+        c.fill();
+        c.lineWidth = 2;
+        c.strokeStyle = "#0b0f19";
+        c.stroke();
+
+        c.beginPath();
+        c.arc(x, y, radius * 0.45, 0, Math.PI * 2);
+        c.fillStyle = "rgba(255,255,255,0.45)";
+        c.fill();
+      });
+    });
+  }
+
+  function drawYard(r, col, color) {
+    const s = cellPx;
+    c.fillStyle = color;
+    c.globalAlpha = 0.25;
+    c.fillRect(col * s, r * s, 6 * s, 6 * s);
+    c.globalAlpha = 1;
+    c.strokeStyle = color;
+    c.lineWidth = 2;
+    c.strokeRect(col * s + 1, r * s + 1, 6 * s - 2, 6 * s - 2);
+    c.fillStyle = "#131824";
+    c.fillRect((col + 0.8) * s, (r + 0.8) * s, 4.4 * s, 4.4 * s);
+  }
+
+  function fillCell(r, col, color) {
+    const s = cellPx;
+    c.fillStyle = color;
+    c.fillRect(col * s + 1, r * s + 1, s - 2, s - 2);
+  }
+
+  function drawSlot(r, col, color) {
+    const s = cellPx;
+    c.beginPath();
+    c.arc(col * s, r * s, s * 0.48, 0, Math.PI * 2);
+    c.fillStyle = "rgba(255,255,255,0.06)";
+    c.fill();
+    c.strokeStyle = color;
+    c.lineWidth = 1.5;
+    c.stroke();
+  }
+
+  function updateUi() {
+    document.getElementById("p1Name").textContent = (ctxInfo.playerOneName || "Red").slice(0, 12);
+    document.getElementById("p2Name").textContent = (ctxInfo.playerTwoName || "Gold").slice(0, 12);
+    document.getElementById("p1Home").textContent = state.p1.filter(v => v === 56).length + "/4";
+    document.getElementById("p2Home").textContent = state.p2.filter(v => v === 56).length + "/4";
+
+    p1Badge.classList.toggle("active", state.turn === 1);
+    p2Badge.classList.toggle("active", state.turn === 2);
+
+    diceFace.textContent = state.dice ? String(state.dice) : "🎲";
+    const myTurn = canLocalAct();
+    rollBtn.disabled = !myTurn || state.rolled;
+    rollLabel.textContent = !myTurn
+      ? "Waiting for Partner..."
+      : state.rolled
+      ? "Tap Token to Move"
+      : "Roll Dice (" + (state.turn === 1 ? "Red" : "Gold") + ")";
+    statusBar.textContent = state.msg;
+    draw();
+  }
+
+  window.onRoomGameState = function(boardStr, ctx) {
+    if (ctx) {
+      ctxInfo = ctx;
+    }
+    try {
+      const parsed = JSON.parse(boardStr || "{}");
+      if (parsed && Array.isArray(parsed.p1) && Array.isArray(parsed.p2)) {
+        state = parsed;
+      }
+    } catch (e) {}
+    updateUi();
+  };
+
+  if (window.GPrivateRoomBridge) {
+    try {
+      const initCtx = JSON.parse(window.GPrivateRoomBridge.getContext());
+      window.onRoomGameState(initCtx.board, initCtx);
+    } catch (e) {}
+  }
+  resize();
+})();
+</script>
+</body>
+</html>

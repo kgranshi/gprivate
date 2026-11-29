@@ -107,7 +107,7 @@
     </div>
   </div>
 
-<script>window.GPrivateRoomBridge=window.parent.GPrivateRoomBridge;window.parent.postMessage({type:"GCHAT_GAME_READY"},location.origin);window.addEventListener("message",function(e){if(e.origin!==location.origin||e.data?.type!=="GCHAT_ROOM_GAME_STATE")return;try{window.onRoomGameState(e.data.board,e.data.context)}catch(_){}});</script>
+<script>if(!window.GPrivateRoomBridge&&window.parent!==window)window.GPrivateRoomBridge=window.parent.GPrivateRoomBridge;if(window.parent!==window){window.parent.postMessage({type:"GCHAT_GAME_READY"},location.origin);window.addEventListener("message",function(e){if(e.origin!==location.origin||e.data?.type!=="GCHAT_ROOM_GAME_STATE")return;try{window.onRoomGameState(e.data.board,e.data.context)}catch(_){}});}</script>
 <script>
 (function() {
   const GLYPH = {
