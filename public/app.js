@@ -352,6 +352,24 @@ const state = {
   convUnsubs: [],
 };
 
+function syncNativeVaultCredentials(profile = state.myProfile) {
+  if (
+    profile?.passwordSalt &&
+    profile?.passwordHash &&
+    window.GChatAndroid?.saveLocalVaultCredentials &&
+    window.__GCHAT_NATIVE_BRIDGE_NONCE
+  ) {
+    window.GChatAndroid.saveLocalVaultCredentials(
+      window.__GCHAT_NATIVE_BRIDGE_NONCE,
+      profile.username || "",
+      profile.passwordSalt,
+      profile.passwordHash,
+    );
+  }
+}
+window.GChatNativeBridgeReady = () => syncNativeVaultCredentials();
+
+
 function cleanupAllListeners() {
   if(state.privateRoomSignalUnsub){try{state.privateRoomSignalUnsub()}catch{}state.privateRoomSignalUnsub=null;}
   if(typeof clearPrivateMediaUrls==="function")clearPrivateMediaUrls();
@@ -515,9 +533,7 @@ async function bootstrapDirectory(user) {
     ? "G Chat"
     : (existing?.displayName && existing.displayName.trim()) || user.displayName || "Member";
 
-  if (existing?.passwordSalt && existing?.passwordHash && window.GChatAndroid?.saveLocalVaultCredentials) {
-    window.GChatAndroid.saveLocalVaultCredentials(window.__GCHAT_NATIVE_BRIDGE_NONCE, existing.username || "", existing.passwordSalt, existing.passwordHash);
-  }
+  if (existing?.passwordSalt && existing?.passwordHash) syncNativeVaultCredentials(existing);
 
   const batch = writeBatch(db);
   if (!existingSnap.exists()) {
@@ -653,9 +669,7 @@ $("ob-submit-btn").addEventListener("click", async () => {
         updatedAt: serverTimestamp(),
       });
     });
-    if (window.GChatAndroid?.saveLocalVaultCredentials) {
-      window.GChatAndroid.saveLocalVaultCredentials(window.__GCHAT_NATIVE_BRIDGE_NONCE, cleanUsername, passwordSalt, passwordHash);
-    }
+    syncNativeVaultCredentials({ username: cleanUsername, passwordSalt, passwordHash });
     showToast("Welcome to G Chat!");
   } catch (e) {
     err.textContent = e?.message || "Could not complete setup.";
@@ -672,6 +686,7 @@ function startGlobalListeners(user) {
     onSnapshot(doc(db, CONTRACT.collections.users, uid), (snap) => {
       state.myProfile = snap.exists() ? { id: snap.id, ...snap.data() } : null;
       const p = state.myProfile;
+      syncNativeVaultCredentials(p);
 
       if (p?.banned) {
         $("login-error").textContent = p.banReason || "This account is suspended.";
