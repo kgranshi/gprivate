@@ -2621,6 +2621,7 @@ async function sendCallSignal(pairId, signalType, payload) {
 
 async function beginWebRtc(friendship, callType, isCaller) {
   teardownWebRtc();
+  setCallSpeaker(false);
   state.activeCallPairId = friendship.id;
   state.processedSignalIds.clear();
   const rtcCfg = await getRtcIceConfig();
