@@ -209,7 +209,6 @@ private fun AppContent() {
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
     var nativeGoogleIdToken by remember { mutableStateOf<String?>(null) }
     var initialWebTokenRequestAttempted by remember { mutableStateOf(false) }
-    var forceSecurePrivateMode by remember { mutableStateOf(false) }
 
     // Biometric / Password Auto-Lock state (default 10 min)
     var hasInitializedLock by remember { mutableStateOf(false) }
@@ -257,9 +256,9 @@ private fun AppContent() {
     }
 
     // Dynamic FLAG_SECURE: enforced inside Private Room AND whenever Screen Shield is enabled (default ON)
-    LaunchedEffect(screenShieldEnabled, forceSecurePrivateMode) {
+    LaunchedEffect(screenShieldEnabled) {
         val activity = context.findFragmentActivity() ?: return@LaunchedEffect
-        if (forceSecurePrivateMode || screenShieldEnabled) {
+        if (screenShieldEnabled) {
             activity.window.setFlags(
                 WindowManager.LayoutParams.FLAG_SECURE,
                 WindowManager.LayoutParams.FLAG_SECURE,
@@ -355,8 +354,48 @@ private fun AppContent() {
     }
 
     val user = currentUser
-    if (user == null) {
-        forceSecurePrivateMode = false
+    val activeVaultSalt = localPasswordSalt
+    val activeVaultHash = localPasswordHash
+    val activeVaultUsername = localUsername
+    val shouldRequireLock = user != null &&
+        (autoLockTimeoutPref ?: -1) >= 0 &&
+        !isAppUnlocked
+
+    if (user != null && autoLockTimeoutPref == null) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background),
+        )
+    } else if (shouldRequireLock) {
+        LaunchedEffect(Unit) {
+            launchBiometricUnlock()
+        }
+        BiometricAndPasswordLockScreen(
+            expectedUsername = activeVaultUsername,
+            hasAppPassword = activeVaultHash.isNotBlank(),
+            errorText = lockAuthError,
+            onUnlockBiometric = { launchBiometricUnlock() },
+            onVerifyPassword = { typedUser, typedPass ->
+                val cleanUser = FriendRepository.normalizeUsername(typedUser)
+                val userMatches = activeVaultUsername.isBlank() || cleanUser == activeVaultUsername
+                val passMatches = activeVaultHash.isNotBlank() &&
+                    RoomCrypto.verifyAppPassword(typedPass, activeVaultSalt, activeVaultHash)
+                if (userMatches && passMatches) {
+                    markUnlocked()
+                } else {
+                    lockAuthError = if (!userMatches) {
+                        "Username does not match @$activeVaultUsername."
+                    } else {
+                        "Incorrect app password."
+                    }
+                }
+            },
+            onSignOut = {
+                performSafeSignOut(credentialManager, scope) { nativeGoogleIdToken = null }
+            },
+        )
+    } else {
         GChatWebShell(
             googleIdToken = nativeGoogleIdToken,
             onNativeGoogleSignIn = {
@@ -379,367 +418,9 @@ private fun AppContent() {
                 performSafeSignOut(credentialManager, scope) { nativeGoogleIdToken = null }
             },
         )
-    } else if (autoLockTimeoutPref == null) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background),
-        )
-    } else {
-        val uid = user.uid
-        val email = user.email
-        val displayName = if (AdminRepository.isPrimaryAdminEmail(email)) {
-            "G Chat"
-        } else {
-            user.displayName?.takeIf { it.isNotBlank() }
-                ?: email?.substringBefore("@")?.takeIf { it.isNotBlank() }
-                ?: "Member"
-        }
-
-        key(uid) {
-            val friendViewModel: FriendViewModel = viewModel(
-                key = "friends_$uid",
-                factory = viewModelFactory {
-                    initializer {
-                        val app = checkNotNull(this[APPLICATION_KEY]) {
-                            "APPLICATION_KEY missing from CreationExtras"
-                        }
-                        val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
-                        FriendViewModel(
-                            repository = FriendRepository(db),
-                            adminRepository = AdminRepository(db),
-                            privacyStore = LocalPrivacyStore(app.applicationContext),
-                            webRtcEngine = WebRtcCallEngine(app.applicationContext, uid),
-                            currentUserId = uid,
-                            currentUserName = displayName,
-                            currentUserEmail = email,
-                        )
-                    }
-                }
-            )
-
-            val roomViewModel: RoomViewModel = viewModel(
-                key = "room_$uid",
-                factory = viewModelFactory {
-                    initializer {
-                        val app = checkNotNull(this[APPLICATION_KEY]) {
-                            "APPLICATION_KEY missing from CreationExtras"
-                        }
-                        val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
-                        RoomViewModel(
-                            repository = RoomRepository(db),
-                            adminRepository = AdminRepository(db),
-                            privacyStore = LocalPrivacyStore(app.applicationContext),
-                            musicEngine = AmbientMusicEngine(),
-                            webRtcEngine = WebRtcCallEngine(app.applicationContext, uid),
-                            currentUserId = uid,
-                            currentUserName = displayName,
-                        )
-                    }
-                }
-            )
-
-            val familyViewModel: FamilyViewModel = viewModel(
-                key = "family_$uid",
-                factory = viewModelFactory {
-                    initializer {
-                        val app = checkNotNull(this[APPLICATION_KEY]) {
-                            "APPLICATION_KEY missing from CreationExtras"
-                        }
-                        val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
-                        FamilyViewModel(
-                            repository = FamilyRepository(db),
-                            adminRepository = AdminRepository(db),
-                            musicEngine = AmbientMusicEngine(),
-                            voiceMeshEngine = com.example.media.FamilyVoiceMeshEngine(app.applicationContext, uid),
-                            currentUserId = uid,
-                            currentUserName = displayName,
-                        )
-                    }
-                }
-            )
-
-            DisposableEffect(lifecycleOwner, friendViewModel) {
-                val observer = LifecycleEventObserver { _, event ->
-                    when (event) {
-                        Lifecycle.Event.ON_START -> friendViewModel.setForegroundOnline(true)
-                        Lifecycle.Event.ON_STOP -> friendViewModel.setForegroundOnline(false)
-                        else -> Unit
-                    }
-                }
-                lifecycleOwner.lifecycle.addObserver(observer)
-                onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-            }
-
-            var enteredPrivateRoomId by remember { mutableStateOf<String?>(null) }
-            var showAdminPanel by remember { mutableStateOf(false) }
-            val autoEnterRoomId by friendViewModel.autoEnterRoomId.collectAsStateWithLifecycle()
-            val myProfile by friendViewModel.myProfile.collectAsStateWithLifecycle()
-            val profileResolved by friendViewModel.profileResolved.collectAsStateWithLifecycle()
-            val friendUiState by friendViewModel.uiState.collectAsStateWithLifecycle()
-            val catalogThemes by friendViewModel.catalogThemes.collectAsStateWithLifecycle()
-            val selectedAppThemeId by friendViewModel.selectedAppThemeId.collectAsStateWithLifecycle()
-            val autoLockTimeoutMinutes by friendViewModel.autoLockTimeoutMinutes.collectAsStateWithLifecycle()
-            val privatePresenceMode by friendViewModel.privatePresenceMode.collectAsStateWithLifecycle()
-            val isBusy by friendViewModel.isBusy.collectAsStateWithLifecycle()
-            val actionError by friendViewModel.actionError.collectAsStateWithLifecycle()
-            val availableAppUpdate by friendViewModel.availableAppUpdate.collectAsStateWithLifecycle()
-            val checkingAppUpdate by friendViewModel.checkingAppUpdate.collectAsStateWithLifecycle()
-            val updateCheckMessage by friendViewModel.updateCheckMessage.collectAsStateWithLifecycle()
-            var dismissedUpdateVersion by remember { mutableStateOf<Long?>(null) }
-
-            LaunchedEffect(myProfile?.displayName, myProfile?.avatarBase64, friendViewModel.isAdmin) {
-                val liveName = if (friendViewModel.isAdmin) {
-                    "G Chat"
-                } else {
-                    myProfile?.displayName?.takeIf { it.isNotBlank() } ?: displayName
-                }
-                familyViewModel.updateIdentity(
-                    displayName = liveName,
-                    avatarBase64 = myProfile?.avatarBase64.orEmpty(),
-                )
-                roomViewModel.updateIdentity(displayName = liveName)
-            }
-
-            LaunchedEffect(enteredPrivateRoomId) {
-                forceSecurePrivateMode = enteredPrivateRoomId != null
-                friendViewModel.setInPrivateRoom(enteredPrivateRoomId != null)
-            }
-
-            LaunchedEffect(myProfile?.banned) {
-                if (myProfile?.banned == true) {
-                    enteredPrivateRoomId = null
-                    showAdminPanel = false
-                    roomViewModel.setActiveRoomId(null)
-                    friendViewModel.endActiveWebRtcSession()
-                    friendViewModel.setForegroundOnline(false)
-                }
-            }
-
-            LaunchedEffect(autoEnterRoomId, myProfile?.banned, myProfile?.ageVerified18Plus) {
-                if (myProfile?.banned == true || myProfile?.ageVerified18Plus == false) return@LaunchedEffect
-                autoEnterRoomId?.let { roomId ->
-                    showAdminPanel = false
-                    friendViewModel.endActiveWebRtcSession()
-                    enteredPrivateRoomId = roomId
-                    roomViewModel.setActiveRoomId(roomId)
-                    friendViewModel.consumeAutoEnterRoomId()
-                }
-            }
-
-            val doSignOut: () -> Unit = {
-                friendViewModel.setForegroundOnline(false)
-                friendViewModel.endActiveWebRtcSession()
-                enteredPrivateRoomId = null
-                showAdminPanel = false
-                roomViewModel.setActiveRoomId(null)
-                familyViewModel.openFamilyRoom(null)
-                performSafeSignOut(
-                    credentialManager = credentialManager,
-                    scope = scope,
-                )
-            }
-
-            val ageVerified18Plus = myProfile?.ageVerified18Plus ?: true
-            val safeGlobalCatalogThemes = remember(catalogThemes, ageVerified18Plus) {
-                catalogThemes.filter { it.supportsAge(ageVerified18Plus) }
-            }
-            val resolvedGlobalTheme = remember(selectedAppThemeId, safeGlobalCatalogThemes) {
-                ResolvedRoomTheme.resolve(selectedAppThemeId, safeGlobalCatalogThemes)
-            }
-            val globalPreset = remember(resolvedGlobalTheme.id) {
-                RoomThemePreset.fromId(resolvedGlobalTheme.id)
-            }
-
-            val activeVaultSalt = localPasswordSalt.ifBlank { myProfile?.passwordSalt.orEmpty() }
-            val activeVaultHash = localPasswordHash.ifBlank { myProfile?.passwordHash.orEmpty() }
-            val activeVaultUsername = localUsername.ifBlank { myProfile?.username.orEmpty() }
-            val shouldRequireLock = (autoLockTimeoutPref ?: -1) >= 0 &&
-                !isAppUnlocked &&
-                (activeVaultHash.isNotBlank() || myProfile == null || myProfile?.onboardingCompleted == true)
-
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(Unit) {
-                        awaitPointerEventScope {
-                            while (true) {
-                                awaitPointerEvent(PointerEventPass.Initial)
-                                activityTick++
-                            }
-                        }
-                    }
-            ) {
-                if (enteredPrivateRoomId != null && !shouldRequireLock && myProfile?.banned != true) {
-                    RoomExperienceRoot(
-                        viewModel = roomViewModel,
-                        currentUserId = uid,
-                        ageVerified18Plus = ageVerified18Plus,
-                        onExitedToNormalChat = {
-                            enteredPrivateRoomId = null
-                            roomViewModel.setActiveRoomId(null)
-                            friendViewModel.postStatusBanner(
-                                "Private Room exited & completely cleared for both of you."
-                            )
-                        },
-                        onPartnerExitedRoom = {
-                            enteredPrivateRoomId = null
-                            roomViewModel.setActiveRoomId(null)
-                            friendViewModel.postStatusBanner(
-                                "Your friend exited Private Room — all private data cleared. You are back in Normal Chat."
-                            )
-                        },
-                        onSignOut = doSignOut,
-                    )
-                } else {
-                    GPrivateRoomTheme(preset = globalPreset, resolvedTheme = resolvedGlobalTheme) {
-                        if (shouldRequireLock) {
-                            LaunchedEffect(Unit) {
-                                launchBiometricUnlock()
-                            }
-                            BiometricAndPasswordLockScreen(
-                                expectedUsername = activeVaultUsername,
-                                hasAppPassword = activeVaultHash.isNotBlank(),
-                                errorText = lockAuthError,
-                                onUnlockBiometric = { launchBiometricUnlock() },
-                                onVerifyPassword = { typedUser, typedPass ->
-                                    val cleanUser = FriendRepository.normalizeUsername(typedUser)
-                                    val userMatches = activeVaultUsername.isBlank() || cleanUser == activeVaultUsername
-                                    val passMatches = activeVaultHash.isNotBlank() &&
-                                        RoomCrypto.verifyAppPassword(typedPass, activeVaultSalt, activeVaultHash)
-                                    if (userMatches && passMatches) {
-                                        markUnlocked()
-                                    } else {
-                                        lockAuthError = if (!userMatches) {
-                                            "Username does not match @$activeVaultUsername."
-                                        } else {
-                                            "Incorrect app password."
-                                        }
-                                    }
-                                },
-                                onSignOut = doSignOut,
-                            )
-                        } else if (myProfile?.banned == true) {
-                            BannedAccountScreen(
-                                banReason = myProfile?.banReason.orEmpty(),
-                                onSignOut = doSignOut,
-                            )
-                        } else if (!profileResolved || (myProfile == null && friendUiState is UiState.Loading)) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(resolvedGlobalTheme.background),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                CircularProgressIndicator(color = resolvedGlobalTheme.primary)
-                            }
-                        } else {
-                            GChatWebShell(
-                                googleIdToken = nativeGoogleIdToken,
-                                onNativeGoogleSignIn = {
-                                    onGoogleSignInClicked(
-                                        context = context,
-                                        credentialManager = credentialManager,
-                                        onAuthSuccess = { googleIdToken ->
-                                            initialWebTokenRequestAttempted = true
-                                            nativeGoogleIdToken = googleIdToken
-                                            markUnlocked()
-                                            currentUser = Firebase.auth.currentUser
-                                        },
-                                        onAuthError = { message ->
-                                            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-                                        },
-                                        scope = scope,
-                                    )
-                                },
-                                onNativeSignOut = {
-                                    performSafeSignOut(credentialManager, scope) { nativeGoogleIdToken = null }
-                                },
-                            )
-                        }
-
-                        val pendingUpdate = availableAppUpdate
-                        if (pendingUpdate != null &&
-                            pendingUpdate.hasUpdate &&
-                            pendingUpdate.updateUrl.startsWith("https://") &&
-                            !shouldRequireLock &&
-                            enteredPrivateRoomId == null &&
-                            myProfile?.banned != true &&
-                            (pendingUpdate.forceUpdate || dismissedUpdateVersion != pendingUpdate.latestVersionCode)
-                        ) {
-                            AlertDialog(
-                                onDismissRequest = {
-                                    if (!pendingUpdate.forceUpdate) {
-                                        dismissedUpdateVersion = pendingUpdate.latestVersionCode
-                                    }
-                                },
-                                icon = {
-                                    Icon(
-                                        imageVector = Icons.Filled.SystemUpdate,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                    )
-                                },
-                                title = {
-                                    Text("Update Available (v${pendingUpdate.latestVersionName})")
-                                },
-                                text = {
-                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Text(
-                                            text = "Current: v${BuildConfig.VERSION_NAME} • New: v${pendingUpdate.latestVersionName}",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                        if (pendingUpdate.releaseNotes.isNotBlank()) {
-                                            Text(
-                                                text = pendingUpdate.releaseNotes,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                    }
-                                },
-                                confirmButton = {
-                                    Button(
-                                        onClick = {
-                                            runCatching {
-                                                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(pendingUpdate.updateUrl))
-                                                context.startActivity(intent)
-                                            }.onFailure {
-                                                friendViewModel.postStatusBanner("Could not open update link.")
-                                            }
-                                            if (!pendingUpdate.forceUpdate) {
-                                                dismissedUpdateVersion = pendingUpdate.latestVersionCode
-                                            }
-                                        },
-                                        modifier = Modifier.testTag("in_app_update_now_button"),
-                                    ) {
-                                        Text("Update Now")
-                                    }
-                                },
-                                dismissButton = {
-                                    if (!pendingUpdate.forceUpdate) {
-                                        TextButton(
-                                            onClick = {
-                                                dismissedUpdateVersion = pendingUpdate.latestVersionCode
-                                            },
-                                            modifier = Modifier.testTag("in_app_update_later_button"),
-                                        ) {
-                                            Text("Later")
-                                        }
-                                    }
-                                },
-                            )
-                        }
-                    }
-                }
-            }
-        }
     }
-}
 
-
-private class GChatAndroidBridge(
+}private class GChatAndroidBridge(
     private val signInAction: () -> Unit,
     private val signOutAction: () -> Unit,
 ) {
