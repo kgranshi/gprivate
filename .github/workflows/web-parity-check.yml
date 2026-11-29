@@ -38,6 +38,12 @@ jobs:
           grep -q "exitAndClearPrivateRoom" public/app.js
           grep -q "startWatchTogether" public/app.js
           grep -q "catalog_games" public/app.js
+          grep -q "catalog_themes" public/app.js
+          grep -q "replyCiphertext" public/app.js
+          grep -q "partnerIsTyping" public/app.js
+          grep -q "watch-together-box" public/index.html
+          grep -q "BUILTIN_ROOM_THEMES" public/app.js
+          grep -q "armPrivateRoomRingTimeout" public/app.js
       - name: Verify game bridge hooks
         run: |
           grep -q 'GCHAT_ROOM_GAME_STATE' public/games/ludo.html
