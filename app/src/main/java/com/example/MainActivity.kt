@@ -594,6 +594,9 @@ private fun GChatWebShell(
                         val uri = request.url
                         if (!request.isForMainFrame) return false
                         if (uri.scheme == "https" && uri.host in trustedHosts) return false
+                        if (uri.scheme == "https" || uri.scheme == "mailto") {
+                            runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+                        }
                         return true
                     }
 
