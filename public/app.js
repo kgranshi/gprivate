@@ -289,6 +289,7 @@ const state = {
 
 function cleanupAllListeners() {
   if(state.privateRoomSignalUnsub){try{state.privateRoomSignalUnsub()}catch{}state.privateRoomSignalUnsub=null;}
+  if(typeof clearPrivateMediaUrls==="function")clearPrivateMediaUrls();
   state.unsubs.forEach((u) => { try { u(); } catch {} });
   state.unsubs = [];
   cleanupConvListeners();
@@ -1537,7 +1538,7 @@ $("voice-record-btn").addEventListener("click",async()=>{
   const mime=["audio/mp4","audio/webm;codecs=opus","audio/webm"].find(t=>MediaRecorder.isTypeSupported(t))||"";
   const rec=new MediaRecorder(stream,mime?{mimeType:mime}:undefined);state.voiceRecorder=rec;state.voiceStream=stream;state.voiceChunks=[];
   rec.ondataavailable=e=>{if(e.data.size)state.voiceChunks.push(e.data)};
-  rec.onstop=async()=>{clearTimeout(state.voiceTimer);stream.getTracks().forEach(t=>t.stop());state.voiceStream=null;const blob=new Blob(state.voiceChunks,{type:rec.mimeType||"audio/webm"});const dur=Math.min(15,Math.max(1,Math.ceil(blob.size?Date.now()-state.voiceStartedAt:0)/1000));try{await sendPrivateMediaBytes("VOICE",new Uint8Array(await blob.arrayBuffer()),blob.type,dur);showToast("Encrypted voice note sent.");}catch(err){showToast(err.message||"Voice note failed.");}};
+  rec.onstop=async()=>{clearTimeout(state.voiceTimer);stream.getTracks().forEach(t=>t.stop());state.voiceStream=null;const blob=new Blob(state.voiceChunks,{type:rec.mimeType||"audio/webm"});const dur=Math.min(15,Math.max(1,Math.ceil((Date.now()-state.voiceStartedAt)/1000)));try{await sendPrivateMediaBytes("VOICE",new Uint8Array(await blob.arrayBuffer()),blob.type,dur);showToast("Encrypted voice note sent.");}catch(err){showToast(err.message||"Voice note failed.");}};
   state.voiceStartedAt=Date.now();rec.start();$("voice-record-btn").textContent="■ Stop";
   state.voiceTimer=setTimeout(()=>{if(rec.state==="recording")rec.stop();$("voice-record-btn").textContent="🎙";},15000);
  }catch(err){showToast("Microphone permission is required for voice notes.");}
