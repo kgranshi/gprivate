@@ -532,6 +532,13 @@ private fun GChatWebShell(
 ) {
     val context = LocalContext.current
     val activity = context.findFragmentActivity()
+    val trustedWebHosts = remember(BuildConfig.GCHAT_WEB_APP_URL) {
+        setOfNotNull(
+            Uri.parse(BuildConfig.GCHAT_WEB_APP_URL).host?.lowercase(),
+            "gchat-eli.pages.dev",
+            "web-apk-parity.gchat-eli.pages.dev",
+        )
+    }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var pageReady by remember { mutableStateOf(false) }
     val bridgeNonce = remember { UUID.randomUUID().toString() }
@@ -587,14 +594,10 @@ private fun GChatWebShell(
                 addJavascriptInterface(bridge, "GChatAndroid")
                 var nativeTokenInjected = false
                 webViewClient = object : WebViewClient() {
-                    private val trustedHosts = setOf(
-                        "web-apk-parity.gchat-eli.pages.dev",
-                        "gchat-eli.pages.dev",
-                    )
                     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                         val uri = request.url
                         if (!request.isForMainFrame) return false
-                        if (uri.scheme == "https" && uri.host in trustedHosts) return false
+                        if (uri.scheme == "https" && uri.host?.lowercase() in trustedWebHosts) return false
                         if (uri.scheme == "https" || uri.scheme == "mailto") {
                             runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
                         }
@@ -608,7 +611,7 @@ private fun GChatWebShell(
 
                     override fun onPageFinished(view: WebView, pageUrl: String) {
                         super.onPageFinished(view, pageUrl)
-                        if (Uri.parse(pageUrl).host in trustedHosts) {
+                        if (Uri.parse(pageUrl).host?.lowercase() in trustedWebHosts) {
                             val nonceLiteral = JSONObject.quote(bridgeNonce)
                             view.evaluateJavascript(
                                 "window.__GCHAT_NATIVE_BRIDGE_NONCE=$nonceLiteral; window.GChatNativeBridgeReady && window.GChatNativeBridgeReady();",
@@ -630,8 +633,9 @@ private fun GChatWebShell(
                     }
 
                     override fun onPermissionRequest(request: PermissionRequest) {
-                        val host = request.origin.host
-                        if (host !in setOf("web-apk-parity.gchat-eli.pages.dev", "gchat-eli.pages.dev")) {
+                        val origin = request.origin
+                        val host = origin.host?.lowercase()
+                        if (origin.scheme != "https" || host !in trustedWebHosts) {
                             request.deny()
                             return
                         }
