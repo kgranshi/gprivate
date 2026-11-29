@@ -12,6 +12,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
 import com.example.data.CatalogTheme
+import com.example.shared.GChatLayoutTokens
 
 data class ResolvedRoomTheme(
     val id: String,
@@ -183,10 +184,10 @@ val LocalResolvedRoomTheme = staticCompositionLocalOf {
 }
 
 private val AppShapes = Shapes(
-    small = RoundedCornerShape(12.dp),
-    medium = RoundedCornerShape(18.dp),
-    large = RoundedCornerShape(24.dp),
-    extraLarge = RoundedCornerShape(28.dp),
+    small = RoundedCornerShape(GChatLayoutTokens.ShapeSmallDp),
+    medium = RoundedCornerShape(GChatLayoutTokens.ShapeMediumDp),
+    large = RoundedCornerShape(GChatLayoutTokens.ShapeLargeDp),
+    extraLarge = RoundedCornerShape(GChatLayoutTokens.ShapeExtraLargeDp),
 )
 
 @Composable

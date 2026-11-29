@@ -7,6 +7,7 @@
   <meta name="theme-color" content="#0B0D14" />
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" type="image/png" href="./assets/aistudio/hero_banner.png" />
+  <link rel="stylesheet" href="./design-tokens.css" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
@@ -58,6 +59,14 @@
       <label>
         <span class="muted">Unique @username</span>
         <input id="ob-username" class="input" maxlength="24" placeholder="e.g. aarav_12" />
+      </label>
+      <label>
+        <span class="muted">App Password (minimum 4 characters)</span>
+        <input id="ob-password" class="input" type="password" minlength="4" autocomplete="new-password" placeholder="Create an app password" />
+      </label>
+      <label>
+        <span class="muted">Confirm App Password</span>
+        <input id="ob-confirm-password" class="input" type="password" minlength="4" autocomplete="new-password" placeholder="Repeat app password" />
       </label>
       <label style="display:flex;align-items:center;gap:8px;font-size:0.9rem;">
         <input id="ob-age-confirm" type="checkbox" checked />
@@ -172,6 +181,7 @@
             </div>
             <div style="display:flex;gap:8px;">
               <button id="inline-mute-btn" class="btn btn-secondary btn-sm">Mute</button>
+              <button id="inline-speaker-btn" class="btn btn-secondary btn-sm hidden">Speaker</button>
               <button id="inline-expand-btn" class="btn btn-primary btn-sm hidden">Full Screen</button>
               <button id="inline-end-btn" class="btn btn-danger btn-sm">End</button>
             </div>
@@ -180,18 +190,40 @@
           <!-- Sub-view: Messages -->
           <div id="subview-chat" style="display:flex;flex-direction:column;flex:1;min-height:0;">
             <div id="chat-messages" class="chat-scroll"></div>
+            <div id="reply-preview-box" class="reply-preview-box hidden"><span id="reply-preview-text"></span><button id="reply-cancel-btn" type="button" class="reaction-btn">✕</button></div>
             <form id="chat-composer" class="composer">
               <label class="icon-btn" title="Send Photo" style="cursor:pointer;">
                 <span>&#128247;</span>
                 <input id="chat-photo-input" type="file" accept="image/*" class="hidden" />
               </label>
               <input id="chat-text-input" class="input" placeholder="Write a message..." autocomplete="off" />
+              <label class="icon-btn" title="Send video" style="cursor:pointer;">🎬<input id="chat-video-input" type="file" accept="video/*" class="hidden" /></label>
+              <button id="voice-record-btn" type="button" class="btn btn-secondary btn-sm">🎙</button>
               <button type="submit" class="btn btn-primary btn-sm">Send</button>
             </form>
           </div>
 
           <!-- Sub-view: Synced Music -->
           <div id="subview-music" class="panel-pad hidden">
+            <div id="watch-together-box" class="card">
+              <strong>Watch Together (YouTube)</strong>
+              <div id="watch-start-row" class="watch-start-row">
+                <input id="watch-url-input" class="input" placeholder="Paste YouTube link or video ID" />
+                <input id="watch-title-input" class="input" placeholder="Video title (optional)" />
+                <button id="watch-start-btn" class="btn btn-primary btn-sm">Start Together</button>
+              </div>
+              <div id="watch-active-box" class="hidden">
+                <strong id="watch-video-title">YouTube Together</strong>
+                <div id="youtube-player" class="youtube-player"></div>
+                <div class="card-row">
+                  <button id="watch-play-pause-btn" class="btn btn-primary btn-sm">Play / Pause</button>
+                  <button id="watch-back-btn" class="btn btn-secondary btn-sm">−10s</button>
+                  <button id="watch-forward-btn" class="btn btn-secondary btn-sm">+10s</button>
+                  <button id="watch-stop-btn" class="btn btn-danger btn-sm">Stop</button>
+                </div>
+              </div>
+            </div>
+            <div id="shared-music-box">
             <div class="card">
               <div class="card-row">
                 <div>
@@ -203,6 +235,7 @@
               <audio id="room-audio-player" controls style="width:100%;margin-top:8px;"></audio>
             </div>
             <div id="music-tracks-list" style="display:flex;flex-direction:column;gap:8px;"></div>
+            </div>
           </div>
 
           <!-- Sub-view: Games -->
@@ -212,6 +245,7 @@
               <p class="muted">Games played in G Chat keep everyone in the room synced cleanly. Audio music does not bleed into voice mic.</p>
             </div>
             <div id="games-list-box" style="display:flex;flex-direction:column;gap:8px;"></div>
+            <div id="web-game-stage" class="web-game-stage hidden"><div class="card-row"><strong>Live Game Board</strong><span class="muted">Synced room game</span></div><iframe id="web-game-frame" title="G Chat multiplayer game" allow="fullscreen"></iframe></div>
           </div>
         </div>
       </main>
@@ -251,6 +285,7 @@
     <div class="call-bottom-area">
       <div class="call-controls-pill">
         <button id="fs-mute-btn" class="icon-btn" title="Mute Mic">&#127908;</button>
+        <button id="fs-speaker-btn" class="icon-btn hidden" title="Speaker">&#128264;</button>
         <button id="fs-cam-btn" class="icon-btn" title="Toggle Camera">&#127909;</button>
         <button id="fs-end-btn" class="btn btn-danger">End Call</button>
       </div>

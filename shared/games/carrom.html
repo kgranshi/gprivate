@@ -1,0 +1,541 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>Carrom Board</title>
+<style>
+  :root {
+    --bg: #0d1018;
+    --panel: #161b28;
+    --border: #2a3248;
+    --text: #f4f6fb;
+    --muted: #9aa4bf;
+  }
+  * { box-sizing: border-box; user-select: none; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+    background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+  }
+  .hud {
+    width: 100%; max-width: 440px; padding: 6px 12px 2px;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .pill {
+    display: flex; align-items: center; gap: 6px; padding: 5px 10px;
+    border-radius: 12px; background: var(--panel); border: 1px solid var(--border);
+    font-size: 12px; font-weight: 700;
+  }
+  .pill.active { border-color: #38bdf8; box-shadow: 0 0 12px rgba(56,189,248,0.3); }
+  .coin-dot { width: 11px; height: 11px; border-radius: 50%; display: inline-block; }
+  .msg { font-size: 12px; color: #bae6fd; text-align: center; padding: 2px 10px; min-height: 18px; }
+  .wrap {
+    flex: 1; width: 100%; display: flex; align-items: center; justify-content: center;
+    padding: 4px 8px; min-height: 0;
+  }
+  canvas {
+    border-radius: 18px;
+    box-shadow: 0 12px 30px rgba(0,0,0,0.55);
+    touch-action: none;
+  }
+  .slider-box {
+    width: 100%; max-width: 380px; padding: 6px 16px 12px;
+    display: flex; align-items: center; gap: 10px;
+  }
+  .slider-label { font-size: 11px; color: var(--muted); white-space: nowrap; }
+  input[type=range] {
+    flex: 1; accent-color: #38bdf8; height: 28px;
+  }
+</style>
+</head>
+<body>
+  <div class="hud">
+    <div id="p1Pill" class="pill"><span class="coin-dot" style="background:#f8fafc"></span><span id="p1Txt">White: 9</span></div>
+    <div id="queenBadge" class="pill"><span class="coin-dot" style="background:#ef4444"></span><span id="qTxt">Queen</span></div>
+    <div id="p2Pill" class="pill"><span class="coin-dot" style="background:#1e293b;border:1px solid #94a3b8"></span><span id="p2Txt">Black: 9</span></div>
+  </div>
+  <div id="msgBar" class="msg">Drag striker back to shoot!</div>
+  <div class="wrap"><canvas id="board"></canvas></div>
+  <div class="slider-box">
+    <span class="slider-label">Position Striker</span>
+    <input id="strikerSlider" type="range" min="86" max="314" value="200" step="1" />
+  </div>
+
+<script>if(!window.GPrivateRoomBridge&&window.parent!==window)window.GPrivateRoomBridge=window.parent.GPrivateRoomBridge;if(window.parent!==window){window.parent.postMessage({type:"GCHAT_GAME_READY"},location.origin);window.addEventListener("message",function(e){if(e.origin!==location.origin||e.data?.type!=="GCHAT_ROOM_GAME_STATE")return;try{window.onRoomGameState(e.data.board,e.data.context)}catch(_){}});}</script>
+<script>
+(function() {
+  const SIZE = 400;
+  const WALL = 28;
+  const POCKET_R = 17;
+  const COIN_R = 10.5;
+  const STRIKER_R = 14;
+  const POCKETS = [
+    [WALL + 10, WALL + 10],
+    [SIZE - WALL - 10, WALL + 10],
+    [WALL + 10, SIZE - WALL - 10],
+    [SIZE - WALL - 10, SIZE - WALL - 10]
+  ];
+
+  function createInitialPieces() {
+    const cx = 200, cy = 200;
+    const pieces = [{ x: cx, y: cy, vx: 0, vy: 0, t: "q", pocketed: false }]; // queen
+    const d1 = COIN_R * 2.08;
+    for (let i = 0; i < 6; i++) {
+      const a = (i * Math.PI) / 3;
+      pieces.push({
+        x: +(cx + Math.cos(a) * d1).toFixed(1),
+        y: +(cy + Math.sin(a) * d1).toFixed(1),
+        vx: 0, vy: 0,
+        t: i % 2 === 0 ? "w" : "b",
+        pocketed: false
+      });
+    }
+    const d2 = COIN_R * 4.12;
+    for (let i = 0; i < 12; i++) {
+      const a = (i * Math.PI) / 6;
+      const r = i % 2 === 0 ? d2 : d2 * 0.87;
+      pieces.push({
+        x: +(cx + Math.cos(a) * r).toFixed(1),
+        y: +(cy + Math.sin(a) * r).toFixed(1),
+        vx: 0, vy: 0,
+        t: i % 2 === 0 ? "w" : "b",
+        pocketed: false
+      });
+    }
+    return pieces;
+  }
+
+  let ctxInfo = { isPlayerOne: true, isSolo: true, gameStatus: "ACTIVE", playerOneName: "White", playerTwoName: "Black" };
+  let state = {
+    pieces: createInitialPieces(),
+    turn: 1, // 1 = White, 2 = Black
+    queenCoveredBy: 0,
+    queenPendingBy: 0,
+    msg: "White's turn — position & pull back striker!"
+  };
+
+  const canvas = document.getElementById("board");
+  const c = canvas.getContext("2d");
+  const slider = document.getElementById("strikerSlider");
+  let pxScale = 1;
+  let animating = false;
+  let aiming = false;
+  let aimStart = null;
+  let aimCurr = null;
+  let striker = { x: 200, y: 325, vx: 0, vy: 0, pocketed: false };
+  let shotStats = { white: 0, black: 0, queen: false, foul: false };
+
+  function baselineY(turnPlayer) {
+    return turnPlayer === 1 ? 325 : 75;
+  }
+
+  function resetStrikerForTurn() {
+    striker = { x: Number(slider.value) || 200, y: baselineY(state.turn), vx: 0, vy: 0, pocketed: false };
+    nudgeStrikerFree();
+  }
+
+  function nudgeStrikerFree() {
+    const y = baselineY(state.turn);
+    striker.y = y;
+    const targetX = Number(slider.value) || 200;
+    striker.x = targetX;
+    for (let offset = 0; offset <= 115; offset += 6) {
+      for (const dir of [1, -1]) {
+        const cand = targetX + offset * dir;
+        if (cand < 84 || cand > 316) continue;
+        const collides = state.pieces.some(p => !p.pocketed && Math.hypot(p.x - cand, p.y - y) < COIN_R + STRIKER_R + 1.5);
+        if (!collides) {
+          striker.x = cand;
+          return;
+        }
+      }
+    }
+  }
+
+  function resize() {
+    const wrap = canvas.parentElement;
+    const size = Math.max(220, Math.min(wrap.clientWidth - 8, wrap.clientHeight - 8, 410));
+    const dpr = window.devicePixelRatio || 1;
+    canvas.style.width = size + "px";
+    canvas.style.height = size + "px";
+    canvas.width = Math.floor(size * dpr);
+    canvas.height = Math.floor(size * dpr);
+    pxScale = size / SIZE;
+    c.setTransform(dpr * pxScale, 0, 0, dpr * pxScale, 0, 0);
+    draw();
+  }
+  window.addEventListener("resize", resize);
+
+  function canLocalAct() {
+    if (ctxInfo.gameStatus !== "ACTIVE" || animating) return false;
+    if (ctxInfo.isSolo) return true;
+    return state.turn === (ctxInfo.isPlayerOne ? 1 : 2);
+  }
+
+  slider.addEventListener("input", () => {
+    if (!canLocalAct()) return;
+    striker.x = Number(slider.value);
+    striker.y = baselineY(state.turn);
+    draw();
+  });
+
+  function pointerToBoard(ev) {
+    const rect = canvas.getBoundingClientRect();
+    const touch = ev.touches ? ev.touches[0] : ev;
+    return {
+      x: ((touch.clientX - rect.left) / rect.width) * SIZE,
+      y: ((touch.clientY - rect.top) / rect.height) * SIZE
+    };
+  }
+
+  function onDown(ev) {
+    if (!canLocalAct()) return;
+    const pt = pointerToBoard(ev);
+    if (Math.hypot(pt.x - striker.x, pt.y - striker.y) <= STRIKER_R + 22) {
+      aiming = true;
+      aimStart = { x: striker.x, y: striker.y };
+      aimCurr = pt;
+      ev.preventDefault();
+      draw();
+    }
+  }
+
+  function onMove(ev) {
+    if (!aiming) return;
+    aimCurr = pointerToBoard(ev);
+    ev.preventDefault();
+    draw();
+  }
+
+  function onUp(ev) {
+    if (!aiming) return;
+    aiming = false;
+    const dx = aimStart.x - aimCurr.x;
+    const dy = aimStart.y - aimCurr.y;
+    const dist = Math.hypot(dx, dy);
+    if (dist > 10) {
+      const power = Math.min(dist, 95) * 0.23;
+      const nx = dx / dist;
+      const ny = dy / dist;
+      striker.vx = nx * power;
+      striker.vy = ny * power;
+      striker.pocketed = false;
+      shotStats = { white: 0, black: 0, queen: false, foul: false };
+      animating = true;
+      slider.disabled = true;
+      requestAnimationFrame(stepPhysics);
+    } else {
+      draw();
+    }
+  }
+
+  canvas.addEventListener("touchstart", onDown, { passive: false });
+  canvas.addEventListener("touchmove", onMove, { passive: false });
+  canvas.addEventListener("touchend", onUp);
+  canvas.addEventListener("mousedown", onDown);
+  window.addEventListener("mousemove", onMove);
+  window.addEventListener("mouseup", onUp);
+
+  function stepPhysics() {
+    const active = state.pieces.filter(p => !p.pocketed);
+    const bodies = striker.pocketed ? active : [...active, striker];
+
+    for (let sub = 0; sub < 2; sub++) {
+      for (const b of bodies) {
+        b.x += b.vx * 0.5;
+        b.y += b.vy * 0.5;
+        const r = b === striker ? STRIKER_R : COIN_R;
+        if (b.x - r < WALL) { b.x = WALL + r; b.vx = Math.abs(b.vx) * 0.85; }
+        if (b.x + r > SIZE - WALL) { b.x = SIZE - WALL - r; b.vx = -Math.abs(b.vx) * 0.85; }
+        if (b.y - r < WALL) { b.y = WALL + r; b.vy = Math.abs(b.vy) * 0.85; }
+        if (b.y + r > SIZE - WALL) { b.y = SIZE - WALL - r; b.vy = -Math.abs(b.vy) * 0.85; }
+      }
+
+      for (let i = 0; i < bodies.length; i++) {
+        for (let j = i + 1; j < bodies.length; j++) {
+          const a = bodies[i], b = bodies[j];
+          const ra = a === striker ? STRIKER_R : COIN_R;
+          const rb = b === striker ? STRIKER_R : COIN_R;
+          const minDist = ra + rb;
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const dist = Math.hypot(dx, dy);
+          if (dist > 0 && dist < minDist) {
+            const nx = dx / dist;
+            const ny = dy / dist;
+            const overlap = (minDist - dist) * 0.5;
+            a.x -= nx * overlap; a.y -= ny * overlap;
+            b.x += nx * overlap; b.y += ny * overlap;
+
+            const ma = a === striker ? 2.1 : 1.0;
+            const mb = b === striker ? 2.1 : 1.0;
+            const rvx = b.vx - a.vx;
+            const rvy = b.vy - a.vy;
+            const velAlongNormal = rvx * nx + rvy * ny;
+            if (velAlongNormal < 0) {
+              const e = 0.90;
+              const jImp = (-(1 + e) * velAlongNormal) / (1 / ma + 1 / mb);
+              a.vx -= (jImp / ma) * nx;
+              a.vy -= (jImp / ma) * ny;
+              b.vx += (jImp / mb) * nx;
+              b.vy += (jImp / mb) * ny;
+            }
+          }
+        }
+      }
+
+      for (const b of bodies) {
+        if (b.pocketed) continue;
+        for (const [px, py] of POCKETS) {
+          if (Math.hypot(b.x - px, b.y - py) < POCKET_R) {
+            b.pocketed = true;
+            b.vx = 0; b.vy = 0;
+            if (b === striker) {
+              shotStats.foul = true;
+            } else if (b.t === "w") {
+              shotStats.white++;
+            } else if (b.t === "b") {
+              shotStats.black++;
+            } else if (b.t === "q") {
+              shotStats.queen = true;
+            }
+          }
+        }
+      }
+    }
+
+    let moving = false;
+    for (const b of bodies) {
+      b.vx *= 0.982;
+      b.vy *= 0.982;
+      if (Math.hypot(b.vx, b.vy) < 0.08) {
+        b.vx = 0; b.vy = 0;
+      } else {
+        moving = true;
+      }
+    }
+
+    draw();
+    if (moving) {
+      requestAnimationFrame(stepPhysics);
+    } else {
+      finishShot();
+    }
+  }
+
+  function finishShot() {
+    animating = false;
+    slider.disabled = false;
+    const cur = state.turn;
+    const myColor = cur === 1 ? "w" : "b";
+    const myPocketed = cur === 1 ? shotStats.white : shotStats.black;
+    let keepTurn = false;
+    let msg = "";
+
+    // Round coordinates for compact sync
+    state.pieces.forEach(p => { p.x = +p.x.toFixed(1); p.y = +p.y.toFixed(1); p.vx = 0; p.vy = 0; });
+
+    if (shotStats.foul) {
+      // Return 1 pocketed coin if available
+      const ret = state.pieces.find(p => p.pocketed && p.t === myColor);
+      if (ret) { ret.pocketed = false; ret.x = 200; ret.y = 200; }
+      if (shotStats.queen || state.queenPendingBy === cur) {
+        const q = state.pieces.find(p => p.t === "q");
+        if (q) { q.pocketed = false; q.x = 200; q.y = 200; }
+        state.queenPendingBy = 0;
+      }
+      state.turn = cur === 1 ? 2 : 1;
+      msg = "Striker foul! Turn passes to " + (state.turn === 1 ? "White" : "Black");
+    } else {
+      if (shotStats.queen) {
+        if (myPocketed > 0) {
+          state.queenCoveredBy = cur;
+          state.queenPendingBy = 0;
+          keepTurn = true;
+          msg = (cur === 1 ? "White" : "Black") + " pocketed & covered the Queen!";
+        } else {
+          state.queenPendingBy = cur;
+          keepTurn = true;
+          msg = "Queen pocketed! Pocket your coin now to cover it.";
+        }
+      } else if (state.queenPendingBy === cur) {
+        if (myPocketed > 0) {
+          state.queenCoveredBy = cur;
+          state.queenPendingBy = 0;
+          keepTurn = true;
+          msg = "Queen covered! Shoot again.";
+        } else {
+          const q = state.pieces.find(p => p.t === "q");
+          if (q) { q.pocketed = false; q.x = 200; q.y = 200; }
+          state.queenPendingBy = 0;
+          state.turn = cur === 1 ? 2 : 1;
+          msg = "Queen not covered — returned to center!";
+        }
+      } else if (myPocketed > 0) {
+        keepTurn = true;
+        msg = (cur === 1 ? "White" : "Black") + " scored! Shoot again.";
+      } else {
+        state.turn = cur === 1 ? 2 : 1;
+        msg = (state.turn === 1 ? "White" : "Black") + "'s turn!";
+      }
+    }
+
+    const wLeft = state.pieces.filter(p => p.t === "w" && !p.pocketed).length;
+    const bLeft = state.pieces.filter(p => p.t === "b" && !p.pocketed).length;
+    let winRes = null;
+    if (wLeft === 0 && state.queenPendingBy === 0) {
+      winRes = "P1";
+      msg = (ctxInfo.playerOneName || "White") + " cleared all White coins and wins!";
+    } else if (bLeft === 0 && state.queenPendingBy === 0) {
+      winRes = "P2";
+      msg = (ctxInfo.playerTwoName || "Black") + " cleared all Black coins and wins!";
+    }
+
+    state.msg = msg;
+    resetStrikerForTurn();
+
+    const nextTurnToken = ctxInfo.isSolo
+      ? "ME"
+      : (state.turn === (ctxInfo.isPlayerOne ? 1 : 2) ? "ME" : "PARTNER");
+    if (window.GPrivateRoomBridge) {
+      window.GPrivateRoomBridge.sendState(JSON.stringify(state), nextTurnToken);
+      if (winRes) window.GPrivateRoomBridge.reportWin(winRes);
+    }
+    updateUi();
+  }
+
+  function draw() {
+    // Wooden outer frame
+    c.fillStyle = "#451a03";
+    c.fillRect(0, 0, SIZE, SIZE);
+    c.strokeStyle = "#78350f";
+    c.lineWidth = 6;
+    c.strokeRect(3, 3, SIZE - 6, SIZE - 6);
+
+    // Cream playable wood surface
+    c.fillStyle = "#f5deb3";
+    c.fillRect(WALL, WALL, SIZE - WALL * 2, SIZE - WALL * 2);
+
+    // Center artwork
+    c.strokeStyle = "#b91c1c";
+    c.lineWidth = 1.5;
+    c.beginPath(); c.arc(200, 200, 56, 0, Math.PI * 2); c.stroke();
+    c.beginPath(); c.arc(200, 200, 14, 0, Math.PI * 2); c.stroke();
+
+    // Baselines (top & bottom)
+    [75, 325].forEach(y => {
+      c.strokeStyle = "#7f1d1d";
+      c.lineWidth = 1.6;
+      c.beginPath(); c.moveTo(86, y - 9); c.lineTo(314, y - 9); c.stroke();
+      c.beginPath(); c.moveTo(86, y + 9); c.lineTo(314, y + 9); c.stroke();
+      [86, 314].forEach(x => {
+        c.beginPath(); c.arc(x, y, 9, 0, Math.PI * 2);
+        c.fillStyle = "#dc2626"; c.fill();
+      });
+    });
+
+    // Diagonal foul lines
+    c.strokeStyle = "rgba(127, 29, 29, 0.35)";
+    c.lineWidth = 1.2;
+    [[55,55,140,140],[345,55,260,140],[55,345,140,260],[345,345,260,260]].forEach(([x1,y1,x2,y2]) => {
+      c.beginPath(); c.moveTo(x1,y1); c.lineTo(x2,y2); c.stroke();
+    });
+
+    // 4 Corner pockets
+    POCKETS.forEach(([px, py]) => {
+      c.beginPath(); c.arc(px, py, POCKET_R, 0, Math.PI * 2);
+      c.fillStyle = "#111827"; c.fill();
+      c.strokeStyle = "#78350f"; c.lineWidth = 2; c.stroke();
+    });
+
+    // Coins
+    state.pieces.forEach(p => {
+      if (p.pocketed) return;
+      c.beginPath(); c.arc(p.x, p.y, COIN_R, 0, Math.PI * 2);
+      c.fillStyle = p.t === "q" ? "#dc2626" : p.t === "w" ? "#f8fafc" : "#1e293b";
+      c.fill();
+      c.lineWidth = 1.6;
+      c.strokeStyle = p.t === "w" ? "#94a3b8" : "#020617";
+      c.stroke();
+      c.beginPath(); c.arc(p.x, p.y, COIN_R * 0.55, 0, Math.PI * 2);
+      c.strokeStyle = "rgba(255,255,255,0.28)"; c.lineWidth = 1; c.stroke();
+    });
+
+    // Striker + Aim guide
+    if (!striker.pocketed && (canLocalAct() || animating)) {
+      if (aiming && aimStart && aimCurr) {
+        const dx = aimStart.x - aimCurr.x;
+        const dy = aimStart.y - aimCurr.y;
+        const dist = Math.min(Math.hypot(dx, dy), 95);
+        if (dist > 10) {
+          const nx = dx / Math.hypot(dx, dy);
+          const ny = dy / Math.hypot(dx, dy);
+          c.save();
+          c.setLineDash([5, 5]);
+          c.strokeStyle = "#0284c7";
+          c.lineWidth = 2.5;
+          c.beginPath();
+          c.moveTo(striker.x, striker.y);
+          c.lineTo(striker.x + nx * (dist * 1.9), striker.y + ny * (dist * 1.9));
+          c.stroke();
+          c.restore();
+
+          c.beginPath();
+          c.arc(striker.x, striker.y, STRIKER_R + dist * 0.35, 0, Math.PI * 2);
+          c.strokeStyle = "rgba(2, 132, 199, 0.4)";
+          c.lineWidth = 2;
+          c.stroke();
+        }
+      }
+
+      c.beginPath(); c.arc(striker.x, striker.y, STRIKER_R, 0, Math.PI * 2);
+      c.fillStyle = "#38bdf8"; c.fill();
+      c.strokeStyle = "#0c4a6e"; c.lineWidth = 2.5; c.stroke();
+      c.beginPath(); c.arc(striker.x, striker.y, STRIKER_R * 0.45, 0, Math.PI * 2);
+      c.fillStyle = "#e0f2fe"; c.fill();
+    }
+  }
+
+  function updateUi() {
+    const wLeft = state.pieces.filter(p => p.t === "w" && !p.pocketed).length;
+    const bLeft = state.pieces.filter(p => p.t === "b" && !p.pocketed).length;
+    document.getElementById("p1Txt").textContent = "White: " + wLeft;
+    document.getElementById("p2Txt").textContent = "Black: " + bLeft;
+    document.getElementById("qTxt").textContent =
+      state.queenCoveredBy === 1 ? "Queen: P1" :
+      state.queenCoveredBy === 2 ? "Queen: P2" :
+      state.queenPendingBy ? "Cover!" : "Queen";
+    document.getElementById("p1Pill").classList.toggle("active", state.turn === 1);
+    document.getElementById("p2Pill").classList.toggle("active", state.turn === 2);
+    document.getElementById("msgBar").textContent = state.msg;
+    slider.disabled = !canLocalAct();
+    draw();
+  }
+
+  window.onRoomGameState = function(boardStr, ctx) {
+    if (ctx) ctxInfo = ctx;
+    if (animating) return;
+    try {
+      const parsed = JSON.parse(boardStr || "{}");
+      if (parsed && Array.isArray(parsed.pieces) && parsed.pieces.length === 19) {
+        state = parsed;
+      }
+    } catch (e) {}
+    resetStrikerForTurn();
+    updateUi();
+  };
+
+  if (window.GPrivateRoomBridge) {
+    try {
+      const initCtx = JSON.parse(window.GPrivateRoomBridge.getContext());
+      window.onRoomGameState(initCtx.board, initCtx);
+    } catch (e) {}
+  }
+  resetStrikerForTurn();
+  resize();
+})();
+</script>
+</body>
+</html>

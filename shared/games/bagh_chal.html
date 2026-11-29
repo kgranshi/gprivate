@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><title>Bagh-Chal</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#101827;color:#f8fafc;font:16px system-ui;display:flex;flex-direction:column;align-items:center;padding:12px;gap:10px}.top{width:min(94vw,560px);display:flex;justify-content:space-between;align-items:center;gap:8px}.pill{background:#26364d;padding:8px 12px;border-radius:20px;font-size:13px}.board{width:min(94vw,560px);aspect-ratio:1;background:#d7b77b;border-radius:14px;touch-action:manipulation;box-shadow:0 12px 30px #0006}svg{width:100%;height:100%}.line{stroke:#503a25;stroke-width:2}.node{fill:#fff0c8;stroke:#503a25;stroke-width:2;cursor:pointer}.tiger{fill:#ef8b24;stroke:#5a2608;stroke-width:3}.goat{fill:#f8fafc;stroke:#334155;stroke-width:3}.selected{stroke:#22d3ee;stroke-width:6}.actions{width:min(94vw,560px);display:flex;gap:8px}.actions button{flex:1;padding:12px;border:0;border-radius:10px;background:#334155;color:white;font-weight:700}.hint{width:min(94vw,560px);font-size:13px;color:#cbd5e1;text-align:center}
+</style></head><body>
+<div class="top"><b>🐅 Bagh-Chal</b><span id="turn" class="pill">Loading…</span></div>
+<div class="board"><svg id="svg" viewBox="0 0 500 500" aria-label="Bagh Chal board"></svg></div>
+<div class="actions"><button id="reset">New game</button><button id="help">Rules</button></div><div id="hint" class="hint">Tigers are Player 1; goats are Player 2.</div>
+<script>
+if(!window.GPrivateRoomBridge&&window.parent!==window)window.GPrivateRoomBridge=window.parent.GPrivateRoomBridge;
+if(window.parent!==window){
+  window.parent.postMessage({type:"GCHAT_GAME_READY"},location.origin);
+  window.addEventListener("message",function(e){
+    if(e.origin!==location.origin||e.data?.type!=="GCHAT_ROOM_GAME_STATE")return;
+    try{window.onRoomGameState(e.data.board,e.data.context)}catch(_){}
+  });
+}
+(()=>{const svg=document.getElementById('svg'),turn=document.getElementById('turn'),hint=document.getElementById('hint');let ctx={};let s={goatsPlaced:0,goatsCaptured:0,tigers:[0,4,20,24],goats:[],turn:'TIGER'};
+const xy=i=>({x:50+(i%5)*100,y:50+Math.floor(i/5)*100}),edges=[];for(let r=0;r<5;r++)for(let c=0;c<5;c++){let a=r*5+c;if(c<4)edges.push([a,a+1]);if(r<4)edges.push([a,a+5]);if(r<4&&c<4)edges.push([a,a+6]);if(r<4&&c>0)edges.push([a,a+4]);}
+let selected=null;const adjacent=i=>edges.filter(e=>e.includes(i)).map(e=>e[0]===i?e[1]:e[0]);
+function occupied(i){return s.tigers.includes(i)||s.goats.includes(i)}
+function canTigerMove(from,to){if(!adjacent(from).includes(to))return false;if(!occupied(to))return true;if(s.goats.includes(to)){let jump=to+(to-from);return jump>=0&&jump<25&&Math.abs((jump%5)-(to%5))<=2&&!occupied(jump)&&adjacent(to).includes(jump)}return false}
+function legalGoat(to){return !occupied(to)&&(s.goatsPlaced<20||s.goats.some(()=>false)||true)}
+function render(){svg.innerHTML='';edges.forEach(([a,b])=>{let p=xy(a),q=xy(b);let l=document.createElementNS('http://www.w3.org/2000/svg','line');l.setAttribute('x1',p.x);l.setAttribute('y1',p.y);l.setAttribute('x2',q.x);l.setAttribute('y2',q.y);l.setAttribute('class','line');svg.append(l)});for(let i=0;i<25;i++){let p=xy(i),n=document.createElementNS('http://www.w3.org/2000/svg','circle');n.setAttribute('cx',p.x);n.setAttribute('cy',p.y);n.setAttribute('r',s.tigers.includes(i)||s.goats.includes(i)?22:9);n.setAttribute('class','node'+(i===selected?' selected':''));if(s.tigers.includes(i))n.setAttribute('class','tiger'+(i===selected?' selected':''));if(s.goats.includes(i))n.setAttribute('class','goat'+(i===selected?' selected':''));n.onclick=()=>tap(i);svg.append(n)}turn.textContent=(s.turn==='TIGER'?'🐅 Tigers':'🐐 Goats')+' turn';hint.textContent=s.goatsPlaced<20?'Goats placed: '+s.goatsPlaced+'/20 • Captured: '+s.goatsCaptured:'Goats remaining: '+s.goats.length+' • Captured: '+s.goatsCaptured}
+function sync(next){if(window.GPrivateRoomBridge)window.GPrivateRoomBridge.sendState(JSON.stringify(s),next);render();checkWin()}
+function tap(i){if(!ctx.isMyTurn||ctx.gameStatus!=='ACTIVE')return;let role=ctx.myUid===ctx.proposedByUid?'TIGER':'GOAT';if(role!==s.turn)return;
+if(role==='GOAT'){if(s.goatsPlaced<20){if(occupied(i))return;s.goats.push(i);s.goatsPlaced++;s.turn='TIGER';sync('PARTNER');return}if(selected===null){if(s.goats.includes(i))selected=i;render();return}if(s.goats.includes(i)){selected=i;render();return}if(adjacent(selected).includes(i)&&!occupied(i)){s.goats[s.goats.indexOf(selected)]=i;selected=null;s.turn='TIGER';sync('PARTNER')}return}
+if(selected===null){if(s.tigers.includes(i))selected=i;render();return}if(s.tigers.includes(i)){selected=i;render();return}if(canTigerMove(selected,i)){let from=selected,jumped=s.goats.includes(i);if(jumped){let j=i+(i-from);s.goatsCaptured++;s.goats=s.goats.filter(x=>x!==i);s.tigers[s.tigers.indexOf(from)]=j}else s.tigers[s.tigers.indexOf(from)]=i;selected=null;s.turn='GOAT';sync('PARTNER')}}
+function checkWin(){if(s.goatsCaptured>=5){hint.textContent='Tigers win!';if(window.GPrivateRoomBridge)window.GPrivateRoomBridge.reportWin('P1');return}if(s.goatsPlaced===20){let movable=s.tigers.some(t=>adjacent(t).some(n=>!occupied(n)||s.goats.includes(n)&&!occupied(n+(n-t))));if(!movable){hint.textContent='Goats win!';if(window.GPrivateRoomBridge)window.GPrivateRoomBridge.reportWin('P2')}}}
+window.onRoomGameState=(raw,c)=>{ctx=c||{};try{s=JSON.parse(raw)||s}catch{}selected=null;render()};document.getElementById('reset').onclick=()=>{if(!ctx.isMyTurn)return;s={goatsPlaced:0,goatsCaptured:0,tigers:[0,4,20,24],goats:[],turn:'TIGER'};sync('PARTNER')};document.getElementById('help').onclick=()=>alert('Player 1 controls four tigers. Player 2 places 20 goats, then moves them. Tigers jump over goats to capture them; five captures win. Goats win by blocking all tiger moves.');if(window.GPrivateRoomBridge){try{let c=JSON.parse(window.GPrivateRoomBridge.getContext());window.onRoomGameState(c.board,c)}catch{}}render()})();
+</script></body></html>

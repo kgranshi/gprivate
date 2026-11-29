@@ -1,5 +1,7 @@
 package com.example.data
 
+import com.example.shared.GChatContract
+
 import android.content.Context
 import com.example.R
 import com.example.crypto.RoomCrypto
@@ -50,7 +52,7 @@ class RoomRepository(
         }
         val path = "rooms/$roomId"
         emitAll(
-            db.collection("rooms")
+            db.collection(GChatContract.Collections.Rooms)
                 .document(roomId)
                 .snapshots()
                 .map { snapshot ->
@@ -86,7 +88,7 @@ class RoomRepository(
         }
         val path = "rooms/$roomId/messages"
         emitAll(
-            db.collection("rooms").document(roomId).collection("messages")
+            db.collection(GChatContract.Collections.Rooms).document(roomId).collection(GChatContract.Subcollections.Messages)
                 .whereArrayContains("memberUids", uid)
                 .snapshots()
                 .map { snapshot ->
@@ -116,7 +118,7 @@ class RoomRepository(
         }
         val path = "rooms/$roomId/call_signals"
         emitAll(
-            db.collection("rooms").document(roomId).collection("call_signals")
+            db.collection(GChatContract.Collections.Rooms).document(roomId).collection(GChatContract.Subcollections.CallSignals)
                 .whereArrayContains("memberUids", uid)
                 .snapshots()
                 .map { snapshot ->
@@ -159,7 +161,7 @@ class RoomRepository(
                 RoomCrypto.encryptText(replyPreviewPlaintext.take(160), key, roomId, room.epoch)
             } else null
 
-            val msgRef = db.collection("rooms").document(roomId).collection("messages").document()
+            val msgRef = db.collection(GChatContract.Collections.Rooms).document(roomId).collection(GChatContract.Subcollections.Messages).document()
             val payload = mapOf(
                 "roomId" to roomId,
                 "senderUid" to uid,
@@ -211,7 +213,7 @@ class RoomRepository(
                 RoomCrypto.encryptText(replyPreviewPlaintext.take(160), key, roomId, room.epoch)
             } else null
 
-            val msgRef = db.collection("rooms").document(roomId).collection("messages").document()
+            val msgRef = db.collection(GChatContract.Collections.Rooms).document(roomId).collection(GChatContract.Subcollections.Messages).document()
             val payload = mapOf(
                 "roomId" to roomId,
                 "senderUid" to uid,
@@ -268,11 +270,11 @@ class RoomRepository(
 
             val mediaId = "rm_${System.currentTimeMillis()}_${(1000..9999).random()}"
             val chunks = rawBytes.asList().chunked(ChatMediaLimits.CHUNK_RAW_BYTES)
-            val roomDoc = db.collection("rooms").document(roomId)
+            val roomDoc = db.collection(GChatContract.Collections.Rooms).document(roomId)
 
             chunks.forEachIndexed { idx, slice ->
                 val encChunk = RoomCrypto.encryptBytes(slice.toByteArray(), key, roomId, room.epoch)
-                roomDoc.collection("media_chunks")
+                roomDoc.collection(GChatContract.Subcollections.MediaChunks)
                     .document("${mediaId}_$idx")
                     .set(
                         mapOf(
@@ -296,7 +298,7 @@ class RoomRepository(
                 RoomCrypto.encryptText(replyPreviewPlaintext.take(160), key, roomId, room.epoch)
             } else null
 
-            roomDoc.collection("messages").document().set(
+            roomDoc.collection(GChatContract.Subcollections.Messages).document().set(
                 mapOf(
                     "roomId" to roomId,
                     "senderUid" to uid,
@@ -338,10 +340,10 @@ class RoomRepository(
         return try {
             requireUserId()
             require(mediaId.isNotBlank() && chunkCount in 1..20) { "Invalid media reference." }
-            val roomDoc = db.collection("rooms").document(roomId)
+            val roomDoc = db.collection(GChatContract.Collections.Rooms).document(roomId)
             val buffer = java.io.ByteArrayOutputStream()
             for (idx in 0 until chunkCount) {
-                val snap = roomDoc.collection("media_chunks").document("${mediaId}_$idx").get().await()
+                val snap = roomDoc.collection(GChatContract.Subcollections.MediaChunks).document("${mediaId}_$idx").get().await()
                 val cipher = snap.getString("ciphertext")
                 val iv = snap.getString("iv")
                 val epoch = snap.getLong("epoch") ?: room.epoch
@@ -374,8 +376,8 @@ class RoomRepository(
             } else {
                 updated[uid] = emoji.take(8)
             }
-            db.collection("rooms").document(roomId)
-                .collection("messages").document(messageId)
+            db.collection(GChatContract.Collections.Rooms).document(roomId)
+                .collection(GChatContract.Subcollections.Messages).document(messageId)
                 .update(mapOf("reactions" to updated))
                 .await()
             Result.success(Unit)
@@ -394,16 +396,16 @@ class RoomRepository(
         val path = "rooms/$roomId/messages"
         return try {
             requireUserId()
-            val roomDoc = db.collection("rooms").document(roomId)
+            val roomDoc = db.collection(GChatContract.Collections.Rooms).document(roomId)
             messages.forEach { msg ->
                 if (msg.mediaId.isNotBlank() && msg.chunkCount > 0) {
                     for (idx in 0 until msg.chunkCount) {
                         runCatching {
-                            roomDoc.collection("media_chunks").document("${msg.mediaId}_$idx").delete().await()
+                            roomDoc.collection(GChatContract.Subcollections.MediaChunks).document("${msg.mediaId}_$idx").delete().await()
                         }
                     }
                 }
-                roomDoc.collection("messages").document(msg.id).delete().await()
+                roomDoc.collection(GChatContract.Subcollections.Messages).document(msg.id).delete().await()
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -423,7 +425,7 @@ class RoomRepository(
             if (outdated.isEmpty()) return Result.success(Unit)
             val batch = db.batch()
             outdated.take(50).forEach { msg ->
-                val ref = db.collection("rooms").document(roomId).collection("messages").document(msg.id)
+                val ref = db.collection(GChatContract.Collections.Rooms).document(roomId).collection(GChatContract.Subcollections.Messages).document(msg.id)
                 batch.update(ref, mapOf("memberUids" to room.memberUids))
             }
             batch.commit().await()
@@ -441,7 +443,7 @@ class RoomRepository(
         return try {
             val uid = requireUserId()
             require(uid in room.memberUids) { "Not an authorized room member." }
-            db.collection("rooms").document(room.roomCode).update(
+            db.collection(GChatContract.Collections.Rooms).document(room.roomCode).update(
                 mapOf(
                     "music" to music.toMap(),
                     "updatedAt" to FieldValue.serverTimestamp(),
@@ -468,7 +470,7 @@ class RoomRepository(
             if (pauseMusic && room.music.playing) {
                 updates["music"] = room.music.copy(playing = false).toMap()
             }
-            db.collection("rooms").document(room.roomCode).update(updates).await()
+            db.collection(GChatContract.Collections.Rooms).document(room.roomCode).update(updates).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -488,8 +490,8 @@ class RoomRepository(
             val uid = requireUserId()
             require(uid in room.memberUids) { "Not an authorized room member." }
             require(payload.isNotBlank()) { "Signal payload cannot be empty." }
-            db.collection("rooms").document(room.roomCode)
-                .collection("call_signals").document()
+            db.collection(GChatContract.Collections.Rooms).document(room.roomCode)
+                .collection(GChatContract.Subcollections.CallSignals).document()
                 .set(
                     mapOf(
                         "roomId" to room.roomCode,
@@ -513,8 +515,8 @@ class RoomRepository(
         val path = "rooms/$roomId/call_signals"
         return try {
             val uid = requireUserId()
-            val snaps = db.collection("rooms").document(roomId)
-                .collection("call_signals")
+            val snaps = db.collection(GChatContract.Collections.Rooms).document(roomId)
+                .collection(GChatContract.Subcollections.CallSignals)
                 .whereArrayContains("memberUids", uid)
                 .get()
                 .await()
@@ -542,7 +544,7 @@ class RoomRepository(
         return try {
             val uid = requireUserId()
             require(uid in room.memberUids) { "Not an authorized room member." }
-            db.collection("rooms").document(room.roomCode).update(
+            db.collection(GChatContract.Collections.Rooms).document(room.roomCode).update(
                 mapOf(
                     "call" to call.toMap(),
                     "updatedAt" to FieldValue.serverTimestamp(),
@@ -550,8 +552,8 @@ class RoomRepository(
             ).await()
 
             if (signalType != null && !signalPayload.isNullOrBlank()) {
-                val signalRef = db.collection("rooms").document(room.roomCode)
-                    .collection("call_signals").document()
+                val signalRef = db.collection(GChatContract.Collections.Rooms).document(room.roomCode)
+                    .collection(GChatContract.Subcollections.CallSignals).document()
                 signalRef.set(
                     mapOf(
                         "roomId" to room.roomCode,
@@ -590,7 +592,7 @@ class RoomRepository(
             if (call != null) {
                 updates["call"] = call.toMap()
             }
-            db.collection("rooms").document(room.roomCode).update(updates).await()
+            db.collection(GChatContract.Collections.Rooms).document(room.roomCode).update(updates).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -611,7 +613,7 @@ class RoomRepository(
             val uid = requireUserId()
             require(uid in room.memberUids) { "Not an authorized room member." }
             val cleanName = roomName.trim().ifBlank { "Our Private Room" }.take(50)
-            db.collection("rooms").document(room.roomCode).update(
+            db.collection(GChatContract.Collections.Rooms).document(room.roomCode).update(
                 mapOf(
                     "roomName" to cleanName,
                     "themeId" to themeId,
@@ -640,7 +642,7 @@ class RoomRepository(
             require(cleanUrl.isEmpty() || (cleanUrl.startsWith("https://") && cleanUrl.length in 10..500)) {
                 "Wallpaper URL must start with https:// or stay blank."
             }
-            db.collection("rooms").document(room.roomCode).update(
+            db.collection(GChatContract.Collections.Rooms).document(room.roomCode).update(
                 mapOf(
                     "customWallpaperUrl" to cleanUrl,
                     "updatedAt" to FieldValue.serverTimestamp(),
@@ -663,8 +665,8 @@ class RoomRepository(
             require(uid in room.memberUids) { "Not an authorized room member." }
 
             // 1. Delete all shared messages in batches
-            val msgSnapshots = db.collection("rooms").document(roomId)
-                .collection("messages")
+            val msgSnapshots = db.collection(GChatContract.Collections.Rooms).document(roomId)
+                .collection(GChatContract.Subcollections.Messages)
                 .whereArrayContains("memberUids", uid)
                 .get()
                 .await()
@@ -675,8 +677,8 @@ class RoomRepository(
             }
 
             // 1b. Delete all encrypted media chunks in batches
-            val mediaSnapshots = db.collection("rooms").document(roomId)
-                .collection("media_chunks")
+            val mediaSnapshots = db.collection(GChatContract.Collections.Rooms).document(roomId)
+                .collection(GChatContract.Subcollections.MediaChunks)
                 .whereArrayContains("memberUids", uid)
                 .get()
                 .await()
@@ -687,8 +689,8 @@ class RoomRepository(
             }
 
             // 2. Delete all signaling records in batches
-            val sigSnapshots = db.collection("rooms").document(roomId)
-                .collection("call_signals")
+            val sigSnapshots = db.collection(GChatContract.Collections.Rooms).document(roomId)
+                .collection(GChatContract.Subcollections.CallSignals)
                 .whereArrayContains("memberUids", uid)
                 .get()
                 .await()
@@ -709,7 +711,7 @@ class RoomRepository(
                 updatedByUid = uid,
                 updatedByName = initiatorName.trim().ifBlank { "Member" }.take(60),
             )
-            db.collection("rooms").document(roomId).update(
+            db.collection(GChatContract.Collections.Rooms).document(roomId).update(
                 mapOf(
                     "epoch" to (room.epoch + 1L),
                     "lastResetByUid" to uid,
@@ -724,7 +726,7 @@ class RoomRepository(
             // 4. Reset linked friendship private invite status so partners can start a fresh session cleanly
             if (room.memberUids.size == 2) {
                 val pairId = Friendship.pairIdFor(room.memberUids[0], room.memberUids[1])
-                val pairRef = db.collection("friendships").document(pairId)
+                val pairRef = db.collection(GChatContract.Collections.Friendships).document(pairId)
                 val pairSnap = try { pairRef.get().await() } catch (_: Exception) { null }
                 if (pairSnap != null && pairSnap.exists() && pairSnap.getString("privateRoomId") == roomId) {
                     pairRef.update(
@@ -757,8 +759,8 @@ class RoomRepository(
             require(uid in room.memberUids) { "Not an authorized room member." }
 
             // 1. Delete all encrypted messages in batches
-            val msgSnapshots = db.collection("rooms").document(roomId)
-                .collection("messages")
+            val msgSnapshots = db.collection(GChatContract.Collections.Rooms).document(roomId)
+                .collection(GChatContract.Subcollections.Messages)
                 .whereArrayContains("memberUids", uid)
                 .get()
                 .await()
@@ -769,8 +771,8 @@ class RoomRepository(
             }
 
             // 1b. Delete all encrypted media chunks in batches
-            val mediaSnapshots = db.collection("rooms").document(roomId)
-                .collection("media_chunks")
+            val mediaSnapshots = db.collection(GChatContract.Collections.Rooms).document(roomId)
+                .collection(GChatContract.Subcollections.MediaChunks)
                 .whereArrayContains("memberUids", uid)
                 .get()
                 .await()
@@ -781,8 +783,8 @@ class RoomRepository(
             }
 
             // 2. Delete all signaling packets in batches
-            val sigSnapshots = db.collection("rooms").document(roomId)
-                .collection("call_signals")
+            val sigSnapshots = db.collection(GChatContract.Collections.Rooms).document(roomId)
+                .collection(GChatContract.Subcollections.CallSignals)
                 .whereArrayContains("memberUids", uid)
                 .get()
                 .await()
@@ -793,12 +795,12 @@ class RoomRepository(
             }
 
             // 3. Delete the Private Room document completely so nothing remains
-            db.collection("rooms").document(roomId).delete().await()
+            db.collection(GChatContract.Collections.Rooms).document(roomId).delete().await()
 
             // 4. Clear private room link on the friendship so both stay in Normal Friend Chat
             if (room.memberUids.size == 2) {
                 val pairId = Friendship.pairIdFor(room.memberUids[0], room.memberUids[1])
-                val pairRef = db.collection("friendships").document(pairId)
+                val pairRef = db.collection(GChatContract.Collections.Friendships).document(pairId)
                 val pairSnap = try { pairRef.get().await() } catch (_: Exception) { null }
                 if (pairSnap != null && pairSnap.exists() && pairSnap.getString("privateRoomId") == roomId) {
                     pairRef.update(
@@ -830,7 +832,7 @@ class RoomRepository(
         }
         val path = "presence/$partnerUid"
         emitAll(
-            db.collection("presence").document(partnerUid)
+            db.collection(GChatContract.Collections.Presence).document(partnerUid)
                 .snapshots()
                 .map { snapshot ->
                     if (snapshot.exists()) {
@@ -858,7 +860,7 @@ class RoomRepository(
         val uid = auth.currentUser?.uid ?: return Result.success(Unit)
         val path = "presence/$uid"
         return try {
-            db.collection("presence").document(uid).update(
+            db.collection(GChatContract.Collections.Presence).document(uid).update(
                 mapOf(
                     "mood" to mood.trim().take(40),
                     "typingToId" to typingToId.trim().take(128),
