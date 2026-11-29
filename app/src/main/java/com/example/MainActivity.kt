@@ -606,8 +606,10 @@ private fun GChatWebShell(
                         super.onPageFinished(view, pageUrl)
                         if (Uri.parse(pageUrl).host in trustedHosts) {
                             val nonceLiteral = JSONObject.quote(bridgeNonce)
-                            view.evaluateJavascript("window.__GCHAT_NATIVE_BRIDGE_NONCE=$nonceLiteral;", null)
-                            view.evaluateJavascript("window.GChatNativeBridgeReady && window.GChatNativeBridgeReady();", null)
+                            view.evaluateJavascript(
+                                "window.__GCHAT_NATIVE_BRIDGE_NONCE=$nonceLiteral; window.GChatNativeBridgeReady && window.GChatNativeBridgeReady();",
+                                null,
+                            )
                             pageReady = true
                         }
                     }
