@@ -561,6 +561,7 @@ private fun GChatWebShell(
     }
     DisposableEffect(Unit) {
         onDispose {
+            bridge.resetCallAudioRoute(bridgeNonce)
             webViewRef?.apply {
                 stopLoading()
                 removeJavascriptInterface("GChatAndroid")
