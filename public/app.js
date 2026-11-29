@@ -1060,7 +1060,7 @@ $("create-family-btn").addEventListener("click", async () => {
     memberNames: { [uid]: myName },
     themeId: "MIDNIGHT_OBSIDIAN",
     music: { trackId: t.id, trackTitle: t.title, artist: t.artist, playing: false, positionSec: 0, updatedByUid: uid, updatedByName: myName },
-    game: { gameType: "NONE", gameStatus: "IDLE", proposedByUid: "", proposedByName: "", turnUid: "", board: "", winnerUid: "", playerOneScore: 0, playerTwoScore: 0 },
+    game: { gameType: "NONE", status: "IDLE", board: [], currentTurnUid: "", winnerUid: "", playerXUid: "", playerOUid: "", updatedAtEpochMillis: 0 },
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });

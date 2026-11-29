@@ -1,0 +1,36 @@
+name: Web Parity Checks
+
+on:
+  push:
+    branches:
+      - web-apk-parity
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  web-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check Web JavaScript syntax
+        run: node --check public/app.js
+      - name: Verify all embedded game boards exist
+        run: |
+          test -s public/games/ludo.html
+          test -s public/games/chess.html
+          test -s public/games/carrom.html
+          test -s public/games/pool.html
+      - name: Verify game bridge hooks
+        run: |
+          grep -q 'GCHAT_ROOM_GAME_STATE' public/games/ludo.html
+          grep -q 'GCHAT_ROOM_GAME_STATE' public/games/chess.html
+          grep -q 'GCHAT_ROOM_GAME_STATE' public/games/carrom.html
+          grep -q 'GCHAT_ROOM_GAME_STATE' public/games/pool.html
+          grep -q 'web-game-frame' public/index.html
