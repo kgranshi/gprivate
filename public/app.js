@@ -279,6 +279,10 @@ const state = {
   processedPrivateSignals: new Set(),
   pendingPrivateIce: [],
   privateRoomCallMinimized: false,
+  typingEnabled: localStorage.getItem("gchat_typing_enabled") !== "false",
+  moodSharingEnabled: localStorage.getItem("gchat_mood_sharing") !== "false",
+  myMood: localStorage.getItem("gchat_my_mood") || "",
+  lastTypingSentMs: 0,
   pc: null,
   localStream: null,
   facingMode: "user",
@@ -694,7 +698,7 @@ function startGlobalListeners(user) {
     onSnapshot(query(collection(db, "presence"), where("friendUids", "array-contains", uid)), (snap) => {
       snap.docs.forEach((d) => state.presenceMap.set(d.id, d.data()));
       renderSidebar();
-      if (state.activeMode === "friend") renderActiveHeader();
+      if (state.activeMode === "friend" || state.activeMode === "private") { renderActiveHeader(); renderMessages(); }
     })
   );
 
@@ -1001,7 +1005,7 @@ async function exitAndClearPrivateRoom({signOutAfter=false}={}) {
       const f=state.friendships.find(x=>(x.memberUids||[]).length===2&&room.memberUids.every(uid=>x.memberUids.includes(uid)));
       if(f){pairId=f.id;if(f.privateRoomId===room.roomCode)await updateDoc(doc(db,"friendships",f.id),{privateInviteStatus:"NONE",privateInviteByUid:"",privateInviteByName:"",privateRoomId:"",privateAutoKey:"",updatedAt:serverTimestamp()});}
     }
-    teardownPrivateRoomRtc();clearPrivateMediaUrls();try{state.youtubePlayer?.stopVideo?.();}catch{}state.lastWatchSyncKey="";state.privateRoom=null;state.privateKey=null;state.privateSecret=null;state.messages=[];state.decryptedTexts.clear();
+    teardownPrivateRoomRtc();clearPrivateMediaUrls();try{state.youtubePlayer?.stopVideo?.();}catch{}state.lastWatchSyncKey="";updatePrivatePresenceTyping(false);state.privateRoom=null;state.privateKey=null;state.privateSecret=null;state.messages=[];state.decryptedTexts.clear();
     if(signOutAfter){await signOut(auth);return;}
     if(pairId)openFriendChat(pairId);else{$("active-conversation-pane").classList.add("hidden");$("empty-pane-placeholder").classList.remove("hidden");$("workspace").classList.remove("chat-open");state.activeMode=null;state.activeId=null;}
     showToast("Private Room and its shared data were cleared on both devices.");
@@ -1018,10 +1022,16 @@ function openPrivateRoomSettings() {
     [["MIDNIGHT_OBSIDIAN","Midnight Obsidian"],["VELVET_ROSE","Velvet Rose"],["EMERALD_SANCTUARY","Emerald Sanctuary"],["SUNSET_EMBER","Sunset Ember"],["ARCTIC_SLATE","Arctic Slate"]].forEach(([v,t])=>theme.appendChild(el("option",{value:v,text:t})));
     theme.value=room.themeId||"MIDNIGHT_OBSIDIAN";
     const preview=el("input",{type:"checkbox"});preview.checked=room.notificationPreviewsEnabled===true;
+    const typing=el("input",{type:"checkbox"});typing.checked=state.typingEnabled;
+    const moodSharing=el("input",{type:"checkbox"});moodSharing.checked=state.moodSharingEnabled;
+    const mood=el("input",{class:"input",maxlength:"40",value:state.myMood,placeholder:"Your mood/status (optional)"});
     card.appendChild(el("label",{class:"field-label"},[el("span",{class:"muted",text:"Room name"}),name]));
     card.appendChild(el("label",{class:"field-label"},[el("span",{class:"muted",text:"Shared theme"}),theme]));
     card.appendChild(el("label",{class:"field-label"},[el("span",{class:"muted",text:"Custom wallpaper HTTPS URL"}),wallpaper]));
     card.appendChild(el("label",{class:"card-row"},[el("span",{text:"Show notification previews"}),preview]));
+    card.appendChild(el("label",{class:"card-row"},[el("span",{text:"Typing indicator"}),typing]));
+    card.appendChild(el("label",{class:"card-row"},[el("span",{text:"Share mood"}),moodSharing]));
+    card.appendChild(el("label",{class:"field-label"},[el("span",{class:"muted",text:"Mood / status"}),mood]));
     card.appendChild(el("div",{class:"card"},[
       el("strong",{text:"Shared data controls"}),
       el("p",{class:"muted",text:"Reset deletes shared messages and media but keeps this room. Exit & Clear deletes the room for both devices."}),
@@ -1037,6 +1047,9 @@ function openPrivateRoomSettings() {
         if(cleanWallpaper && !cleanWallpaper.startsWith("https://"))return showToast("Wallpaper must start with https://");
         try{
           await updateDoc(doc(db,"rooms",room.roomCode),{roomName:name.value.trim().slice(0,50)||"Our Private Room",themeId:theme.value,customWallpaperUrl:cleanWallpaper,notificationPreviewsEnabled:preview.checked,updatedAt:serverTimestamp()});
+          state.typingEnabled=typing.checked;state.moodSharingEnabled=moodSharing.checked;state.myMood=mood.value.trim().slice(0,40);
+          localStorage.setItem("gchat_typing_enabled",String(state.typingEnabled));localStorage.setItem("gchat_mood_sharing",String(state.moodSharingEnabled));localStorage.setItem("gchat_my_mood",state.myMood);
+          await setDoc(doc(db,"presence",state.user.uid),{mood:state.moodSharingEnabled?state.myMood:"",typingToId:"",typingAtMs:0,lastSeenMs:Date.now(),updatedAt:serverTimestamp()},{merge:true});
           close();showToast("Private Room settings saved.");
         }catch(e){showToast(e.message||"Could not save room settings.");}
       }})
@@ -1117,7 +1130,8 @@ function renderActiveHeader() {
   } else if (state.activeMode === "private") {
     const r = state.privateRoom;
     $("conv-title").textContent = r?.roomName || "Private Room";
-    $("conv-subtitle").textContent = `E2E AES-256-GCM • Code ${r?.roomCode || state.activeId}`;
+    const partnerMood=state.moodSharingEnabled?(state.presenceMap.get(privateRoomPartnerUid())?.mood||""):"";
+    $("conv-subtitle").textContent = `E2E AES-256-GCM • Code ${r?.roomCode || state.activeId}`+(partnerMood?` • ${partnerMood}`:"");
     const badge = $("conv-badge");
     badge.textContent = "E2E Encrypted";
     badge.classList.remove("hidden");
@@ -1363,7 +1377,7 @@ async function openPrivateRoom(roomId, secret) {
     onSnapshot(doc(db, "rooms", roomId), async (snap) => {
       if (!snap.exists()) {
         const deletedRoom=state.privateRoom;
-        if(deletedRoom){teardownPrivateRoomRtc();clearPrivateMediaUrls();try{state.youtubePlayer?.stopVideo?.();}catch{}state.lastWatchSyncKey="";const f=state.friendships.find(x=>(x.memberUids||[]).length===2&&deletedRoom.memberUids?.every(uid=>x.memberUids.includes(uid)));state.privateRoom=null;state.privateKey=null;state.privateSecret=null;if(f)openFriendChat(f.id);else{$("active-conversation-pane").classList.add("hidden");$("empty-pane-placeholder").classList.remove("hidden");$("workspace").classList.remove("chat-open");state.activeMode=null;state.activeId=null;}}
+        if(deletedRoom){teardownPrivateRoomRtc();clearPrivateMediaUrls();try{state.youtubePlayer?.stopVideo?.();}catch{}state.lastWatchSyncKey="";updatePrivatePresenceTyping(false);const f=state.friendships.find(x=>(x.memberUids||[]).length===2&&deletedRoom.memberUids?.every(uid=>x.memberUids.includes(uid)));state.privateRoom=null;state.privateKey=null;state.privateSecret=null;if(f)openFriendChat(f.id);else{$("active-conversation-pane").classList.add("hidden");$("empty-pane-placeholder").classList.remove("hidden");$("workspace").classList.remove("chat-open");state.activeMode=null;state.activeId=null;}}
         return;
       }
       state.privateRoom = { id: snap.id, ...snap.data() };
@@ -1473,10 +1487,27 @@ async function deletePrivateMessage(message){
 }
 
 // -------------------- Messaging (Friend / Family / Private E2E) --------------------
-function renderMessages() {
+function privateRoomPartnerUid(){
+ const r=state.privateRoom;if(!r)return "";
+ return state.user?.uid===r.memberOneUid?(r.memberTwoUid||""):(r.memberOneUid||"");
+}
+async function updatePrivatePresenceTyping(hasText){
+ if(!state.user||state.activeMode!=="private"||!state.privateRoom)return;
+ const now=Date.now();if(hasText&&now-state.lastTypingSentMs<2500)return;
+ state.lastTypingSentMs=now;
+ const mood=state.moodSharingEnabled?state.myMood:"";
+ await setDoc(doc(db,"presence",state.user.uid),{mood,typingToId:hasText&&state.typingEnabled?state.privateRoom.roomCode:"",typingAtMs:hasText&&state.typingEnabled?now:0,lastSeenMs:now,updatedAt:serverTimestamp()},{merge:true}).catch(()=>{});
+}
+function partnerIsTyping(){
+ if(!state.typingEnabled||!state.privateRoom)return false;
+ const p=state.presenceMap.get(privateRoomPartnerUid());
+ return !!(p?.typingToId===state.privateRoom.roomCode&&Date.now()-(p.typingAtMs||0)<7000);
+}
+\nfunction renderMessages() {
   const box = $("chat-messages");
   clear(box);
   const uid = state.user.uid;
+  if(state.activeMode==="private"&&partnerIsTyping()) box.appendChild(el("div",{class:"muted",style:"padding:6px 12px;font-size:13px;",text:(state.presenceMap.get(privateRoomPartnerUid())?.displayName||"Partner")+" is typing…"}));
   if (state.messages.length === 0) {
     box.appendChild(el("div", { class: "muted", style: "margin:auto;text-align:center;", text: "No messages yet. Say hello!" }));
     return;
@@ -1511,12 +1542,13 @@ function renderMessages() {
   box.scrollTop = box.scrollHeight;
 }
 
-$("chat-composer").addEventListener("submit", async (e) => {
+$("chat-text-input").addEventListener("input",()=>{if(state.activeMode==="private"&&state.typingEnabled)updatePrivatePresenceTyping(!!$("chat-text-input").value.trim());});\n$("chat-composer").addEventListener("submit", async (e) => {
   e.preventDefault();
   const input = $("chat-text-input");
   const text = input.value.trim();
   if (!text || !state.user || !state.activeId) return;
   input.value = "";
+  if(state.activeMode==="private") updatePrivatePresenceTyping(false);
   const uid = state.user.uid;
   const myName = state.isAdmin ? "G Chat" : state.myProfile?.displayName || "Member";
 
