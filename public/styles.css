@@ -733,3 +733,5 @@ button {
   .web-game-stage { height: 72vh; min-height: 480px; padding: 6px; }
   .web-game-stage iframe { min-height: 430px; }
 }
+
+.msg-actions{display:flex;gap:4px;flex-wrap:wrap;margin-top:5px}.reaction-btn{border:1px solid var(--border);background:rgba(255,255,255,.06);color:inherit;border-radius:14px;padding:3px 7px;font-size:12px}.msg-bubble img,.msg-bubble video{object-fit:contain}.msg-bubble audio{height:38px}

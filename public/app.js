@@ -261,6 +261,11 @@ const state = {
   privateSecret: null,
   privateKey: null,
   decryptedTexts: new Map(),
+  privateMediaUrls: new Map(),
+  voiceRecorder: null,
+  voiceStream: null,
+  voiceChunks: [],
+  voiceTimer: null,
   // Call state
   callMinimized: false,
   activeWebGame: null,
@@ -1240,12 +1245,14 @@ async function startOrJoinPrivateRoom(friendship) {
 async function openPrivateRoom(roomId, secret) {
   cleanupConvListeners();
   if (state.privateRoomSignalUnsub) { state.privateRoomSignalUnsub(); state.privateRoomSignalUnsub = null; }
+  clearPrivateMediaUrls();
   state.activeMode = "private";
   state.activeId = roomId;
   state.privateSecret = secret;
   state.privateKey = await deriveEpochKey(roomId, secret, 1);
   state.messages = [];
   state.decryptedTexts.clear();
+  clearPrivateMediaUrls();
 
   $("empty-pane-placeholder").classList.add("hidden");
   $("active-conversation-pane").classList.remove("hidden");
@@ -1282,6 +1289,7 @@ async function openPrivateRoom(roomId, secret) {
           .map((d) => ({ id: d.id, ...d.data() }))
           .sort((a, b) => (a.createdAt?.toMillis?.() || 0) - (b.createdAt?.toMillis?.() || 0));
         for (const m of state.messages) {
+          if(state.activeMode==="private" && ["IMAGE","VOICE","VIDEO"].includes(m.messageType)) hydratePrivateMedia(m);
           if (m.ciphertext && m.iv && m.messageType === "TEXT" && !state.decryptedTexts.has(m.id)) {
             try {
               const txt = await decryptRoomText(m.ciphertext, m.iv, state.privateKey, roomId, m.epoch || 1);
@@ -1295,6 +1303,71 @@ async function openPrivateRoom(roomId, secret) {
       }
     )
   );
+}
+
+async function encryptRoomBytes(bytes, key, roomId, epoch) {
+  const iv=crypto.getRandomValues(new Uint8Array(12));
+  const aad=new TextEncoder().encode(`${roomId}|epoch:${epoch}`);
+  const cipher=await crypto.subtle.encrypt({name:"AES-GCM",iv,additionalData:aad,tagLength:128},key,bytes);
+  return {ciphertext:bytesToBase64(new Uint8Array(cipher)),iv:bytesToBase64(iv)};
+}
+async function decryptRoomBytes(ciphertext,iv,key,roomId,epoch) {
+  const aad=new TextEncoder().encode(`${roomId}|epoch:${epoch}`);
+  return new Uint8Array(await crypto.subtle.decrypt({name:"AES-GCM",iv:base64ToBytes(iv),additionalData:aad,tagLength:128},key,base64ToBytes(ciphertext)));
+}
+async function compressPrivateImage(file) {
+  const bitmap=await createImageBitmap(file);
+  const scale=Math.min(1,1400/Math.max(bitmap.width,bitmap.height));
+  const canvas=document.createElement("canvas");canvas.width=Math.round(bitmap.width*scale);canvas.height=Math.round(bitmap.height*scale);
+  canvas.getContext("2d").drawImage(bitmap,0,0,canvas.width,canvas.height);bitmap.close();
+  let q=.78,blob;
+  do {blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/jpeg",q));q-=.08} while(blob&&blob.size>235000&&q>.3);
+  if(!blob||blob.size>240000)throw new Error("Photo is too large after compression. Choose a smaller image.");
+  return new Uint8Array(await blob.arrayBuffer());
+}
+async function sendPrivateMediaBytes(type,bytes,mimeType,durationSec=0) {
+  const room=state.privateRoom,key=state.privateKey;if(!room||!key)throw new Error("Private room key is not ready.");
+  if(!bytes?.length||bytes.length>5*1024*1024)throw new Error("Media must be under 5 MB.");
+  if(durationSec>15)throw new Error("Voice and video clips must be 15 seconds or shorter.");
+  const name=state.isAdmin?"G Chat":state.myProfile?.displayName||"Member",epoch=room.epoch||1;
+  if(type==="IMAGE") {
+    const enc=await encryptRoomBytes(bytes,key,room.roomCode,epoch);
+    await addDoc(collection(db,"rooms",room.roomCode,"messages"),{roomId:room.roomCode,senderUid:state.user.uid,senderName:name,memberUids:room.memberUids,epoch,messageType:"IMAGE",ciphertext:enc.ciphertext,iv:enc.iv,replyToId:"",replyCiphertext:"",replyIv:"",reactions:{},mediaId:"",chunkCount:0,mimeType:"image/jpeg",durationSec:0,sizeBytes:bytes.length,createdAt:serverTimestamp()});
+    return;
+  }
+  const mediaId=`rm_${Date.now()}_${Math.floor(1000+Math.random()*9000)}`,chunkSize=420000,count=Math.ceil(bytes.length/chunkSize);
+  for(let i=0;i<count;i++){
+    const enc=await encryptRoomBytes(bytes.slice(i*chunkSize,Math.min(bytes.length,(i+1)*chunkSize)),key,room.roomCode,epoch);
+    await setDoc(doc(db,"rooms",room.roomCode,"media_chunks",`${mediaId}_${i}`),{roomId:room.roomCode,mediaId,chunkIndex:i,epoch,senderUid:state.user.uid,memberUids:room.memberUids,ciphertext:enc.ciphertext,iv:enc.iv,createdAt:serverTimestamp()});
+  }
+  const label=type==="VOICE"?`Private Voice (${durationSec}s)`:`Private Video (${durationSec}s)`;
+  const encLabel=await encryptRoomText(label,key,room.roomCode,epoch);
+  await addDoc(collection(db,"rooms",room.roomCode,"messages"),{roomId:room.roomCode,senderUid:state.user.uid,senderName:name,memberUids:room.memberUids,epoch,messageType:type,ciphertext:encLabel.ciphertext,iv:encLabel.iv,replyToId:"",replyCiphertext:"",replyIv:"",reactions:{},mediaId,chunkCount:count,mimeType:mimeType.slice(0,64),durationSec:Math.min(15,Math.max(0,durationSec)),sizeBytes:bytes.length,createdAt:serverTimestamp()});
+}
+async function hydratePrivateMedia(message) {
+  if(state.privateMediaUrls.has(message.id)||!state.privateKey)return;
+  try{
+    const epoch=message.epoch||state.privateRoom?.epoch||1;let bytes;
+    if(message.messageType==="IMAGE") bytes=await decryptRoomBytes(message.ciphertext,message.iv,state.privateKey,state.activeId,epoch);
+    else if(["VOICE","VIDEO"].includes(message.messageType)&&message.mediaId&&message.chunkCount>0){
+      const parts=[];
+      for(let i=0;i<message.chunkCount;i++){const snap=await getDoc(doc(db,"rooms",state.activeId,"media_chunks",`${message.mediaId}_${i}`));if(!snap.exists())throw new Error("Missing media chunk");const d=snap.data();parts.push(await decryptRoomBytes(d.ciphertext,d.iv,state.privateKey,state.activeId,d.epoch||epoch));}
+      const total=parts.reduce((n,p)=>n+p.length,0);bytes=new Uint8Array(total);let offset=0;for(const p of parts){bytes.set(p,offset);offset+=p.length;}
+    } else return;
+    const blob=new Blob([bytes],{type:message.mimeType||"application/octet-stream"});
+    state.privateMediaUrls.set(message.id,URL.createObjectURL(blob));
+    renderMessages();
+  }catch(e){console.warn("Private media decrypt failed",e);}
+}
+function clearPrivateMediaUrls(){for(const url of state.privateMediaUrls.values())URL.revokeObjectURL(url);state.privateMediaUrls.clear();}
+async function togglePrivateReaction(message,emoji){
+  const reactions={...(message.reactions||{})};if(reactions[state.user.uid]===emoji)delete reactions[state.user.uid];else reactions[state.user.uid]=emoji;
+  await updateDoc(doc(db,"rooms",state.activeId,"messages",message.id),{reactions});
+}
+async function deletePrivateMessage(message){
+  if(message.mediaId&&message.chunkCount>0){for(let i=0;i<message.chunkCount;i++)await deleteDoc(doc(db,"rooms",state.activeId,"media_chunks",`${message.mediaId}_${i}`));}
+  await deleteDoc(doc(db,"rooms",state.activeId,"messages",message.id));
+  const url=state.privateMediaUrls.get(message.id);if(url)URL.revokeObjectURL(url);state.privateMediaUrls.delete(message.id);
 }
 
 // -------------------- Messaging (Friend / Family / Private E2E) --------------------
@@ -1315,13 +1388,23 @@ function renderMessages() {
         : m.text || `[${m.messageType || "Media"}]`;
 
     const bubble = el("div", { class: "msg-bubble" });
-    bubble.appendChild(el("div", { text: bodyText }));
-    box.appendChild(
-      el("div", { class: `msg-row ${mine ? "mine" : "theirs"}` }, [
-        el("div", { class: "msg-sender", text: senderLabel }),
-        bubble,
-      ])
-    );
+    if(state.activeMode==="private" && ["IMAGE","VOICE","VIDEO"].includes(m.messageType)){
+      const url=state.privateMediaUrls.get(m.id);
+      if(!url) bubble.appendChild(el("div",{class:"muted",text:"Decrypting private "+m.messageType.toLowerCase()+"…"}));
+      else if(m.messageType==="IMAGE") bubble.appendChild(el("img",{src:url,alt:"Private photo",style:"max-width:min(70vw,340px);max-height:420px;border-radius:12px;display:block;"}));
+      else if(m.messageType==="VOICE") bubble.appendChild(el("audio",{src:url,controls:"controls",preload:"metadata",style:"max-width:260px;width:100%;"}));
+      else bubble.appendChild(el("video",{src:url,controls:"controls",playsinline:"",preload:"metadata",style:"max-width:min(70vw,340px);max-height:420px;border-radius:12px;"}));
+    } else bubble.appendChild(el("div", { text: bodyText }));
+    const row=el("div",{class:`msg-row ${mine ? "mine" : "theirs"}`},[el("div",{class:"msg-sender",text:senderLabel}),bubble]);
+    if(state.activeMode==="private"){
+      const actions=el("div",{class:"msg-actions"});
+      ["❤️","😂","👍","🔥"].forEach(emoji=>actions.appendChild(el("button",{class:"reaction-btn",text:emoji,onclick:()=>togglePrivateReaction(m,emoji).catch(e=>showToast(e.message))})));
+      if(mine)actions.appendChild(el("button",{class:"reaction-btn",text:"Delete",onclick:()=>deletePrivateMessage(m).catch(e=>showToast(e.message))}));
+      row.appendChild(actions);
+      const existing=Object.entries(m.reactions||{}).map(([id,e])=>e).filter(Boolean);
+      if(existing.length)row.appendChild(el("div",{class:"muted",text:existing.join(" ")}));
+    }
+    box.appendChild(row);
   });
   box.scrollTop = box.scrollHeight;
 }
@@ -1404,6 +1487,29 @@ $("chat-composer").addEventListener("submit", async (e) => {
   } catch (err) {
     showToast(err?.message || "Message failed to send.");
   }
+});
+
+$("chat-photo-input").addEventListener("change",async e=>{
+ const file=e.target.files?.[0];e.target.value="";if(!file||state.activeMode!=="private")return showToast("Photo sharing is available inside the Private Room.");
+ try{const bytes=await compressPrivateImage(file);await sendPrivateMediaBytes("IMAGE",bytes,"image/jpeg",0);showToast("Encrypted photo sent.");}catch(err){showToast(err.message||"Photo upload failed.");}
+});
+$("chat-video-input").addEventListener("change",async e=>{
+ const file=e.target.files?.[0];e.target.value="";if(!file||state.activeMode!=="private")return showToast("Video sharing is available inside the Private Room.");
+ if(file.size>5*1024*1024)return showToast("Video must be under 5 MB.");
+ try{const url=URL.createObjectURL(file),v=document.createElement("video");v.preload="metadata";v.src=url;await new Promise((resolve,reject)=>{v.onloadedmetadata=resolve;v.onerror=reject});const dur=Math.ceil(v.duration);URL.revokeObjectURL(url);if(dur>15)return showToast("Video must be 15 seconds or shorter.");await sendPrivateMediaBytes("VIDEO",new Uint8Array(await file.arrayBuffer()),file.type||"video/mp4",dur);showToast("Encrypted video sent.");}catch(err){showToast(err.message||"Video upload failed.");}
+});
+$("voice-record-btn").addEventListener("click",async()=>{
+ if(state.activeMode!=="private")return showToast("Voice notes are available inside the Private Room.");
+ if(state.voiceRecorder?.state==="recording"){state.voiceRecorder.stop();$("voice-record-btn").textContent="🎙";return;}
+ try{
+  const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+  const mime=["audio/mp4","audio/webm;codecs=opus","audio/webm"].find(t=>MediaRecorder.isTypeSupported(t))||"";
+  const rec=new MediaRecorder(stream,mime?{mimeType:mime}:undefined);state.voiceRecorder=rec;state.voiceStream=stream;state.voiceChunks=[];
+  rec.ondataavailable=e=>{if(e.data.size)state.voiceChunks.push(e.data)};
+  rec.onstop=async()=>{clearTimeout(state.voiceTimer);stream.getTracks().forEach(t=>t.stop());state.voiceStream=null;const blob=new Blob(state.voiceChunks,{type:rec.mimeType||"audio/webm"});const dur=Math.min(15,Math.max(1,Math.ceil(blob.size?Date.now()-state.voiceStartedAt:0)/1000));try{await sendPrivateMediaBytes("VOICE",new Uint8Array(await blob.arrayBuffer()),blob.type,dur);showToast("Encrypted voice note sent.");}catch(err){showToast(err.message||"Voice note failed.");}};
+  state.voiceStartedAt=Date.now();rec.start();$("voice-record-btn").textContent="■ Stop";
+  state.voiceTimer=setTimeout(()=>{if(rec.state==="recording")rec.stop();$("voice-record-btn").textContent="🎙";},15000);
+ }catch(err){showToast("Microphone permission is required for voice notes.");}
 });
 
 // -------------------- Music Player --------------------
