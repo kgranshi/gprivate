@@ -138,6 +138,7 @@ import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 
 class MainActivity : FragmentActivity() {
     private var pendingWebPermissionRequest: PermissionRequest? = null
@@ -423,6 +424,20 @@ private fun AppContent() {
                     privacyStore.saveLocalVaultCredentials(username, salt, hash)
                 }
             },
+            onGetDeviceSecuritySettings = {
+                runBlocking {
+                    JSONObject()
+                        .put("screenShieldEnabled", privacyStore.screenShieldEnabled.first())
+                        .put("autoLockTimeoutMinutes", privacyStore.autoLockTimeoutMinutes.first())
+                        .toString()
+                }
+            },
+            onSetScreenShieldEnabled = { enabled ->
+                scope.launch { privacyStore.setScreenShieldEnabled(enabled) }
+            },
+            onSetAutoLockTimeoutMinutes = { minutes ->
+                scope.launch { privacyStore.setAutoLockTimeoutMinutes(minutes) }
+            },
         )
     }
 }
@@ -432,6 +447,9 @@ private class GChatAndroidBridge(
     private val signInAction: () -> Unit,
     private val signOutAction: () -> Unit,
     private val saveVaultAction: (String, String, String) -> Unit,
+    private val getSecuritySettingsAction: () -> String,
+    private val setScreenShieldAction: (Boolean) -> Unit,
+    private val setAutoLockTimeoutAction: (Int) -> Unit,
 ) {
     @JavascriptInterface
     fun requestGoogleSignIn(nonce: String) {
@@ -450,6 +468,24 @@ private class GChatAndroidBridge(
         if (nonce != bridgeNonce) return
         Handler(Looper.getMainLooper()).post { saveVaultAction(username, saltHex, hashHex) }
     }
+
+    @JavascriptInterface
+    fun getDeviceSecuritySettings(nonce: String): String {
+        if (nonce != bridgeNonce) return "{}"
+        return getSecuritySettingsAction()
+    }
+
+    @JavascriptInterface
+    fun setScreenShieldEnabled(nonce: String, enabled: Boolean) {
+        if (nonce != bridgeNonce) return
+        Handler(Looper.getMainLooper()).post { setScreenShieldAction(enabled) }
+    }
+
+    @JavascriptInterface
+    fun setAutoLockTimeoutMinutes(nonce: String, minutes: Int) {
+        if (nonce != bridgeNonce || minutes !in -1..60) return
+        Handler(Looper.getMainLooper()).post { setAutoLockTimeoutAction(minutes) }
+    }
 }
 
 @Composable
@@ -458,6 +494,9 @@ private fun GChatWebShell(
     onNativeGoogleSignIn: () -> Unit,
     onNativeSignOut: () -> Unit,
     onSaveLocalVaultCredentials: (String, String, String) -> Unit,
+    onGetDeviceSecuritySettings: () -> String,
+    onSetScreenShieldEnabled: (Boolean) -> Unit,
+    onSetAutoLockTimeoutMinutes: (Int) -> Unit,
 ) {
     val context = LocalContext.current
     val activity = context.findFragmentActivity()
@@ -470,6 +509,9 @@ private fun GChatWebShell(
             signInAction = onNativeGoogleSignIn,
             signOutAction = onNativeSignOut,
             saveVaultAction = onSaveLocalVaultCredentials,
+            getSecuritySettingsAction = onGetDeviceSecuritySettings,
+            setScreenShieldAction = onSetScreenShieldEnabled,
+            setAutoLockTimeoutAction = onSetAutoLockTimeoutMinutes,
         )
     }
     LaunchedEffect(googleIdToken, pageReady, webViewRef, bridgeNonce) {
