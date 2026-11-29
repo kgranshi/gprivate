@@ -443,7 +443,7 @@ private fun AppContent() {
     }
 }
 
-private class GChatAndroidBridge(
+class GChatAndroidBridge(
     context: Context,
     private val bridgeNonce: String,
     private val signInAction: () -> Unit,
