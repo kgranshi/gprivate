@@ -153,7 +153,9 @@ fun attemptAutoSignIn(
     scope: CoroutineScope,
 ) {
     if (Firebase.auth.currentUser != null) {
-        requestGoogleIdTokenForWeb(context, credentialManager, scope, onAuthSuccess)
+        requestGoogleIdTokenForWeb(context, credentialManager, scope) { token ->
+            if (token != null) onAuthSuccess(token) else onUnauthenticated()
+        }
         return
     }
     val clientId = resolveWebClientId(context)
