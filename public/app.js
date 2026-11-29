@@ -4,6 +4,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/11.1.0/firebas
 import {
   getAuth,
   GoogleAuthProvider,
+  signInWithCredential,
   signInWithPopup,
   signInWithRedirect,
   getRedirectResult,
@@ -241,6 +242,22 @@ if (!resolvedFbConfig) {
     }
   });
 }
+
+// Native Android shell authentication adapter.
+// The Android Credential Manager supplies a short-lived Google ID token; the
+// Web Firebase SDK exchanges it with the same Firebase project and named DB.
+window.GChatNativeAuth = Object.freeze({
+  async signInWithGoogleIdToken(idToken) {
+    if (!auth || !idToken || typeof idToken !== "string") {
+      throw new Error("Native Google sign-in is unavailable.");
+    }
+    const credential = GoogleAuthProvider.credential(idToken);
+    return signInWithCredential(auth, credential);
+  },
+  async signOut() {
+    if (auth) await signOut(auth);
+  }
+});
 
 // -------------------- App State --------------------
 const state = {

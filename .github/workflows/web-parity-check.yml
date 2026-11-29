@@ -41,6 +41,8 @@ jobs:
           test -s public/games/rps_duel.html
       - name: Verify APK-compatible Web features
         run: |
+          grep -q "window.GChatNativeAuth" public/app.js
+          grep -q "signInWithGoogleIdToken" public/app.js
           grep -q "startPrivateRoomCall" public/app.js
           grep -q "sendPrivateMediaBytes" public/app.js
           grep -q "exitAndClearPrivateRoom" public/app.js
