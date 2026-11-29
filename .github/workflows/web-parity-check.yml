@@ -45,8 +45,8 @@ jobs:
           grep -q "sendPrivateMediaBytes" public/app.js
           grep -q "exitAndClearPrivateRoom" public/app.js
           grep -q "startWatchTogether" public/app.js
-          grep -q "catalog_games" public/app.js
-          grep -q "catalog_themes" public/app.js
+          grep -q "CONTRACT.collections.catalogGames" public/app.js
+          grep -q "CONTRACT.collections.catalogThemes" public/app.js
           grep -q "replyCiphertext" public/app.js
           grep -q "partnerIsTyping" public/app.js
           grep -q "watch-together-box" public/index.html
