@@ -1719,6 +1719,8 @@ window.GPrivateRoomBridge = {
     const game = currentPrivateGame();
     const room = state.privateRoom;
     if (!room || game.gameStatus !== "ACTIVE") return;
+    if (game.turnUid && game.turnUid !== state.user.uid) return;
+    if (String(stateJson || "").length > 16384) return showToast("Game state exceeded the 16 KB sync limit.");
     const oneUid = room.memberOneUid || room.ownerUid || room.createdByUid || "";
     const nextUid = nextTurnToken === "PARTNER"
       ? (state.user.uid === oneUid ? room.memberTwoUid : oneUid)
@@ -1733,10 +1735,16 @@ window.GPrivateRoomBridge = {
     if (!room) return;
     const oneUid = room.memberOneUid || room.ownerUid || room.createdByUid || "";
     const winnerUid = result === "DRAW" ? "DRAW" : result === "P1" ? oneUid : result === "P2" ? (room.memberTwoUid || "BOT_AI") : result === "ME" ? state.user.uid : result === "PARTNER" ? (state.user.uid === oneUid ? room.memberTwoUid : oneUid) : (result === "BOT_AI" ? "BOT_AI" : state.user.uid);
-    await updateDoc(doc(db, "rooms", state.activeId), {
-      "game.gameStatus": "FINISHED", "game.winnerUid": winnerUid || state.user.uid,
+    const updates = {
+      "game.gameStatus": "FINISHED", "game.turnUid": "", "game.winnerUid": winnerUid || state.user.uid,
+      "game.playerOneScore": (game.playerOneScore || 0) + (winnerUid === oneUid ? 1 : 0),
+      "game.playerTwoScore": (game.playerTwoScore || 0) + (winnerUid === room.memberTwoUid ? 1 : 0),
       updatedAt: serverTimestamp()
-    });
+    };
+    if (room.call?.callStatus === "ACTIVE" && room.call.videoPausedForGame && room.call.wasVideoBeforeGame) {
+      updates.call = { ...room.call, cameraOn: true, videoPausedForGame: false, wasVideoBeforeGame: false };
+    }
+    await updateDoc(doc(db, "rooms", state.activeId), updates);
   }
 };
 
