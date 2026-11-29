@@ -17,6 +17,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import android.os.Handler
 import android.os.Looper
 import org.json.JSONObject
+import java.util.UUID
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -427,22 +428,26 @@ private fun AppContent() {
 }
 
 private class GChatAndroidBridge(
+    private val bridgeNonce: String,
     private val signInAction: () -> Unit,
     private val signOutAction: () -> Unit,
     private val saveVaultAction: (String, String, String) -> Unit,
 ) {
     @JavascriptInterface
-    fun requestGoogleSignIn() {
+    fun requestGoogleSignIn(nonce: String) {
+        if (nonce != bridgeNonce) return
         Handler(Looper.getMainLooper()).post { signInAction() }
     }
 
     @JavascriptInterface
-    fun signOutNative() {
+    fun signOutNative(nonce: String) {
+        if (nonce != bridgeNonce) return
         Handler(Looper.getMainLooper()).post { signOutAction() }
     }
 
     @JavascriptInterface
-    fun saveLocalVaultCredentials(username: String, saltHex: String, hashHex: String) {
+    fun saveLocalVaultCredentials(nonce: String, username: String, saltHex: String, hashHex: String) {
+        if (nonce != bridgeNonce) return
         Handler(Looper.getMainLooper()).post { saveVaultAction(username, saltHex, hashHex) }
     }
 }
@@ -458,17 +463,21 @@ private fun GChatWebShell(
     val activity = context.findFragmentActivity()
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var pageReady by remember { mutableStateOf(false) }
+    val bridgeNonce = remember { UUID.randomUUID().toString() }
     val bridge = remember {
         GChatAndroidBridge(
+            bridgeNonce = bridgeNonce,
             signInAction = onNativeGoogleSignIn,
             signOutAction = onNativeSignOut,
             saveVaultAction = onSaveLocalVaultCredentials,
         )
     }
-    LaunchedEffect(googleIdToken, pageReady, webViewRef) {
-        val token = googleIdToken?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+    LaunchedEffect(googleIdToken, pageReady, webViewRef, bridgeNonce) {
         val webView = webViewRef ?: return@LaunchedEffect
         if (!pageReady) return@LaunchedEffect
+        val nonceLiteral = JSONObject.quote(bridgeNonce)
+        webView.evaluateJavascript("window.__GCHAT_NATIVE_BRIDGE_NONCE=$nonceLiteral;", null)
+        val token = googleIdToken?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
         val tokenLiteral = JSONObject.quote(token)
         webView.evaluateJavascript(
             "window.GChatNativeAuth && window.GChatNativeAuth.signInWithGoogleIdToken($tokenLiteral).catch(function(e){console.error('Native Google sign-in handoff failed.',e);});",
@@ -510,6 +519,11 @@ private fun GChatWebShell(
                         val uri = request.url
                         if (uri.scheme == "https" && uri.host in trustedHosts) return false
                         return true
+                    }
+
+                    override fun onPageStarted(view: WebView, pageUrl: String, favicon: android.graphics.Bitmap?) {
+                        super.onPageStarted(view, pageUrl, favicon)
+                        pageReady = false
                     }
 
                     override fun onPageFinished(view: WebView, pageUrl: String) {
