@@ -1033,11 +1033,7 @@ private fun GChatWebShell(
                         } else request.deny()
                     }
                 }
-                loadUrl(if (BuildConfig.DEBUG) {
-                    "https://web-apk-parity.gchat-eli.pages.dev/"
-                } else {
-                    "https://gchat-eli.pages.dev/"
-                })
+                loadUrl(BuildConfig.GCHAT_WEB_APP_URL)
             }
         },
         update = { view ->

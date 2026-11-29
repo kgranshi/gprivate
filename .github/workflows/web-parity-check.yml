@@ -113,7 +113,7 @@ jobs:
         with:
           gradle-version: "9.3.1"
       - name: Build debug APK (validation artifact only)
-        run: gradle :app:assembleDebug --no-daemon
+        run: gradle -PGCHAT_WEB_APP_URL=https://web-apk-parity.gchat-eli.pages.dev/ :app:assembleDebug --no-daemon
       - name: Run Android unit tests
         run: gradle :app:testDebugUnitTest --no-daemon
       - name: Upload validation APK (not published)
