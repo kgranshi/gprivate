@@ -153,7 +153,7 @@ fun attemptAutoSignIn(
     scope: CoroutineScope,
 ) {
     if (Firebase.auth.currentUser != null) {
-        onAuthSuccess()
+        requestGoogleIdTokenForWeb(context, credentialManager, scope, onAuthSuccess)
         return
     }
     val clientId = resolveWebClientId(context)
@@ -262,7 +262,7 @@ fun AuthScreen(
     localUsername: String = "",
     localPasswordSalt: String = "",
     localPasswordHash: String = "",
-    onAuthSuccess: () -> Unit,
+    onAuthSuccess: (String) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -281,7 +281,7 @@ fun AuthScreen(
         attemptAutoSignIn(
             context = context,
             credentialManager = credentialManager,
-            onAuthSuccess = {
+            onAuthSuccess = { token ->
                 isAutoChecking = false
                 onAuthSuccess(token)
             },
@@ -298,7 +298,7 @@ fun AuthScreen(
         onGoogleSignInClicked(
             context = context,
             credentialManager = credentialManager,
-            onAuthSuccess = {
+            onAuthSuccess = { token ->
                 isSigningIn = false
                 onAuthSuccess(token)
             },
@@ -335,9 +335,9 @@ fun AuthScreen(
         attemptAutoSignIn(
             context = context,
             credentialManager = credentialManager,
-            onAuthSuccess = {
+            onAuthSuccess = { token ->
                 isSigningIn = false
-                onAuthSuccess()
+                onAuthSuccess(token)
             },
             onUnauthenticated = {
                 triggerGoogleSignIn()

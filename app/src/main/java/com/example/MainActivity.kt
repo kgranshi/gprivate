@@ -148,6 +148,11 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    fun requestWebMediaPermissions(request: PermissionRequest, permissions: Array<String>) {
+        pendingWebPermissionRequest = request
+        ActivityCompat.requestPermissions(this, permissions, WEB_MEDIA_PERMISSION_REQUEST)
+    }
+
     companion object {
         private const val WEB_MEDIA_PERMISSION_REQUEST = 7312
     }
@@ -976,12 +981,8 @@ private fun GChatWebShell(
                             request.grant(request.resources)
                         } else if (activity != null) {
                             activity.runOnUiThread {
-                                activity.pendingWebPermissionRequest = request
-                                ActivityCompat.requestPermissions(
-                                    activity,
-                                    missing.toTypedArray(),
-                                    MainActivity.WEB_MEDIA_PERMISSION_REQUEST,
-                                )
+                                (activity as? MainActivity)?.requestWebMediaPermissions(request, missing.toTypedArray())
+                                    ?: request.deny()
                             }
                         } else request.deny()
                     }
