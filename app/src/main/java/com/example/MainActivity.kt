@@ -2,6 +2,27 @@ package com.example
 
 import android.content.Context
 import android.content.ContextWrapper
+import android.Manifest
+import android.content.pm.PackageManager
+import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.webkit.WebSettings
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.GetCredentialException
+import com.example.ui.auth.requestGoogleIdTokenForWeb
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -113,6 +134,24 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class MainActivity : FragmentActivity() {
+    private var pendingWebPermissionRequest: PermissionRequest? = null
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != WEB_MEDIA_PERMISSION_REQUEST) return
+        val request = pendingWebPermissionRequest ?: return
+        pendingWebPermissionRequest = null
+        if (grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
+            request.grant(request.resources)
+        } else {
+            request.deny()
+        }
+    }
+
+    companion object {
+        private const val WEB_MEDIA_PERMISSION_REQUEST = 7312
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -138,6 +177,7 @@ private fun AppContent() {
     val localPasswordHash by privacyStore.localPasswordHash.collectAsStateWithLifecycle(initialValue = "")
 
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    var nativeGoogleIdToken by remember { mutableStateOf<String?>(null) }
     var forceSecurePrivateMode by remember { mutableStateOf(false) }
 
     // Biometric / Password Auto-Lock state (default 10 min)
@@ -149,9 +189,18 @@ private fun AppContent() {
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
             currentUser = auth.currentUser
+            if (auth.currentUser == null) nativeGoogleIdToken = null
         }
         Firebase.auth.addAuthStateListener(listener)
         onDispose { Firebase.auth.removeAuthStateListener(listener) }
+    }
+
+    LaunchedEffect(currentUser?.uid) {
+        if (currentUser != null && nativeGoogleIdToken.isNullOrBlank()) {
+            requestGoogleIdTokenForWeb(context, credentialManager, scope) { token ->
+                nativeGoogleIdToken = token
+            }
+        }
     }
 
     LaunchedEffect(autoLockTimeoutPref) {
@@ -278,7 +327,8 @@ private fun AppContent() {
             localUsername = localUsername,
             localPasswordSalt = localPasswordSalt,
             localPasswordHash = localPasswordHash,
-            onAuthSuccess = {
+            onAuthSuccess = { googleIdToken ->
+                nativeGoogleIdToken = googleIdToken
                 markUnlocked()
                 currentUser = Firebase.auth.currentUser
             }
@@ -549,6 +599,13 @@ private fun AppContent() {
                                     friendViewModel.completeOnboarding(chosenName, chosenUser, is18Plus, rawPass)
                                 },
                                 onSignOut = doSignOut,
+                            )
+                        } else if (!nativeGoogleIdToken.isNullOrBlank()) {
+                            GChatWebShell(
+                                googleIdToken = nativeGoogleIdToken!!,
+                                onNativeSignOut = {
+                                    performSafeSignOut(credentialManager, scope) { nativeGoogleIdToken = null }
+                                },
                             )
                         } else if (showAdminPanel && friendViewModel.isAdmin) {
                             val adminViewModel: AdminViewModel = viewModel(
@@ -846,6 +903,100 @@ private fun AppContent() {
             }
         }
     }
+}
+
+
+private class GChatAndroidBridge(
+    private val tokenProvider: () -> String,
+    private val signOutAction: () -> Unit,
+) {
+    @JavascriptInterface
+    fun getGoogleIdToken(): String = tokenProvider()
+
+    @JavascriptInterface
+    fun signOutNative() {
+        Handler(Looper.getMainLooper()).post { signOutAction() }
+    }
+}
+
+@Composable
+private fun GChatWebShell(
+    googleIdToken: String,
+    onNativeSignOut: () -> Unit,
+) {
+    val context = LocalContext.current
+    val activity = context.findFragmentActivity()
+    val bridge = remember {
+        GChatAndroidBridge(
+            tokenProvider = { googleIdToken },
+            signOutAction = onNativeSignOut,
+        )
+    }
+    AndroidView(
+        modifier = Modifier.fillMaxSize(),
+        factory = { ctx ->
+            WebView(ctx).apply {
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                settings.databaseEnabled = true
+                settings.mediaPlaybackRequiresUserGesture = false
+                settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                settings.allowFileAccess = false
+                settings.allowContentAccess = false
+                settings.javaScriptCanOpenWindowsAutomatically = false
+                settings.setSupportMultipleWindows(false)
+                settings.safeBrowsingEnabled = true
+                addJavascriptInterface(bridge, "GChatAndroid")
+                webViewClient = object : WebViewClient() {
+                    private val trustedHosts = setOf(
+                        "web-apk-parity.gchat-eli.pages.dev",
+                        "gchat-eli.pages.dev",
+                    )
+                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                        val uri = request.url
+                        if (uri.scheme == "https" && uri.host in trustedHosts) return false
+                        return true
+                    }
+                }
+                webChromeClient = object : WebChromeClient() {
+                    override fun onPermissionRequest(request: PermissionRequest) {
+                        val host = runCatching { Uri.parse(url).host }.getOrNull()
+                        if (host !in setOf("web-apk-parity.gchat-eli.pages.dev", "gchat-eli.pages.dev")) {
+                            request.deny()
+                            return
+                        }
+                        val required = buildList {
+                            if (PermissionRequest.RESOURCE_VIDEO_CAPTURE in request.resources) add(Manifest.permission.CAMERA)
+                            if (PermissionRequest.RESOURCE_AUDIO_CAPTURE in request.resources) add(Manifest.permission.RECORD_AUDIO)
+                        }.distinct()
+                        val missing = required.filter {
+                            ContextCompat.checkSelfPermission(ctx, it) != PackageManager.PERMISSION_GRANTED
+                        }
+                        if (missing.isEmpty()) {
+                            request.grant(request.resources)
+                        } else if (activity != null) {
+                            activity.runOnUiThread {
+                                activity.pendingWebPermissionRequest = request
+                                ActivityCompat.requestPermissions(
+                                    activity,
+                                    missing.toTypedArray(),
+                                    MainActivity.WEB_MEDIA_PERMISSION_REQUEST,
+                                )
+                            }
+                        } else request.deny()
+                    }
+                }
+                loadUrl(if (BuildConfig.DEBUG) {
+                    "https://web-apk-parity.gchat-eli.pages.dev/"
+                } else {
+                    "https://gchat-eli.pages.dev/"
+                })
+            }
+        },
+        update = { view ->
+            // The token is read from the bridge only during the trusted page's first load.
+        },
+    )
 }
 
 private tailrec fun Context.findFragmentActivity(): FragmentActivity? = when (this) {

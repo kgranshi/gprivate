@@ -256,8 +256,23 @@ window.GChatNativeAuth = Object.freeze({
   },
   async signOut() {
     if (auth) await signOut(auth);
+    if (window.GChatAndroid?.signOutNative) window.GChatAndroid.signOutNative();
   }
 });
+
+
+if (auth && window.GChatAndroid?.getGoogleIdToken) {
+  try {
+    const nativeGoogleIdToken = window.GChatAndroid.getGoogleIdToken();
+    if (nativeGoogleIdToken && !auth.currentUser) {
+      window.GChatNativeAuth.signInWithGoogleIdToken(nativeGoogleIdToken).catch((error) => {
+        console.error("Native G Chat authentication handoff failed.", error);
+      });
+    }
+  } catch (error) {
+    console.error("Could not read the native G Chat authentication handoff.", error);
+  }
+}
 
 // -------------------- App State --------------------
 const state = {
