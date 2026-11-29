@@ -1060,7 +1060,7 @@ $("create-family-btn").addEventListener("click", async () => {
     memberNames: { [uid]: myName },
     themeId: "MIDNIGHT_OBSIDIAN",
     music: { trackId: t.id, trackTitle: t.title, artist: t.artist, playing: false, positionSec: 0, updatedByUid: uid, updatedByName: myName },
-    game: { gameType: "NONE", status: "IDLE", board: [], currentTurnUid: "", winnerUid: "", playerXUid: "", playerOUid: "", updatedAtEpochMillis: 0 },
+    game: { gameType: "NONE", gameStatus: "IDLE", proposedByUid: "", proposedByName: "", turnUid: "", board: "", winnerUid: "", playerOneScore: 0, playerTwoScore: 0 },
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   });
@@ -1210,7 +1210,7 @@ async function startOrJoinPrivateRoom(friendship) {
       themeId: "MIDNIGHT_OBSIDIAN",
       music: { trackId: "midnight_lofi", trackTitle: "Midnight Lo-Fi Drift", artist: "G Private Synth", playing: false, positionSec: 0, updatedByUid: state.user.uid, updatedByName: myName },
       call: { callStatus: "IDLE", callType: "VOICE", callerUid: "", callerName: "", callerMuted: false, calleeMuted: false, cameraOn: false, videoPausedForGame: false, wasVideoBeforeGame: false, startedEpochMillis: 0 },
-      game: { gameType: "NONE", status: "IDLE", board: [], currentTurnUid: "", winnerUid: "", playerXUid: "", playerOUid: "", updatedAtEpochMillis: 0 },
+      game: { gameType: "NONE", gameStatus: "IDLE", proposedByUid: "", proposedByName: "", turnUid: "", board: "", winnerUid: "", playerOneScore: 0, playerTwoScore: 0 },
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -1475,7 +1475,7 @@ async function proposeWebGame(type) {
     gameType: type, gameStatus: "CHALLENGE",
     proposedByUid: state.user.uid,
     proposedByName: state.myProfile?.displayName || state.user.displayName || "Player",
-    turnUid: state.user.uid, board: "{}", winnerUid: "",
+    turnUid: state.user.uid, board: type === "BAGH_CHAL" ? JSON.stringify({ goatsPlaced: 0, goatsCaptured: 0, tigers: [0,4,20,24], goats: [], turn: "TIGER" }) : "{}", winnerUid: "",
     playerOneScore: 0, playerTwoScore: 0
   };
   await updateDoc(doc(db, "rooms", state.activeId), { game, updatedAt: serverTimestamp() });
@@ -1515,7 +1515,7 @@ function buildWebGameContext(game) {
   try { board = JSON.parse(board); } catch { board = {}; }
   return {
     roomCode: room.roomCode || room.id || state.activeId,
-    gameType: game.gameType || "NONE", gameId: String(game.gameType || "").toLowerCase(),
+    gameType: game.gameType || "NONE", gameId: game.gameType === "HTML_WEB_GAME" ? String(board).split("|")[0] : String(game.gameType || "").toLowerCase(),
     gameStatus: game.gameStatus || "IDLE", myUid: uid, myName: me,
     partnerUid, partnerName: partner, isPlayerOne: isOne, isSolo: !partnerUid,
     isMyTurn: game.turnUid === uid, turnUid: game.turnUid || "",
@@ -1539,7 +1539,7 @@ function syncWebGameFrame() {
   const game = currentPrivateGame();
   const stage = $("web-game-stage");
   if (!stage) return;
-  const supported = ["LUDO", "CHESS", "CARROM", "POOL"];
+  const supported = ["LUDO", "CHESS", "CARROM", "POOL", "BAGH_CHAL"];
   if (game.gameStatus === "ACTIVE" && supported.includes(game.gameType)) {
     stage.classList.remove("hidden");
     const frame = $("web-game-frame");
@@ -1568,7 +1568,7 @@ window.GPrivateRoomBridge = {
       ? (state.user.uid === oneUid ? room.memberTwoUid : oneUid)
       : state.user.uid;
     await updateDoc(doc(db, "rooms", state.activeId), {
-      "game.board": stateJson, "game.turnUid": nextUid || state.user.uid,
+      "game.board": stateJson, "game.turnUid": nextTurnToken === "ME" ? state.user.uid : (nextUid || game.turnUid || state.user.uid),
       updatedAt: serverTimestamp()
     });
   },
@@ -1576,7 +1576,7 @@ window.GPrivateRoomBridge = {
     const room = state.privateRoom;
     if (!room) return;
     const oneUid = room.memberOneUid || room.ownerUid || room.createdByUid || "";
-    const winnerUid = result === "P1" ? oneUid : room.memberTwoUid;
+    const winnerUid = result === "DRAW" ? "DRAW" : result === "P1" ? oneUid : result === "P2" ? (room.memberTwoUid || "BOT_AI") : result === "ME" ? state.user.uid : result === "PARTNER" ? (state.user.uid === oneUid ? room.memberTwoUid : oneUid) : (result === "BOT_AI" ? "BOT_AI" : state.user.uid);
     await updateDoc(doc(db, "rooms", state.activeId), {
       "game.gameStatus": "FINISHED", "game.winnerUid": winnerUid || state.user.uid,
       updatedAt: serverTimestamp()
@@ -1598,7 +1598,7 @@ function renderGamesList() {
     ["CHESS", "Chess"],
     ["CARROM", "Carrom Board"],
     ["POOL", "8-Ball Pool"],
-    ["BAGH_CHAL", "Bagh-Chal (Web version pending)"]
+    ["BAGH_CHAL", "Bagh-Chal (Tiger & Goats)"]
   ];
   if (game.gameStatus === "CHALLENGE") {
     box.appendChild(el("div", { class: "card" }, [
