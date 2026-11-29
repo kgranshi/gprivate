@@ -1663,8 +1663,10 @@ async function stopWatchTogether(){
  const room=state.privateRoom;if(!room)return;
  await updateDoc(doc(db,"rooms",room.roomCode),{watch:{videoUrl:"",videoId:"",title:"",playing:false,positionSec:0,updatedByUid:"",updatedByName:""},updatedAt:serverTimestamp()});
  state.lastWatchSyncKey="";
+ try{state.youtubePlayer?.stopVideo?.();}catch{}
 }
-\n// -------------------- Music Player --------------------
+
+// -------------------- Music Player --------------------
 function renderMusicTracksList() {
   const list = $("music-tracks-list");
   clear(list);
