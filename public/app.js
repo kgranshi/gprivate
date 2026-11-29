@@ -1,4 +1,5 @@
 import { GCHAT_CONTRACT } from "./shared-contract.js";
+import { GCHAT_ROOM_THEMES } from "./room-themes.js";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-app.js";
 import {
   getAuth,
@@ -1099,13 +1100,7 @@ document.querySelectorAll(".room-subtab").forEach((btn) => {
   btn.addEventListener("click", () => switchSubtab(btn.dataset.subtab));
 });
 
-const BUILTIN_ROOM_THEMES={
- MIDNIGHT_OBSIDIAN:{bg:"#10121A",glow:"#2A2136",surface:"#151822",elevated:"#1D2130",bright:"#262B3D",text:"#F3EFEA",muted:"#B3B7C7",primary:"#E5B97E",secondary:"#E87A90",mine:"#422C0E",mineText:"#FFDBB2",partner:"#262B3D",partnerText:"#F3EFEA"},
- VELVET_ROSE:{bg:"#160E14",glow:"#3D192B",surface:"#1E131B",elevated:"#291A24",bright:"#35222F",text:"#F9EFF3",muted:"#CBB4C0",primary:"#F29CB0",secondary:"#F3C68F",mine:"#5B1B2D",mineText:"#FFD9E1",partner:"#35222F",partnerText:"#F9EFF3"},
- EMERALD_SANCTUARY:{bg:"#0D1514",glow:"#15362E",surface:"#121C1A",elevated:"#192724",bright:"#21332F",text:"#ECF4F1",muted:"#A3BEB6",primary:"#6CD9B4",secondary:"#E7C98B",mine:"#124234",mineText:"#B6F7DF",partner:"#21332F",partnerText:"#ECF4F1"},
- SUNSET_EMBER:{bg:"#161013",glow:"#401E1D",surface:"#1E1619",elevated:"#2A1E22",bright:"#36272C",text:"#FBF0EC",muted:"#CBB5AE",primary:"#FF9E75",secondary:"#EAC27A",mine:"#5D2410",mineText:"#FFDBCC",partner:"#36272C",partnerText:"#FBF0EC"},
- ARCTIC_SLATE:{bg:"#F4F6FA",glow:"#DDE6FA",surface:"#FFFFFF",elevated:"#EAEFF7",bright:"#E0E7F2",text:"#141824",muted:"#535B70",primary:"#2B59C3",secondary:"#C94B6D",mine:"#DCE5FF",mineText:"#08225E",partner:"#FFFFFF",partnerText:"#141824"}
-};
+const BUILTIN_ROOM_THEMES=GCHAT_ROOM_THEMES;
 function applyRoomTheme(){
  const room=state.activeMode==="private"?state.privateRoom:state.activeMode==="family"?state.familyRooms.find(r=>r.id===state.activeId):null;
  const id=room?.themeId||"MIDNIGHT_OBSIDIAN";
