@@ -49,6 +49,11 @@ jobs:
           grep -q "requestGoogleIdTokenForWeb" app/src/main/java/com/example/ui/auth/AuthScreen.kt
           grep -q "onShowFileChooser" app/src/main/java/com/example/MainActivity.kt
           grep -q "onPermissionRequest" app/src/main/java/com/example/MainActivity.kt
+          grep -q "saveLocalVaultCredentials" app/src/main/java/com/example/MainActivity.kt
+          grep -q "setSpeakerphoneEnabled" app/src/main/java/com/example/MainActivity.kt
+          grep -q "Android Device Security" public/app.js
+          grep -q "hashAppPassword" public/app.js
+          grep -q "ob-confirm-password" public/index.html
           grep -q "startPrivateRoomCall" public/app.js
           grep -q "sendPrivateMediaBytes" public/app.js
           grep -q "exitAndClearPrivateRoom" public/app.js
