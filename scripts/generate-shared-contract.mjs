@@ -38,8 +38,8 @@ await mkdir(path.join(root,"app/src/main/java/com/example/shared"),{recursive:tr
 await writeFile(path.join(root,"public/shared-contract.js"),js);
 const themesJs="export const GCHAT_ROOM_THEMES = Object.freeze("+JSON.stringify(c.roomThemes,null,2)+");\n";
 await writeFile(path.join(root,"public/room-themes.js"),themesJs);
-const layoutCss=Object.entries(c.layoutTokens).map(([k,v])=>"  --"+k.replace(/[A-Z]/g,m=>"-"+m.toLowerCase())+": "+v+"px;").join("\\n");
-await writeFile(path.join(root,"public/design-tokens.css"),css.replace(":root {",":root {").replace("\\n}", "\\n"+layoutCss+"\\n}"));
+const layoutCss=Object.entries(c.layoutTokens).map(([k,v])=>"  --"+k.replace(/[A-Z]/g,m=>"-"+m.toLowerCase())+": "+v+"px;").join("\n");
+await writeFile(path.join(root,"public/design-tokens.css"),css.replace(":root {",":root {").replace("\n}", "\n"+layoutCss+"\n}"));
 await writeFile(path.join(root,"app/src/main/java/com/example/shared/GChatContract.kt"),kotlin);
 const hexColors=Object.entries(c.designTokens).filter(([,v])=>/^#[0-9a-fA-F]{6}$/.test(v));
 const designKt=`package com.example.shared\n\nimport androidx.compose.ui.graphics.Color\n\n/** Generated from shared/contract/gchat-contract.json. Do not edit by hand. */\nobject GChatDesignTokens {\n${hexColors.map(([k,v])=>`    val ${kotlinName(k)} = Color(0xFF${v.slice(1).toUpperCase()})`).join("\n")}\n}\n`;
@@ -48,6 +48,6 @@ const themePaletteKeys=["bg","glow","surface","elevated","bright","text","muted"
 const themePalette=(name,p)=>"    val "+name+" = mapOf("+themePaletteKeys.map(k=>JSON.stringify(k)+" to Color(0xFF"+p[k].slice(1).toUpperCase()+")").join(", ")+")";
 const roomThemesKt=`package com.example.shared\n\nimport androidx.compose.ui.graphics.Color\n\n/** Generated from shared/contract/gchat-contract.json. Do not edit by hand. */\nobject GChatRoomThemeTokens {\n${Object.entries(c.roomThemes).map(([name,p])=>themePalette(name,p)).join("\n")}\n}\n`;
 await writeFile(path.join(root,"app/src/main/java/com/example/shared/GChatRoomThemeTokens.kt"),roomThemesKt);
-const layoutKt=`package com.example.shared\\n\\nimport androidx.compose.ui.unit.dp\\n\\n/** Generated from shared/contract/gchat-contract.json. Do not edit by hand. */\\nobject GChatLayoutTokens {\\n${Object.entries(c.layoutTokens).map(([k,v])=>"    val "+kotlinName(k)+" = "+v+".dp").join("\\n")}\\n}\\n`;
+const layoutKt=`package com.example.shared\n\nimport androidx.compose.ui.unit.dp\n\n/** Generated from shared/contract/gchat-contract.json. Do not edit by hand. */\nobject GChatLayoutTokens {\n${Object.entries(c.layoutTokens).map(([k,v])=>"    val "+kotlinName(k)+" = "+v+".dp").join("\n")}\n}\n`;
 await writeFile(path.join(root,"app/src/main/java/com/example/shared/GChatLayoutTokens.kt"),layoutKt);
 console.log("Generated Web + Android contracts and design tokens from one source.");

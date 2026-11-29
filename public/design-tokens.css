@@ -21,4 +21,16 @@
   --radius-lg: 18px;
   --radius-md: 12px;
   --radius-pill: 999px;
+  --shape-small-dp: 12px;
+  --shape-medium-dp: 18px;
+  --shape-large-dp: 24px;
+  --shape-extra-large-dp: 28px;
+  --spacing-x-small-dp: 4px;
+  --spacing-small-dp: 8px;
+  --spacing-medium-dp: 12px;
+  --spacing-large-dp: 16px;
+  --spacing-extra-large-dp: 24px;
+  --control-height-dp: 48px;
+  --input-height-dp: 52px;
+  --icon-button-size-dp: 44px;
 }
