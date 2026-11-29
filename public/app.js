@@ -1035,7 +1035,7 @@ function openPrivateRoomSettings() {
     const wallpaper=el("input",{class:"input",maxlength:"500",value:room.customWallpaperUrl||"",placeholder:"https:// wallpaper image URL"});
     const theme=el("select",{class:"input"});
     [["MIDNIGHT_OBSIDIAN","Midnight Obsidian"],["VELVET_ROSE","Velvet Rose"],["EMERALD_SANCTUARY","Emerald Sanctuary"],["SUNSET_EMBER","Sunset Ember"],["ARCTIC_SLATE","Arctic Slate"]].forEach(([v,t])=>theme.appendChild(el("option",{value:v,text:t})));
-    state.catalogThemes.forEach(t=>theme.appendChild(el("option",{value:t.themeId,text:t.name||t.themeId})));
+    state.catalogThemes.filter(t=>(t.audienceScope!=="FAMILY_ONLY")&&(t.audienceScope!=="PRIVATE_ADULT"||state.myProfile?.ageVerified18Plus===true)).forEach(t=>theme.appendChild(el("option",{value:t.themeId,text:t.name||t.themeId})));
     theme.value=room.themeId||"MIDNIGHT_OBSIDIAN";
     const preview=el("input",{type:"checkbox"});preview.checked=room.notificationPreviewsEnabled===true;
     const browserNotif=el("button",{class:"btn btn-secondary btn-sm",text:"Enable browser call notifications",onclick:async()=>{if(!("Notification"in window))return showToast("This browser does not support notifications.");const permission=await Notification.requestPermission();showToast(permission==="granted"?"Call notifications enabled.":"Notification permission not granted.");}});
@@ -1104,7 +1104,7 @@ const BUILTIN_ROOM_THEMES={
 function applyRoomTheme(){
  const room=state.activeMode==="private"?state.privateRoom:state.activeMode==="family"?state.familyRooms.find(r=>r.id===state.activeId):null;
  const id=room?.themeId||"MIDNIGHT_OBSIDIAN";
- const custom=state.catalogThemes.find(t=>t.themeId===id);
+ const custom=state.catalogThemes.find(t=>t.themeId===id&&(state.activeMode==="family"?t.audienceScope!=="PRIVATE_ADULT":t.audienceScope!=="FAMILY_ONLY")&&(t.audienceScope!=="PRIVATE_ADULT"||state.myProfile?.ageVerified18Plus===true));
  const base=BUILTIN_ROOM_THEMES[id]||BUILTIN_ROOM_THEMES.MIDNIGHT_OBSIDIAN;
  const color=custom?{bg:custom.bgHex||base.bg,glow:custom.bgGlowHex||base.glow,surface:base.surface,elevated:base.elevated,bright:base.bright,text:base.text,muted:base.muted,primary:custom.primaryHex||base.primary,secondary:custom.secondaryHex||base.secondary,mine:custom.myBubbleHex||base.mine,mineText:custom.myTextHex||base.mineText,partner:custom.partnerBubbleHex||base.partner,partnerText:custom.partnerTextHex||base.partnerText,input:custom.inputBarHex||base.surface}:base;
  const root=document.documentElement;
@@ -2121,7 +2121,7 @@ function renderGamesList() {
     el("strong", { text: title }),
     el("button", { class: "btn btn-primary btn-sm", text: "Play", onclick: () => proposeWebGame(type).catch(e => showToast(e.message)) })
   ])));
-  state.catalogGames.filter(cg=>["TRUTH_OR_DARE","COUPLE_QUIZ","WORD_SCRAMBLE"].includes(cg.templateType)).forEach(cg=>box.appendChild(el("div",{class:"card card-row"},[
+  state.catalogGames.filter(cg=>["TRUTH_OR_DARE","COUPLE_QUIZ","WORD_SCRAMBLE"].includes(cg.templateType)&&cg.audienceScope!=="FAMILY_ONLY"&&(cg.audienceScope!=="PRIVATE_ADULT"||state.myProfile?.ageVerified18Plus===true)&&(cg.templateType!=="TRUTH_OR_DARE"||state.myProfile?.ageVerified18Plus===true)).forEach(cg=>box.appendChild(el("div",{class:"card card-row"},[
     el("div",{},[el("strong",{text:cg.title||cg.gameId}),el("div",{class:"muted",text:cg.description||cg.templateType})]),
     el("button",{class:"btn btn-primary btn-sm",text:"Play",onclick:()=>proposeWebCustomGame(cg).catch(e=>showToast(e.message))})
   ])));
