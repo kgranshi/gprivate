@@ -322,6 +322,7 @@ private fun resolveGameTarget(
         "CHESS" -> GameWebTarget.LocalAsset("chess.html")
         "CARROM" -> GameWebTarget.LocalAsset("carrom.html")
         "POOL" -> GameWebTarget.LocalAsset("pool.html")
+        "BAGH_CHAL" -> GameWebTarget.LocalAsset("bagh_chal.html")
         "HTML_WEB_GAME" -> {
             val gameId = board.substringBefore("|")
             val cg = catalogGames.firstOrNull { it.gameId == gameId }
