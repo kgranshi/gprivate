@@ -264,6 +264,10 @@ const state = {
   // Call state
   callMinimized: false,
   activeWebGame: null,
+  privateRoomPc: null,
+  privateRoomSignalUnsub: null,
+  processedPrivateSignals: new Set(),
+  privateRoomCallMinimized: false,
   pc: null,
   localStream: null,
   facingMode: "user",
@@ -1624,6 +1628,139 @@ function renderGamesList() {
     el("strong", { text: title }),
     el("button", { class: "btn btn-primary btn-sm", text: "Play", onclick: () => proposeWebGame(type).catch(e => showToast(e.message)) })
   ])));
+}
+
+// -------------------- Android-compatible Private Room WebRTC --------------------
+async function sendPrivateRoomSignal(type, payload) {
+  const room = state.privateRoom;
+  if (!room || !state.user) return;
+  await addDoc(collection(db, "rooms", room.roomCode, "call_signals"), {
+    roomId: room.roomCode, senderUid: state.user.uid, memberUids: room.memberUids,
+    signalType: type, payload: JSON.stringify(payload).slice(0, 31500), createdAt: serverTimestamp()
+  });
+}
+
+async function startPrivateRoomCall(callType) {
+  const room = state.privateRoom;
+  if (!room || !room.memberUids?.includes(state.user.uid)) return;
+  if (room.call?.callStatus !== "IDLE") return showToast("A room call is already in progress.");
+  const session = Date.now();
+  const callerName = state.myProfile?.displayName || state.user.displayName || "Member";
+  await updateDoc(doc(db, "rooms", room.roomCode), {
+    call: { callStatus:"RINGING", callType, callerUid:state.user.uid, callerName, callerMuted:false, calleeMuted:false, cameraOn:callType==="VIDEO", videoPausedForGame:false, wasVideoBeforeGame:false, startedEpochMillis:session },
+    updatedAt:serverTimestamp()
+  });
+  await beginPrivateRoomRtc(room, callType, true, session);
+  renderPrivateRoomCallUi();
+}
+
+async function acceptPrivateRoomCall() {
+  const room = state.privateRoom;
+  if (!room?.call || room.call.callStatus !== "RINGING" || room.call.callerUid === state.user.uid) return;
+  const call = room.call;
+  const pauseVideo = call.callType === "VIDEO" && room.game?.gameStatus === "ACTIVE";
+  await updateDoc(doc(db, "rooms", room.roomCode), {
+    "call.callStatus":"ACTIVE", "call.cameraOn":call.callType==="VIDEO" && !pauseVideo,
+    "call.videoPausedForGame":pauseVideo, updatedAt:serverTimestamp()
+  });
+  await beginPrivateRoomRtc(room, call.callType, false, call.startedEpochMillis);
+  renderPrivateRoomCallUi();
+}
+
+async function beginPrivateRoomRtc(room, callType, isCaller, session) {
+  teardownPrivateRoomRtc();
+  state.processedPrivateSignals.clear();
+  const pc = new RTCPeerConnection(await getRtcIceConfig());
+  state.privateRoomPc = pc;
+  const stream = await navigator.mediaDevices.getUserMedia({audio:true,video:callType==="VIDEO" ? {facingMode:state.facingMode}:false});
+  state.localStream = stream;
+  $("local-video").srcObject = stream;
+  stream.getTracks().forEach(track=>pc.addTrack(track,stream));
+  pc.ontrack = e => { if(e.streams?.[0]) $("remote-video").srcObject=e.streams[0]; };
+  pc.onicecandidate = e => { if(e.candidate) sendPrivateRoomSignal("ICE",{session,sdpMid:e.candidate.sdpMid,sdpMLineIndex:e.candidate.sdpMLineIndex,candidate:e.candidate.candidate}).catch(()=>{}); };
+  if(isCaller) {
+    const offer=await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    await sendPrivateRoomSignal("OFFER",{session,sdp:offer.sdp});
+  }
+}
+
+async function processPrivateRoomSignals(snap, roomId) {
+  const pc=state.privateRoomPc;
+  if(!pc || state.privateRoom?.roomCode!==roomId) return;
+  const currentSession=state.privateRoom?.call?.startedEpochMillis || 0;
+  for(const d of snap.docs) {
+    if(state.processedPrivateSignals.has(d.id)) continue;
+    const sig=d.data();
+    if(sig.senderUid===state.user.uid) {state.processedPrivateSignals.add(d.id);continue;}
+    let payload={};try{payload=JSON.parse(sig.payload||"{}")}catch{continue}
+    if(payload.session && currentSession && payload.session!==currentSession) continue;
+    state.processedPrivateSignals.add(d.id);
+    try {
+      if(sig.signalType==="OFFER") {
+        await pc.setRemoteDescription({type:"offer",sdp:payload.sdp});
+        const answer=await pc.createAnswer();await pc.setLocalDescription(answer);
+        await sendPrivateRoomSignal("ANSWER",{session:currentSession,sdp:answer.sdp});
+      } else if(sig.signalType==="ANSWER") {
+        await pc.setRemoteDescription({type:"answer",sdp:payload.sdp});
+      } else if(sig.signalType==="ICE" && payload.candidate) {
+        await pc.addIceCandidate({candidate:payload.candidate,sdpMid:payload.sdpMid||null,sdpMLineIndex:payload.sdpMLineIndex??0});
+      } else if(sig.signalType==="HANGUP") {
+        teardownPrivateRoomRtc();
+      }
+    } catch(err){console.warn("Private room signal processing:",err)}
+  }
+}
+
+function renderPrivateRoomCallUi() {
+  const room=state.privateRoom, call=room?.call;
+  if(!room || !call || call.callStatus==="IDLE") {
+    $("incoming-call-banner").classList.add("hidden");
+    $("call-stage-inline").classList.add("hidden");
+    if(state.privateRoomPc) teardownPrivateRoomRtc();
+    return;
+  }
+  const isCaller=call.callerUid===state.user.uid;
+  const video=call.callType==="VIDEO" && !call.videoPausedForGame;
+  if(call.callStatus==="RINGING" && !isCaller) {
+    $("incoming-call-title").textContent=(call.callerName||"Partner")+" • "+(video?"Video Call":"Voice Call");
+    $("incoming-call-subtitle").textContent="Incoming private room call";
+    $("incoming-call-banner").classList.remove("hidden");
+    $("accept-call-btn").onclick=()=>acceptPrivateRoomCall().catch(e=>showToast(e.message));
+    $("decline-call-btn").onclick=()=>endPrivateRoomCall();
+    return;
+  }
+  $("incoming-call-banner").classList.add("hidden");
+  const name=call.callerUid===state.user.uid?(room.memberTwoName||"Partner"):(call.callerName||room.memberOneName||"Partner");
+  if(call.callStatus==="ACTIVE" && video && !state.privateRoomCallMinimized) {
+    $("call-stage-inline").classList.add("hidden");$("call-fullscreen").classList.remove("hidden");
+    $("fs-partner-name").textContent=name;$("fs-call-status").textContent="Private room video call";
+    $("fs-end-btn").onclick=()=>endPrivateRoomCall();
+    $("fs-minimize-btn").onclick=()=>{state.privateRoomCallMinimized=true;renderPrivateRoomCallUi()};
+  } else {
+    $("call-fullscreen").classList.add("hidden");$("call-stage-inline").classList.remove("hidden");
+    $("inline-call-label").textContent=(video?"Video":"Voice")+" • "+name;
+    $("inline-call-sub").textContent=call.callStatus==="RINGING"?"Ringing…":"Connected";
+    $("inline-expand-btn").classList.toggle("hidden",!(video&&call.callStatus==="ACTIVE"));
+    $("inline-expand-btn").onclick=()=>{state.privateRoomCallMinimized=false;renderPrivateRoomCallUi()};
+    $("inline-end-btn").onclick=()=>endPrivateRoomCall();
+    $("inline-mute-btn").onclick=()=>{state.micMuted=!state.micMuted;state.localStream?.getAudioTracks().forEach(t=>t.enabled=!state.micMuted);$("inline-mute-btn").textContent=state.micMuted?"Unmute":"Mute"};
+  }
+}
+
+async function endPrivateRoomCall() {
+  const room=state.privateRoom;if(!room)return;
+  try{await sendPrivateRoomSignal("HANGUP",{session:room.call?.startedEpochMillis||0})}catch{}
+  teardownPrivateRoomRtc();
+  state.privateRoomCallMinimized=false;
+  await updateDoc(doc(db,"rooms",room.roomCode),{call:{callStatus:"IDLE",callType:"VOICE",callerUid:"",callerName:"",callerMuted:false,calleeMuted:false,cameraOn:false,videoPausedForGame:false,wasVideoBeforeGame:false,startedEpochMillis:0},updatedAt:serverTimestamp()});
+  renderPrivateRoomCallUi();
+}
+
+function teardownPrivateRoomRtc() {
+  if(state.privateRoomPc){try{state.privateRoomPc.close()}catch{}state.privateRoomPc=null}
+  if(state.localStream){state.localStream.getTracks().forEach(t=>t.stop());state.localStream=null}
+  $("local-video").srcObject=null;$("remote-video").srcObject=null;
 }
 
 // -------------------- WebRTC Calling (Offline Block + 28s Auto-Cut + Full-Screen Answered Video) --------------------
