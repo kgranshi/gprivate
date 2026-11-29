@@ -1038,6 +1038,7 @@ function openPrivateRoomSettings() {
     state.catalogThemes.forEach(t=>theme.appendChild(el("option",{value:t.themeId,text:t.name||t.themeId})));
     theme.value=room.themeId||"MIDNIGHT_OBSIDIAN";
     const preview=el("input",{type:"checkbox"});preview.checked=room.notificationPreviewsEnabled===true;
+    const browserNotif=el("button",{class:"btn btn-secondary btn-sm",text:"Enable browser call notifications",onclick:async()=>{if(!("Notification"in window))return showToast("This browser does not support notifications.");const permission=await Notification.requestPermission();showToast(permission==="granted"?"Call notifications enabled.":"Notification permission not granted.");}});
     const typing=el("input",{type:"checkbox"});typing.checked=state.typingEnabled;
     const moodSharing=el("input",{type:"checkbox"});moodSharing.checked=state.moodSharingEnabled;
     const mood=el("input",{class:"input",maxlength:"40",value:state.myMood,placeholder:"Your mood/status (optional)"});
@@ -1045,6 +1046,7 @@ function openPrivateRoomSettings() {
     card.appendChild(el("label",{class:"field-label"},[el("span",{class:"muted",text:"Shared theme"}),theme]));
     card.appendChild(el("label",{class:"field-label"},[el("span",{class:"muted",text:"Custom wallpaper HTTPS URL"}),wallpaper]));
     card.appendChild(el("label",{class:"card-row"},[el("span",{text:"Show notification previews"}),preview]));
+    card.appendChild(browserNotif);
     card.appendChild(el("label",{class:"card-row"},[el("span",{text:"Typing indicator"}),typing]));
     card.appendChild(el("label",{class:"card-row"},[el("span",{text:"Share mood"}),moodSharing]));
     card.appendChild(el("label",{class:"field-label"},[el("span",{class:"muted",text:"Mood / status"}),mood]));
