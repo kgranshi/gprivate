@@ -21,6 +21,10 @@ jobs:
           node-version: "22"
       - name: Check Web JavaScript syntax
         run: node --check public/app.js
+      - name: Verify generated shared contracts and design tokens
+        run: |
+          node scripts/generate-shared-contract.mjs
+          git diff --exit-code -- public/shared-contract.js public/design-tokens.css app/src/main/java/com/example/shared/GChatContract.kt
       - name: Verify single-source Android/Web game assets
         run: |
           node scripts/sync-shared-games.mjs
