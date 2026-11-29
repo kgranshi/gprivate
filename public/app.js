@@ -2317,10 +2317,11 @@ async function getRtcIceConfig() {
     { urls: "stun:stun1.l.google.com:19302" },
   ];
   const ic = state.iceConfig;
+  const turnEndpoint = (ic?.meteredApiUrl || "https://gchat-turn.kgranshi.workers.dev/turn-credentials").trim();
   // Fetch fresh short-lived Cloudflare TURN credentials for every new call.
-  if (ic?.meteredApiUrl && ic.meteredApiUrl.startsWith("https://")) {
+  if (turnEndpoint.startsWith("https://")) {
     try {
-      const resp = await fetch(ic.meteredApiUrl, {
+      const resp = await fetch(turnEndpoint, {
         method: "GET",
         cache: "no-store",
         headers: { Accept: "application/json" },
@@ -2680,7 +2681,7 @@ $("open-admin-btn").addEventListener("click", () => {
   if (!state.isAdmin) return;
   showModal((card, close) => {
     card.appendChild(el("h3", { text: "Admin Studio (G Chat Control)" }));
-    card.appendChild(el("p", { class: "muted", text: "Manage Cloudflare R2 MP3 songs, Bulk upload, TURN ICE servers, and App APK Update link." }));
+    card.appendChild(el("p", { class: "muted", text: "Manage Cloudflare R2 MP3 songs, Bulk upload, TURN ICE servers, and App APK Update link. Cloudflare TURN endpoint is prefilled." }));
 
     // 1. Single MP3 with Auto Title/Artist
     const urlInput = el("input", { class: "input", placeholder: "https://pub-xxx.r2.dev/Artist%20-%20Song.mp3" });
@@ -2826,7 +2827,7 @@ $("open-admin-btn").addEventListener("click", () => {
     });
     const meteredInput = el("input", {
       class: "input",
-      value: state.iceConfig?.meteredApiUrl || "",
+      value: state.iceConfig?.meteredApiUrl || "https://gchat-turn.kgranshi.workers.dev/turn-credentials",
       placeholder: "https://gchat-turn.kgranshi.workers.dev/turn-credentials",
     });
     const saveInfraBtn = el("button", {
