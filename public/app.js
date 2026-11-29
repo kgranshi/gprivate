@@ -263,6 +263,7 @@ const state = {
   decryptedTexts: new Map(),
   // Call state
   callMinimized: false,
+  activeWebGame: null,
   pc: null,
   localStream: null,
   facingMode: "user",
@@ -1252,6 +1253,8 @@ async function openPrivateRoom(roomId, secret) {
       state.privateKey = await deriveEpochKey(roomId, state.privateSecret, ep);
       renderActiveHeader();
       renderRoomMusicState();
+      renderGamesList();
+      syncWebGameFrame();
     })
   );
 
@@ -1453,21 +1456,174 @@ $("music-play-pause-btn").addEventListener("click", async () => {
   });
 });
 
+function currentPrivateGame() {
+  return state.privateRoom?.game || {};
+}
+
+function webGameName(type) {
+  return ({ LUDO: "Nepali Ludo", CHESS: "Chess", CARROM: "Carrom", POOL: "8-Ball Pool", BAGH_CHAL: "Bagh-Chal" })[type] || type;
+}
+
+async function proposeWebGame(type) {
+  const room = state.privateRoom;
+  if (!room || state.activeMode !== "private") return;
+  if (!["LUDO", "CHESS", "CARROM", "POOL"].includes(type)) {
+    showToast("Bagh-Chal Web version is still being built.");
+    return;
+  }
+  const game = {
+    gameType: type, gameStatus: "CHALLENGE",
+    proposedByUid: state.user.uid,
+    proposedByName: state.myProfile?.displayName || state.user.displayName || "Player",
+    turnUid: state.user.uid, board: "{}", winnerUid: "",
+    playerOneScore: 0, playerTwoScore: 0
+  };
+  await updateDoc(doc(db, "rooms", state.activeId), { game, updatedAt: serverTimestamp() });
+  showToast(type + " invitation sent.");
+}
+
+async function acceptWebGame() {
+  const game = currentPrivateGame();
+  if (!game.gameType || game.gameStatus !== "CHALLENGE") return;
+  const initialBoard = game.gameType === "LUDO" || game.gameType === "CHESS" ||
+    game.gameType === "CARROM" || game.gameType === "POOL" ? "{}" : game.board || "{}";
+  await updateDoc(doc(db, "rooms", state.activeId), {
+    game: { ...game, gameStatus: "ACTIVE", turnUid: game.proposedByUid || state.user.uid, board: initialBoard, winnerUid: "" },
+    updatedAt: serverTimestamp()
+  });
+}
+
+async function closeWebGame() {
+  if (!state.activeId || state.activeMode !== "private") return;
+  await updateDoc(doc(db, "rooms", state.activeId), {
+    game: { gameType: "NONE", gameStatus: "IDLE", proposedByUid: "", proposedByName: "", turnUid: "", board: "", winnerUid: "", playerOneScore: 0, playerTwoScore: 0 },
+    updatedAt: serverTimestamp()
+  });
+  state.activeWebGame = null;
+}
+
+function buildWebGameContext(game) {
+  const room = state.privateRoom || {};
+  const uid = state.user?.uid || "";
+  const oneUid = room.memberOneUid || room.ownerUid || room.createdByUid || "";
+  const twoUid = room.memberTwoUid || "";
+  const isOne = uid === oneUid;
+  const partnerUid = isOne ? twoUid : oneUid;
+  const me = state.myProfile?.displayName || state.user?.displayName || "Player";
+  const partner = state.presenceMap.get(partnerUid)?.displayName || "Partner";
+  let board = game.board || "{}";
+  try { board = JSON.parse(board); } catch { board = {}; }
+  return {
+    roomCode: room.roomCode || room.id || state.activeId,
+    gameType: game.gameType || "NONE", gameId: String(game.gameType || "").toLowerCase(),
+    gameStatus: game.gameStatus || "IDLE", myUid: uid, myName: me,
+    partnerUid, partnerName: partner, isPlayerOne: isOne, isSolo: !partnerUid,
+    isMyTurn: game.turnUid === uid, turnUid: game.turnUid || "",
+    winnerUid: game.winnerUid || "", playerOneUid: oneUid, playerOneName: isOne ? me : partner,
+    playerTwoUid: twoUid, playerTwoName: isOne ? partner : me,
+    playerOneScore: game.playerOneScore || 0, playerTwoScore: game.playerTwoScore || 0,
+    board
+  };
+}
+
+function pushWebGameContext() {
+  const frame = $("web-game-frame");
+  const game = currentPrivateGame();
+  if (!frame?.contentWindow || game.gameStatus !== "ACTIVE") return;
+  const context = buildWebGameContext(game);
+  const board = typeof game.board === "string" ? game.board : JSON.stringify(game.board || {});
+  frame.contentWindow.postMessage({ type: "GCHAT_ROOM_GAME_STATE", board, context }, location.origin);
+}
+
+function syncWebGameFrame() {
+  const game = currentPrivateGame();
+  const stage = $("web-game-stage");
+  if (!stage) return;
+  const supported = ["LUDO", "CHESS", "CARROM", "POOL"];
+  if (game.gameStatus === "ACTIVE" && supported.includes(game.gameType)) {
+    stage.classList.remove("hidden");
+    const frame = $("web-game-frame");
+    const src = "./games/" + game.gameType.toLowerCase() + ".html";
+    if (frame.dataset.gameSrc !== src) {
+      frame.dataset.gameSrc = src;
+      frame.src = src;
+    } else {
+      pushWebGameContext();
+    }
+  } else {
+    stage.classList.add("hidden");
+    const frame = $("web-game-frame");
+    if (frame) { frame.src = "about:blank"; frame.dataset.gameSrc = ""; }
+  }
+}
+
+window.GPrivateRoomBridge = {
+  getContext() { return JSON.stringify(buildWebGameContext(currentPrivateGame())); },
+  async sendState(stateJson, nextTurnToken) {
+    const game = currentPrivateGame();
+    const room = state.privateRoom;
+    if (!room || game.gameStatus !== "ACTIVE") return;
+    const oneUid = room.memberOneUid || room.ownerUid || room.createdByUid || "";
+    const nextUid = nextTurnToken === "PARTNER"
+      ? (state.user.uid === oneUid ? room.memberTwoUid : oneUid)
+      : state.user.uid;
+    await updateDoc(doc(db, "rooms", state.activeId), {
+      "game.board": stateJson, "game.turnUid": nextUid || state.user.uid,
+      updatedAt: serverTimestamp()
+    });
+  },
+  async reportWin(result) {
+    const room = state.privateRoom;
+    if (!room) return;
+    const oneUid = room.memberOneUid || room.ownerUid || room.createdByUid || "";
+    const winnerUid = result === "P1" ? oneUid : room.memberTwoUid;
+    await updateDoc(doc(db, "rooms", state.activeId), {
+      "game.gameStatus": "FINISHED", "game.winnerUid": winnerUid || state.user.uid,
+      updatedAt: serverTimestamp()
+    });
+  }
+};
+
+window.addEventListener("message", (event) => {
+  if (event.origin !== location.origin || event.data?.type !== "GCHAT_GAME_READY") return;
+  pushWebGameContext();
+});
+
 function renderGamesList() {
   const box = $("games-list-box");
   clear(box);
-  const games = [
-    { name: "3D Nepali Ludo (4-Player)", desc: "Available inside the Android APK with live room sync." },
-    { name: "Bagh Chal (बाघ चाल)", desc: "Classic Nepali Tiger & Goat strategy board on Android." },
+  const game = currentPrivateGame();
+  const options = [
+    ["LUDO", "3D Nepali Ludo (Web board)"],
+    ["CHESS", "Chess"],
+    ["CARROM", "Carrom Board"],
+    ["POOL", "8-Ball Pool"],
+    ["BAGH_CHAL", "Bagh-Chal (Web version pending)"]
   ];
-  games.forEach((g) => {
-    box.appendChild(
-      el("div", { class: "card" }, [
-        el("strong", { text: g.name }),
-        el("div", { class: "muted", text: g.desc }),
+  if (game.gameStatus === "CHALLENGE") {
+    box.appendChild(el("div", { class: "card" }, [
+      el("strong", { text: webGameName(game.gameType) + " invitation" }),
+      el("div", { class: "muted", text: (game.proposedByName || "Partner") + " wants to play." }),
+      el("div", { class: "card-row" }, [
+        el("button", { class: "btn btn-primary btn-sm", text: "Accept & Start", onclick: () => acceptWebGame().catch(e => showToast(e.message)) }),
+        el("button", { class: "btn btn-secondary btn-sm", text: "Decline", onclick: () => closeWebGame().catch(e => showToast(e.message)) })
       ])
-    );
-  });
+    ]));
+    return;
+  }
+  if (game.gameStatus === "ACTIVE" || game.gameStatus === "FINISHED") {
+    box.appendChild(el("div", { class: "card" }, [
+      el("strong", { text: webGameName(game.gameType) + (game.gameStatus === "FINISHED" ? " — Finished" : " — Live") }),
+      el("div", { class: "muted", text: game.gameStatus === "FINISHED" ? "Game finished." : "Your turn: " + (game.turnUid === state.user.uid ? "You" : "Partner") }),
+      el("button", { class: "btn btn-danger btn-sm", text: "Close Game", onclick: () => closeWebGame().catch(e => showToast(e.message)) })
+    ]));
+    syncWebGameFrame();
+    return;
+  }
+  options.forEach(([type, title]) => box.appendChild(el("div", { class: "card card-row" }, [
+    el("strong", { text: title }),
+    el("button", { class: "btn btn-primary btn-sm", text: "Play", onclick: () => proposeWebGame(type).catch(e => showToast(e.message)) })
+  ])));
 }
 
 // -------------------- WebRTC Calling (Offline Block + 28s Auto-Cut + Full-Screen Answered Video) --------------------

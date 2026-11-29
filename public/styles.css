@@ -706,3 +706,30 @@ button {
     display: inline-flex;
   }
 }
+
+
+/* Shared HTML5 game boards */
+.web-game-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 520px;
+  height: min(76vh, 820px);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  overflow: hidden;
+  background: #080b14;
+  padding: 10px;
+}
+.web-game-stage iframe {
+  width: 100%;
+  flex: 1;
+  min-height: 460px;
+  border: 0;
+  border-radius: 12px;
+  background: #080b14;
+}
+@media (max-width: 860px) {
+  .web-game-stage { height: 72vh; min-height: 480px; padding: 6px; }
+  .web-game-stage iframe { min-height: 430px; }
+}
