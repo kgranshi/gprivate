@@ -1,5 +1,7 @@
 package com.example.data
 
+import com.example.shared.GChatContract
+
 import android.content.Context
 import android.util.Base64
 import com.example.R
@@ -79,7 +81,7 @@ class FamilyRepository(
         }
         val path = "family_rooms/$familyId/messages"
         emitAll(
-            db.collection("family_rooms").document(familyId).collection("messages")
+            db.collection(GChatContract.Collections.FamilyRooms).document(familyId).collection(GChatContract.Subcollections.Messages)
                 .whereArrayContains("memberUids", uid)
                 .snapshots()
                 .map { snapshot ->
@@ -114,7 +116,7 @@ class FamilyRepository(
             val targetName: String
             if (looksLikeEmail) {
                 val hash = com.example.crypto.RoomCrypto.sha256Hex(query.lowercase())
-                val snap = db.collection("email_lookup").document(hash).get().await()
+                val snap = db.collection(GChatContract.Collections.EmailLookup).document(hash).get().await()
                 if (!snap.exists()) {
                     return Result.failure(IllegalArgumentException("No account found with that Gmail."))
                 }
@@ -123,7 +125,7 @@ class FamilyRepository(
             } else {
                 val clean = FriendRepository.normalizeUsername(query)
                 val uSnap = if (clean.matches(FriendRepository.USERNAME_REGEX)) {
-                    db.collection("usernames").document(clean).get().await()
+                    db.collection(GChatContract.Collections.Usernames).document(clean).get().await()
                 } else null
                 if (uSnap != null && uSnap.exists()) {
                     targetUid = uSnap.getString("userId").orEmpty()
@@ -133,8 +135,8 @@ class FamilyRepository(
                     require(code.matches(Regex("^[a-zA-Z0-9_.-]{3,32}$"))) {
                         "Enter a valid G Code (@username) or Gmail."
                     }
-                    val snap = db.collection("friend_codes").document(code).get().await()
-                        .let { if (it.exists()) it else db.collection("friend_codes").document(code.uppercase()).get().await() }
+                    val snap = db.collection(GChatContract.Collections.FriendCodes).document(code).get().await()
+                        .let { if (it.exists()) it else db.collection(GChatContract.Collections.FriendCodes).document(code.uppercase()).get().await() }
                     if (!snap.exists()) {
                         return Result.failure(IllegalArgumentException("No user found with G Code $code."))
                     }
@@ -155,7 +157,7 @@ class FamilyRepository(
 
     private suspend fun loadSupportAdminUid(): String? {
         return runCatching {
-            db.collection("app_config").document("support_admin").get().await()
+            db.collection(GChatContract.Collections.AppConfig).document("support_admin").get().await()
                 .getString("adminUid")
                 ?.takeIf { it.isNotBlank() }
         }.getOrNull()
@@ -212,7 +214,7 @@ class FamilyRepository(
                 }
             }
             val members = names.keys.toList()
-            db.collection("family_rooms").document(roomCode).set(
+            db.collection(GChatContract.Collections.FamilyRooms).document(roomCode).set(
                 mapOf(
                     "roomCode" to roomCode,
                     "roomName" to cleanName,
@@ -267,7 +269,7 @@ class FamilyRepository(
             if (targetUid in room.memberUids) {
                 return Result.failure(IllegalStateException("$targetName is already in this Family Room."))
             }
-            val ref = db.collection("family_rooms").document(room.roomCode)
+            val ref = db.collection(GChatContract.Collections.FamilyRooms).document(room.roomCode)
             db.runTransaction { tx ->
                 val snap = tx.get(ref)
                 if (!snap.exists()) {
@@ -317,7 +319,7 @@ class FamilyRepository(
                 "Invalid Family Room reference."
             }
             val safeMyName = myDisplayName.trim().ifBlank { "Member" }.take(60)
-            val ref = db.collection("family_rooms").document(code)
+            val ref = db.collection(GChatContract.Collections.FamilyRooms).document(code)
             db.runTransaction { tx ->
                 val snap = tx.get(ref)
                 if (!snap.exists()) {
@@ -365,19 +367,19 @@ class FamilyRepository(
             val uid = requireUserId()
             require(uid in room.memberUids) { "You are not a member of this Family Room." }
             runCatching {
-                db.collection("family_rooms")
+                db.collection(GChatContract.Collections.FamilyRooms)
                     .document(room.roomCode)
-                    .collection("voice_peers")
+                    .collection(GChatContract.Subcollections.VoicePeers)
                     .document(uid)
                     .delete()
                     .await()
             }
             val nextMembers = room.memberUids.filter { it != uid }
             if (nextMembers.isEmpty() || uid == room.ownerUid) {
-                db.collection("family_rooms").document(room.roomCode).delete().await()
+                db.collection(GChatContract.Collections.FamilyRooms).document(room.roomCode).delete().await()
             } else {
                 val nextNames = room.memberNames.toMutableMap().apply { remove(uid) }
-                db.collection("family_rooms").document(room.roomCode).update(
+                db.collection(GChatContract.Collections.FamilyRooms).document(room.roomCode).update(
                     mapOf(
                         "memberUids" to nextMembers,
                         "memberNames" to nextNames,
@@ -408,7 +410,7 @@ class FamilyRepository(
             require(uid in room.memberUids) { "Join the Family Room first." }
             val cleanText = text.trim()
             require(cleanText.isNotEmpty()) { "Message cannot be empty." }
-            db.collection("family_rooms").document(room.roomCode).collection("messages").document().set(
+            db.collection(GChatContract.Collections.FamilyRooms).document(room.roomCode).collection(GChatContract.Subcollections.Messages).document().set(
                 mapOf(
                     "familyId" to room.roomCode,
                     "senderUid" to uid,
@@ -464,10 +466,10 @@ class FamilyRepository(
 
             val mediaId = "fam_${System.currentTimeMillis()}_${(1000..9999).random()}"
             val chunks = rawBytes.asList().chunked(ChatMediaLimits.CHUNK_RAW_BYTES)
-            val famDoc = db.collection("family_rooms").document(room.roomCode)
+            val famDoc = db.collection(GChatContract.Collections.FamilyRooms).document(room.roomCode)
             chunks.forEachIndexed { idx, slice ->
                 val encoded = Base64.encodeToString(slice.toByteArray(), Base64.NO_WRAP)
-                famDoc.collection("media_chunks")
+                famDoc.collection(GChatContract.Subcollections.MediaChunks)
                     .document("${mediaId}_$idx")
                     .set(
                         mapOf(
@@ -487,7 +489,7 @@ class FamilyRepository(
                 "VIDEO" -> "Family Video (${durationSec}s)"
                 else -> "Media"
             }
-            famDoc.collection("messages").document().set(
+            famDoc.collection(GChatContract.Subcollections.Messages).document().set(
                 mapOf(
                     "familyId" to room.roomCode,
                     "senderUid" to uid,
@@ -525,10 +527,10 @@ class FamilyRepository(
         return try {
             requireUserId()
             require(mediaId.isNotBlank() && chunkCount in 1..20) { "Invalid media reference." }
-            val famDoc = db.collection("family_rooms").document(familyId)
+            val famDoc = db.collection(GChatContract.Collections.FamilyRooms).document(familyId)
             val buffer = java.io.ByteArrayOutputStream()
             for (idx in 0 until chunkCount) {
-                val snap = famDoc.collection("media_chunks").document("${mediaId}_$idx").get().await()
+                val snap = famDoc.collection(GChatContract.Subcollections.MediaChunks).document("${mediaId}_$idx").get().await()
                 val b64 = snap.getString("data")
                     ?: return Result.failure(IllegalStateException("Media chunk missing or deleted."))
                 buffer.write(Base64.decode(b64, Base64.NO_WRAP))
@@ -553,8 +555,8 @@ class FamilyRepository(
             val uid = requireUserId()
             val updated = currentReactions.toMutableMap()
             if (updated[uid] == emoji || emoji.isBlank()) updated.remove(uid) else updated[uid] = emoji.take(8)
-            db.collection("family_rooms").document(familyId)
-                .collection("messages").document(messageId)
+            db.collection(GChatContract.Collections.FamilyRooms).document(familyId)
+                .collection(GChatContract.Subcollections.Messages).document(messageId)
                 .update(mapOf("reactions" to updated))
                 .await()
             Result.success(Unit)
@@ -570,18 +572,18 @@ class FamilyRepository(
         val path = "family_rooms/$familyId/messages"
         return try {
             val uid = requireUserId()
-            val famDoc = db.collection("family_rooms").document(familyId)
+            val famDoc = db.collection(GChatContract.Collections.FamilyRooms).document(familyId)
             val own = messages.filter { it.senderUid == uid }
             if (own.isEmpty()) return Result.failure(IllegalStateException("Only your own messages can be deleted."))
             own.forEach { msg ->
                 if (msg.mediaId.isNotBlank() && msg.chunkCount > 0) {
                     for (idx in 0 until msg.chunkCount) {
                         runCatching {
-                            famDoc.collection("media_chunks").document("${msg.mediaId}_$idx").delete().await()
+                            famDoc.collection(GChatContract.Subcollections.MediaChunks).document("${msg.mediaId}_$idx").delete().await()
                         }
                     }
                 }
-                famDoc.collection("messages").document(msg.id).delete().await()
+                famDoc.collection(GChatContract.Subcollections.Messages).document(msg.id).delete().await()
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -597,7 +599,7 @@ class FamilyRepository(
         return try {
             val uid = requireUserId()
             require(uid in room.memberUids) { "Not authorized." }
-            db.collection("family_rooms").document(room.roomCode).update(
+            db.collection(GChatContract.Collections.FamilyRooms).document(room.roomCode).update(
                 mapOf(
                     "music" to music.toMap(),
                     "updatedAt" to FieldValue.serverTimestamp(),
@@ -618,7 +620,7 @@ class FamilyRepository(
             val uid = requireUserId()
             require(uid in room.memberUids) { "Not authorized." }
             require(game.gameType != "TRUTH_OR_DARE") { "Adult games are blocked in Family Room." }
-            db.collection("family_rooms").document(room.roomCode).update(
+            db.collection(GChatContract.Collections.FamilyRooms).document(room.roomCode).update(
                 mapOf(
                     "game" to game.toMap(),
                     "updatedAt" to FieldValue.serverTimestamp(),
@@ -638,7 +640,7 @@ class FamilyRepository(
         return try {
             val uid = requireUserId()
             require(uid in room.memberUids) { "Not authorized." }
-            db.collection("family_rooms").document(room.roomCode).update(
+            db.collection(GChatContract.Collections.FamilyRooms).document(room.roomCode).update(
                 mapOf(
                     "themeId" to themeId.trim().take(64),
                     "updatedAt" to FieldValue.serverTimestamp(),
@@ -655,9 +657,9 @@ class FamilyRepository(
 
     fun observeFamilyVoicePeers(familyId: String, currentUid: String): Flow<List<FamilyVoicePeer>> =
         callbackFlow {
-            val sub = db.collection("family_rooms")
+            val sub = db.collection(GChatContract.Collections.FamilyRooms)
                 .document(familyId)
-                .collection("voice_peers")
+                .collection(GChatContract.Subcollections.VoicePeers)
                 .whereArrayContains("memberUids", currentUid)
                 .addSnapshotListener { snap, err ->
                     if (err != null) {
@@ -674,9 +676,9 @@ class FamilyRepository(
 
     fun observeFamilyVoiceSignals(familyId: String, currentUid: String): Flow<List<FamilyVoiceSignal>> =
         callbackFlow {
-            val sub = db.collection("family_rooms")
+            val sub = db.collection(GChatContract.Collections.FamilyRooms)
                 .document(familyId)
-                .collection("voice_signals")
+                .collection(GChatContract.Subcollections.VoiceSignals)
                 .whereArrayContains("memberUids", currentUid)
                 .addSnapshotListener { snap, err ->
                     if (err != null) {
@@ -702,9 +704,9 @@ class FamilyRepository(
         return try {
             val uid = requireUserId()
             require(uid in room.memberUids) { "Not authorized." }
-            db.collection("family_rooms")
+            db.collection(GChatContract.Collections.FamilyRooms)
                 .document(room.roomCode)
-                .collection("voice_peers")
+                .collection(GChatContract.Subcollections.VoicePeers)
                 .document(uid)
                 .set(
                     mapOf(
@@ -730,9 +732,9 @@ class FamilyRepository(
         val path = "family_rooms/$familyId/voice_peers"
         return try {
             val uid = requireUserId()
-            db.collection("family_rooms")
+            db.collection(GChatContract.Collections.FamilyRooms)
                 .document(familyId)
-                .collection("voice_peers")
+                .collection(GChatContract.Subcollections.VoicePeers)
                 .document(uid)
                 .delete()
                 .await()
@@ -755,9 +757,9 @@ class FamilyRepository(
         return try {
             val uid = requireUserId()
             if (targetUid == uid || targetUid.isBlank()) return Result.success(Unit)
-            db.collection("family_rooms")
+            db.collection(GChatContract.Collections.FamilyRooms)
                 .document(room.roomCode)
-                .collection("voice_signals")
+                .collection(GChatContract.Subcollections.VoiceSignals)
                 .add(
                     mapOf(
                         "familyId" to room.roomCode,
@@ -783,9 +785,9 @@ class FamilyRepository(
         val path = "family_rooms/$familyId/voice_signals"
         return try {
             val uid = requireUserId()
-            val snap = db.collection("family_rooms")
+            val snap = db.collection(GChatContract.Collections.FamilyRooms)
                 .document(familyId)
-                .collection("voice_signals")
+                .collection(GChatContract.Subcollections.VoiceSignals)
                 .whereArrayContains("memberUids", uid)
                 .get()
                 .await()

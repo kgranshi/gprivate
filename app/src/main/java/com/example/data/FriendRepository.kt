@@ -1,5 +1,7 @@
 package com.example.data
 
+import com.example.shared.GChatContract
+
 import android.content.Context
 import android.util.Base64
 import com.example.R
@@ -61,7 +63,7 @@ class FriendRepository(
             } else {
                 displayName.trim().ifBlank { "Member" }.take(60)
             }
-            val userRef = db.collection("users").document(resolvedUid)
+            val userRef = db.collection(GChatContract.Collections.Users).document(resolvedUid)
             val existingUser = userRef.get().await()
             val existingUsername = existingUser.getString("username")
                 ?.trim()
@@ -69,7 +71,7 @@ class FriendRepository(
                 ?.takeIf { it.matches(USERNAME_REGEX) }
 
             val targetAdminUsername = existingUsername ?: "g_chat"
-            val adminUsernameRef = if (isPrimaryAdmin) db.collection("usernames").document(targetAdminUsername) else null
+            val adminUsernameRef = if (isPrimaryAdmin) db.collection(GChatContract.Collections.Usernames).document(targetAdminUsername) else null
             val existingAdminUsernameSnap = adminUsernameRef?.get()?.await()
             val canClaimAdminUsername = isPrimaryAdmin &&
                 adminUsernameRef != null &&
@@ -92,12 +94,12 @@ class FriendRepository(
                     ?: fallbackName
             }
 
-            val friendCodeRef = db.collection("friend_codes").document(friendCode)
+            val friendCodeRef = db.collection(GChatContract.Collections.FriendCodes).document(friendCode)
             val existingCodeSnap = friendCodeRef.get().await()
             val canWriteFriendCode = !existingCodeSnap.exists() || existingCodeSnap.getString("userId") == resolvedUid
 
             val emailHash = if (normalizedEmail.isNotBlank()) RoomCrypto.sha256Hex(normalizedEmail) else ""
-            val emailRef = if (emailHash.isNotBlank()) db.collection("email_lookup").document(emailHash) else null
+            val emailRef = if (emailHash.isNotBlank()) db.collection(GChatContract.Collections.EmailLookup).document(emailHash) else null
             val existingEmailSnap = emailRef?.get()?.await()
             val canWriteEmailLookup = emailRef != null &&
                 existingEmailSnap != null &&
@@ -201,7 +203,7 @@ class FriendRepository(
             if (!clean.matches(USERNAME_REGEX) || clean in RESERVED_USERNAMES) {
                 return Result.success(false)
             }
-            val snap = db.collection("usernames").document(clean).get().await()
+            val snap = db.collection(GChatContract.Collections.Usernames).document(clean).get().await()
             val owner = snap.getString("userId")
             Result.success(!snap.exists() || owner == uid)
         } catch (e: CancellationException) {
@@ -237,11 +239,11 @@ class FriendRepository(
                 "Set a valid App Password to protect your account."
             }
 
-            val userRef = db.collection("users").document(resolvedUid)
-            val usernameRef = db.collection("usernames").document(cleanUsername)
-            val newFriendCodeRef = db.collection("friend_codes").document(cleanUsername)
+            val userRef = db.collection(GChatContract.Collections.Users).document(resolvedUid)
+            val usernameRef = db.collection(GChatContract.Collections.Usernames).document(cleanUsername)
+            val newFriendCodeRef = db.collection(GChatContract.Collections.FriendCodes).document(cleanUsername)
             val emailHash = if (normalizedEmail.isNotBlank()) RoomCrypto.sha256Hex(normalizedEmail) else ""
-            val emailRef = if (emailHash.isNotBlank()) db.collection("email_lookup").document(emailHash) else null
+            val emailRef = if (emailHash.isNotBlank()) db.collection(GChatContract.Collections.EmailLookup).document(emailHash) else null
 
             val friendCode = db.runTransaction { tx ->
                 // Read ALL documents before performing any writes in the transaction
@@ -263,7 +265,7 @@ class FriendRepository(
                     oldUsername != cleanUsername &&
                     oldUsername.matches(USERNAME_REGEX)
                 ) {
-                    db.collection("usernames").document(oldUsername)
+                    db.collection(GChatContract.Collections.Usernames).document(oldUsername)
                 } else null
                 val oldUsernameSnap = oldUsernameRef?.let { tx.get(it) }
 
@@ -271,7 +273,7 @@ class FriendRepository(
                     oldFriendCode != code &&
                     oldFriendCode.matches(Regex("^[a-zA-Z0-9_.-]{3,32}$"))
                 ) {
-                    db.collection("friend_codes").document(oldFriendCode)
+                    db.collection(GChatContract.Collections.FriendCodes).document(oldFriendCode)
                 } else null
                 val oldFriendCodeSnap = oldFriendCodeRef?.let { tx.get(it) }
 
@@ -408,10 +410,10 @@ class FriendRepository(
             }
 
             val batch = db.batch()
-            batch.update(db.collection("users").document(uid), updates)
+            batch.update(db.collection(GChatContract.Collections.Users).document(uid), updates)
 
             if (profile.friendCode.isNotBlank()) {
-                val fcRef = db.collection("friend_codes").document(profile.friendCode)
+                val fcRef = db.collection(GChatContract.Collections.FriendCodes).document(profile.friendCode)
                 val fcSnap = fcRef.get().await()
                 if (!fcSnap.exists() || fcSnap.getString("userId") == uid) {
                     batch.set(
@@ -426,7 +428,7 @@ class FriendRepository(
                 }
             }
             if (profile.username.isNotBlank()) {
-                val uRef = db.collection("usernames").document(profile.username)
+                val uRef = db.collection(GChatContract.Collections.Usernames).document(profile.username)
                 val uSnap = uRef.get().await()
                 if (!uSnap.exists() || uSnap.getString("userId") == uid) {
                     batch.set(
@@ -443,7 +445,7 @@ class FriendRepository(
             }
             if (profile.email.isNotBlank()) {
                 val emailHash = RoomCrypto.sha256Hex(profile.email.trim().lowercase())
-                val eRef = db.collection("email_lookup").document(emailHash)
+                val eRef = db.collection(GChatContract.Collections.EmailLookup).document(emailHash)
                 val eSnap = eRef.get().await()
                 if (!eSnap.exists() || eSnap.getString("userId") == uid) {
                     batch.set(
@@ -485,7 +487,7 @@ class FriendRepository(
         val pairId = Friendship.pairIdFor(uid, adminUid)
         val path = "friendships/$pairId"
         return try {
-            val pairRef = db.collection("friendships").document(pairId)
+            val pairRef = db.collection(GChatContract.Collections.Friendships).document(pairId)
             val snap = pairRef.get().await()
             if (!snap.exists()) {
                 pairRef.set(
@@ -531,7 +533,7 @@ class FriendRepository(
             require(reportedUid.isNotBlank() && reportedUid != uid) { "Invalid reported user." }
             val cleanReason = reason.trim().ifBlank { "Harassment / Abuse" }.take(80)
             val cleanDetails = details.trim().take(500)
-            db.collection("reports").document().set(
+            db.collection(GChatContract.Collections.Reports).document().set(
                 mapOf(
                     "reporterUid" to uid,
                     "reporterName" to reporterName.trim().ifBlank { "Member" }.take(60),
@@ -562,7 +564,7 @@ class FriendRepository(
         }
         val path = "users/$uid"
         emitAll(
-            db.collection("users")
+            db.collection(GChatContract.Collections.Users)
                 .document(uid)
                 .snapshots()
                 .map { snapshot ->
@@ -602,7 +604,7 @@ class FriendRepository(
         val path = "presence/$uid"
         return try {
             val safeName = displayName.trim().ifBlank { "Member" }.take(60)
-            db.collection("presence").document(uid).set(
+            db.collection(GChatContract.Collections.Presence).document(uid).set(
                 mapOf(
                     "userId" to uid,
                     "displayName" to safeName,
@@ -694,7 +696,7 @@ class FriendRepository(
         }
         val path = "friendships/$pairId/messages"
         emitAll(
-            db.collection("friendships").document(pairId).collection("messages")
+            db.collection(GChatContract.Collections.Friendships).document(pairId).collection(GChatContract.Subcollections.Messages)
                 .whereArrayContains("memberUids", uid)
                 .snapshots()
                 .map { snapshot ->
@@ -732,7 +734,7 @@ class FriendRepository(
 
             if (looksLikeEmail) {
                 val hash = RoomCrypto.sha256Hex(query.lowercase())
-                val snap = db.collection("email_lookup").document(hash).get().await()
+                val snap = db.collection(GChatContract.Collections.EmailLookup).document(hash).get().await()
                 if (!snap.exists()) {
                     return Result.failure(IllegalArgumentException("No account found with that Gmail. Make sure they signed in first."))
                 }
@@ -740,7 +742,7 @@ class FriendRepository(
                 targetName = snap.getString("displayName").orEmpty().ifBlank { "Friend" }
             } else if (looksLikeLegacyCode) {
                 val code = query.uppercase()
-                val snap = db.collection("friend_codes").document(code).get().await()
+                val snap = db.collection(GChatContract.Collections.FriendCodes).document(code).get().await()
                 if (!snap.exists()) {
                     return Result.failure(IllegalArgumentException("No user found with G Code $code."))
                 }
@@ -749,15 +751,15 @@ class FriendRepository(
             } else {
                 val cleanUsername = normalizeUsername(query)
                 if (cleanUsername.matches(USERNAME_REGEX)) {
-                    val uSnap = db.collection("usernames").document(cleanUsername).get().await()
+                    val uSnap = db.collection(GChatContract.Collections.Usernames).document(cleanUsername).get().await()
                     if (uSnap.exists()) {
                         targetUid = uSnap.getString("userId").orEmpty()
                         targetName = uSnap.getString("displayName").orEmpty().ifBlank { "Friend" }
                     } else {
-                        val fcSnap = db.collection("friend_codes").document(cleanUsername).get().await()
+                        val fcSnap = db.collection(GChatContract.Collections.FriendCodes).document(cleanUsername).get().await()
                         val codeUpper = query.uppercase()
                         val upperSnap = if (!fcSnap.exists() && codeUpper.matches(Regex("^[a-zA-Z0-9_.-]{3,32}$"))) {
-                            db.collection("friend_codes").document(codeUpper).get().await()
+                            db.collection(GChatContract.Collections.FriendCodes).document(codeUpper).get().await()
                         } else null
                         val resolvedSnap = when {
                             fcSnap.exists() -> fcSnap
@@ -776,8 +778,8 @@ class FriendRepository(
                     require(code.matches(Regex("^[a-zA-Z0-9_.-]{3,32}$"))) {
                         "Enter a valid G Code (@username) or Gmail."
                     }
-                    val snap = db.collection("friend_codes").document(code).get().await()
-                        .let { if (it.exists()) it else db.collection("friend_codes").document(code.uppercase()).get().await() }
+                    val snap = db.collection(GChatContract.Collections.FriendCodes).document(code).get().await()
+                        .let { if (it.exists()) it else db.collection(GChatContract.Collections.FriendCodes).document(code.uppercase()).get().await() }
                     if (!snap.exists()) {
                         return Result.failure(IllegalArgumentException("No user found with G Code $code."))
                     }
@@ -794,7 +796,7 @@ class FriendRepository(
             }
 
             val pairId = Friendship.pairIdFor(myUid, targetUid)
-            val pairRef = db.collection("friendships").document(pairId)
+            val pairRef = db.collection(GChatContract.Collections.Friendships).document(pairId)
             val existing = try {
                 pairRef.get().await()
             } catch (_: Exception) {
@@ -845,7 +847,7 @@ class FriendRepository(
             require(friendship.recipientUid == myUid && friendship.status == "PENDING") {
                 "Cannot accept this friend request."
             }
-            db.collection("friendships").document(friendship.id).update(
+            db.collection(GChatContract.Collections.Friendships).document(friendship.id).update(
                 mapOf(
                     "status" to "ACCEPTED",
                     "updatedAt" to FieldValue.serverTimestamp(),
@@ -864,7 +866,7 @@ class FriendRepository(
         val path = "friendships/$pairId"
         return try {
             requireUserId()
-            db.collection("friendships").document(pairId).delete().await()
+            db.collection(GChatContract.Collections.Friendships).document(pairId).delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -889,9 +891,9 @@ class FriendRepository(
             }
             val cleanText = text.trim()
             require(cleanText.isNotEmpty()) { "Message cannot be empty." }
-            val msgRef = db.collection("friendships")
+            val msgRef = db.collection(GChatContract.Collections.Friendships)
                 .document(friendship.id)
-                .collection("messages")
+                .collection(GChatContract.Subcollections.Messages)
                 .document()
             msgRef.set(
                 mapOf(
@@ -950,11 +952,11 @@ class FriendRepository(
 
             val mediaId = "fm_${System.currentTimeMillis()}_${(1000..9999).random()}"
             val chunks = rawBytes.asList().chunked(ChatMediaLimits.CHUNK_RAW_BYTES)
-            val pairDoc = db.collection("friendships").document(friendship.id)
+            val pairDoc = db.collection(GChatContract.Collections.Friendships).document(friendship.id)
             chunks.forEachIndexed { idx, byteSlice ->
                 val chunkBytes = byteSlice.toByteArray()
                 val encoded = Base64.encodeToString(chunkBytes, Base64.NO_WRAP)
-                pairDoc.collection("media_chunks")
+                pairDoc.collection(GChatContract.Subcollections.MediaChunks)
                     .document("${mediaId}_$idx")
                     .set(
                         mapOf(
@@ -978,7 +980,7 @@ class FriendRepository(
                     else -> "Media"
                 }
             }
-            pairDoc.collection("messages").document().set(
+            pairDoc.collection(GChatContract.Subcollections.Messages).document().set(
                 mapOf(
                     "pairId" to friendship.id,
                     "senderUid" to uid,
@@ -1015,10 +1017,10 @@ class FriendRepository(
         return try {
             requireUserId()
             require(mediaId.isNotBlank() && chunkCount in 1..20) { "Invalid media reference." }
-            val pairDoc = db.collection("friendships").document(pairId)
+            val pairDoc = db.collection(GChatContract.Collections.Friendships).document(pairId)
             val buffer = java.io.ByteArrayOutputStream()
             for (idx in 0 until chunkCount) {
-                val snap = pairDoc.collection("media_chunks").document("${mediaId}_$idx").get().await()
+                val snap = pairDoc.collection(GChatContract.Subcollections.MediaChunks).document("${mediaId}_$idx").get().await()
                 val b64 = snap.getString("data")
                     ?: return Result.failure(IllegalStateException("Media chunk missing or deleted."))
                 buffer.write(Base64.decode(b64, Base64.NO_WRAP))
@@ -1047,9 +1049,9 @@ class FriendRepository(
             } else {
                 updated[uid] = emoji.take(8)
             }
-            db.collection("friendships")
+            db.collection(GChatContract.Collections.Friendships)
                 .document(pairId)
-                .collection("messages")
+                .collection(GChatContract.Subcollections.Messages)
                 .document(messageId)
                 .update(mapOf("reactions" to updated))
                 .await()
@@ -1066,18 +1068,18 @@ class FriendRepository(
         val path = "friendships/$pairId/messages"
         return try {
             val uid = requireUserId()
-            val pairDoc = db.collection("friendships").document(pairId)
+            val pairDoc = db.collection(GChatContract.Collections.Friendships).document(pairId)
             val ownMsgs = messages.filter { it.senderUid == uid }
             if (ownMsgs.isEmpty()) return Result.failure(IllegalStateException("Only your own messages can be deleted in Normal Chat."))
             ownMsgs.forEach { msg ->
                 if (msg.mediaId.isNotBlank() && msg.chunkCount > 0) {
                     for (idx in 0 until msg.chunkCount) {
                         runCatching {
-                            pairDoc.collection("media_chunks").document("${msg.mediaId}_$idx").delete().await()
+                            pairDoc.collection(GChatContract.Subcollections.MediaChunks).document("${msg.mediaId}_$idx").delete().await()
                         }
                     }
                 }
-                pairDoc.collection("messages").document(msg.id).delete().await()
+                pairDoc.collection(GChatContract.Subcollections.Messages).document(msg.id).delete().await()
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -1095,7 +1097,7 @@ class FriendRepository(
         }
         val path = "friendships/$pairId/call_signals"
         emitAll(
-            db.collection("friendships").document(pairId).collection("call_signals")
+            db.collection(GChatContract.Collections.Friendships).document(pairId).collection(GChatContract.Subcollections.CallSignals)
                 .whereArrayContains("memberUids", uid)
                 .snapshots()
                 .map { snapshot ->
@@ -1130,8 +1132,8 @@ class FriendRepository(
                 "Not authorized to send call signal."
             }
             require(payload.isNotBlank()) { "Signal payload cannot be empty." }
-            db.collection("friendships").document(friendship.id)
-                .collection("call_signals").document()
+            db.collection(GChatContract.Collections.Friendships).document(friendship.id)
+                .collection(GChatContract.Subcollections.CallSignals).document()
                 .set(
                     mapOf(
                         "pairId" to friendship.id,
@@ -1155,8 +1157,8 @@ class FriendRepository(
         val path = "friendships/$pairId/call_signals"
         return try {
             val uid = requireUserId()
-            val snaps = db.collection("friendships").document(pairId)
-                .collection("call_signals")
+            val snaps = db.collection(GChatContract.Collections.Friendships).document(pairId)
+                .collection(GChatContract.Subcollections.CallSignals)
                 .whereArrayContains("memberUids", uid)
                 .get()
                 .await()
@@ -1181,7 +1183,7 @@ class FriendRepository(
             require(uid in friendship.memberUids && friendship.status == "ACCEPTED") {
                 "Not authorized to update call."
             }
-            db.collection("friendships").document(friendship.id).update(
+            db.collection(GChatContract.Collections.Friendships).document(friendship.id).update(
                 mapOf(
                     "call" to call.toMap(),
                     "updatedAt" to FieldValue.serverTimestamp(),
@@ -1228,7 +1230,7 @@ class FriendRepository(
             )
 
             val batch = db.batch()
-            val roomRef = db.collection("rooms").document(roomId)
+            val roomRef = db.collection(GChatContract.Collections.Rooms).document(roomId)
             batch.set(
                 roomRef,
                 mapOf(
@@ -1252,7 +1254,7 @@ class FriendRepository(
                     "updatedAt" to FieldValue.serverTimestamp(),
                 )
             )
-            val pairRef = db.collection("friendships").document(friendship.id)
+            val pairRef = db.collection(GChatContract.Collections.Friendships).document(friendship.id)
             batch.update(
                 pairRef,
                 mapOf(
@@ -1286,7 +1288,7 @@ class FriendRepository(
             require(roomId.isNotBlank() && autoSecret.isNotBlank()) {
                 "Private room invite has expired."
             }
-            db.collection("friendships").document(friendship.id).update(
+            db.collection(GChatContract.Collections.Friendships).document(friendship.id).update(
                 mapOf(
                     "privateInviteStatus" to "ACTIVE",
                     "privateInviteByUid" to friendship.privateInviteByUid,
@@ -1310,7 +1312,7 @@ class FriendRepository(
         return try {
             val uid = requireUserId()
             require(uid in friendship.memberUids) { "Not authorized." }
-            db.collection("friendships").document(friendship.id).update(
+            db.collection(GChatContract.Collections.Friendships).document(friendship.id).update(
                 mapOf(
                     "privateInviteStatus" to "NONE",
                     "privateInviteByUid" to "",

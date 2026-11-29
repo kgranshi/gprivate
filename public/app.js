@@ -1,3 +1,4 @@
+import { GCHAT_CONTRACT } from "./shared-contract.js";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/11.1.0/firebase-app.js";
 import {
   getAuth,
@@ -33,7 +34,8 @@ const DATABASE_ID = cfg.databaseId || "ai-studio-android-c6e7978b-290c-440c-88d3
 const USERNAME_REGEX = /^[a-z0-9_.]{3,24}$/;
 const RESERVED_USERNAMES = new Set(["admin", "g", "support", "system", "moderator"]);
 const ONLINE_WINDOW_MS = 120_000;
-const RING_TIMEOUT_MS = 28_000;
+const RING_TIMEOUT_MS = GCHAT_CONTRACT.limits.ringTimeoutMs;
+const CONTRACT = GCHAT_CONTRACT;
 
 const BUILT_IN_TRACKS = [
   { id: "midnight_lofi", title: "Midnight Lo-Fi Drift", artist: "G Private Synth", mood: "Warm & Slow", mp3Url: "" },
@@ -421,7 +423,7 @@ if (auth) {
     try {
       await bootstrapDirectory(user);
       if (state.isAdmin) {
-        await setDoc(doc(db, "app_config", "support_admin"), {
+        await setDoc(doc(db, CONTRACT.collections.appConfig, "support_admin"), {
           configId: "support_admin",
           adminUid: user.uid,
           displayName: "G Chat",
@@ -439,7 +441,7 @@ async function bootstrapDirectory(user) {
   const uid = user.uid;
   const email = (user.email || "").trim().toLowerCase();
   const isPrimaryAdmin = email === PRIMARY_ADMIN_EMAIL;
-  const userRef = doc(db, "users", uid);
+  const userRef = doc(db, CONTRACT.collections.users, uid);
   const existingSnap = await getDoc(userRef);
   const existing = existingSnap.exists() ? existingSnap.data() : null;
 
@@ -448,7 +450,7 @@ async function bootstrapDirectory(user) {
   let canClaimAdminUsername = false;
 
   if (isPrimaryAdmin) {
-    const uSnap = await getDoc(doc(db, "usernames", targetAdminUsername));
+    const uSnap = await getDoc(doc(db, CONTRACT.collections.usernames, targetAdminUsername));
     canClaimAdminUsername = !uSnap.exists() || uSnap.data()?.userId === uid;
   }
 
@@ -495,7 +497,7 @@ async function bootstrapDirectory(user) {
   }
 
   if (isPrimaryAdmin && canClaimAdminUsername) {
-    batch.set(doc(db, "usernames", targetAdminUsername), {
+    batch.set(doc(db, CONTRACT.collections.usernames, targetAdminUsername), {
       username: targetAdminUsername,
       userId: uid,
       displayName: persistedName,
@@ -504,7 +506,7 @@ async function bootstrapDirectory(user) {
     });
   }
 
-  const fcRef = doc(db, "friend_codes", friendCode);
+  const fcRef = doc(db, CONTRACT.collections.friendCodes, friendCode);
   const fcSnap = await getDoc(fcRef);
   if (!fcSnap.exists() || fcSnap.data()?.userId === uid) {
     batch.set(fcRef, { friendCode, userId: uid, displayName: persistedName, updatedAt: serverTimestamp() });
@@ -512,7 +514,7 @@ async function bootstrapDirectory(user) {
 
   if (email) {
     const eHash = await sha256Hex(email);
-    const eRef = doc(db, "email_lookup", eHash);
+    const eRef = doc(db, CONTRACT.collections.emailLookup, eHash);
     const eSnap = await getDoc(eRef);
     if (!eSnap.exists() || eSnap.data()?.userId === uid) {
       batch.set(eRef, { emailHash: eHash, userId: uid, displayName: persistedName, friendCode, updatedAt: serverTimestamp() });
@@ -536,9 +538,9 @@ $("ob-submit-btn").addEventListener("click", async () => {
     }
     if (!$("ob-age-confirm").checked) throw new Error("Please accept the terms to continue.");
 
-    const uRef = doc(db, "usernames", cleanUsername);
-    const fcRef = doc(db, "friend_codes", cleanUsername);
-    const userRef = doc(db, "users", user.uid);
+    const uRef = doc(db, CONTRACT.collections.usernames, cleanUsername);
+    const fcRef = doc(db, CONTRACT.collections.friendCodes, cleanUsername);
+    const userRef = doc(db, CONTRACT.collections.users, user.uid);
     const eHash = user.email ? await sha256Hex(user.email.trim().toLowerCase()) : "";
 
     await runTransaction(db, async (tx) => {
@@ -553,7 +555,7 @@ $("ob-submit-btn").addEventListener("click", async () => {
       }
       const oldUsername = userSnap.data()?.username;
       if (oldUsername && oldUsername !== cleanUsername) {
-        tx.delete(doc(db, "usernames", oldUsername));
+        tx.delete(doc(db, CONTRACT.collections.usernames, oldUsername));
       }
       tx.set(uRef, {
         username: cleanUsername,
@@ -569,7 +571,7 @@ $("ob-submit-btn").addEventListener("click", async () => {
         updatedAt: serverTimestamp(),
       });
       if (eHash) {
-        tx.set(doc(db, "email_lookup", eHash), {
+        tx.set(doc(db, CONTRACT.collections.emailLookup, eHash), {
           emailHash: eHash,
           userId: user.uid,
           displayName,
@@ -600,7 +602,7 @@ function startGlobalListeners(user) {
 
   // 1. My Profile
   state.unsubs.push(
-    onSnapshot(doc(db, "users", uid), (snap) => {
+    onSnapshot(doc(db, CONTRACT.collections.users, uid), (snap) => {
       state.myProfile = snap.exists() ? { id: snap.id, ...snap.data() } : null;
       const p = state.myProfile;
 
@@ -637,7 +639,7 @@ function startGlobalListeners(user) {
 
   // 2. Friendships
   state.unsubs.push(
-    onSnapshot(query(collection(db, "friendships"), where("memberUids", "array-contains", uid)), (snap) => {
+    onSnapshot(query(collection(db, CONTRACT.collections.friendships), where("memberUids", "array-contains", uid)), (snap) => {
       state.friendships = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       renderSidebar();
       checkIncomingOrRingingCalls();
@@ -647,7 +649,7 @@ function startGlobalListeners(user) {
 
   // 3. Family Rooms
   state.unsubs.push(
-    onSnapshot(query(collection(db, "family_rooms"), where("memberUids", "array-contains", uid)), (snap) => {
+    onSnapshot(query(collection(db, CONTRACT.collections.familyRooms), where("memberUids", "array-contains", uid)), (snap) => {
       state.familyRooms = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       renderSidebar();
       if (state.activeMode === "family" && state.activeId) {
@@ -659,7 +661,7 @@ function startGlobalListeners(user) {
 
   // 4. Support Admin Config
   state.unsubs.push(
-    onSnapshot(doc(db, "app_config", "support_admin"), (snap) => {
+    onSnapshot(doc(db, CONTRACT.collections.appConfig, "support_admin"), (snap) => {
       state.supportAdminConfig = snap.exists() ? snap.data() : null;
     })
   );
@@ -676,7 +678,7 @@ function startGlobalListeners(user) {
 
   // 5b. Admin-curated game catalog shared with Android
   state.unsubs.push(
-    onSnapshot(query(collection(db, "catalog_games"), where("active", "==", true)), (snap) => {
+    onSnapshot(query(collection(db, CONTRACT.collections.catalogGames), where("active", "==", true)), (snap) => {
       state.catalogGames = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       if (state.activeMode === "private") renderGamesList();
     })
@@ -684,7 +686,7 @@ function startGlobalListeners(user) {
 
   // Shared admin-curated themes
   state.unsubs.push(
-    onSnapshot(query(collection(db, "catalog_themes"), where("active", "==", true)), (snap) => {
+    onSnapshot(query(collection(db, CONTRACT.collections.catalogThemes), where("active", "==", true)), (snap) => {
       state.catalogThemes = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       if(state.activeMode==="private"||state.activeMode==="family")applyRoomTheme();
     })
@@ -692,15 +694,15 @@ function startGlobalListeners(user) {
 
   // 6. WebRTC ICE & App Update Config
   state.unsubs.push(
-    onSnapshot(doc(db, "app_config", "webrtc_ice"), (snap) => {
+    onSnapshot(doc(db, CONTRACT.collections.appConfig, "webrtc_ice"), (snap) => {
       state.iceConfig = snap.exists() ? snap.data() : null;
       if(state.isAdmin && !state.iceConfig?.meteredApiUrl) {
-        setDoc(doc(db,"app_config","webrtc_ice"),{meteredApiUrl:"https://gchat-turn.kgranshi.workers.dev/turn-credentials",updatedAt:serverTimestamp()},{merge:true}).catch(e=>console.warn("Could not save default TURN endpoint",e));
+        setDoc(doc(db, CONTRACT.collections.appConfig,"webrtc_ice"),{meteredApiUrl:"https://gchat-turn.kgranshi.workers.dev/turn-credentials",updatedAt:serverTimestamp()},{merge:true}).catch(e=>console.warn("Could not save default TURN endpoint",e));
       }
     })
   );
   state.unsubs.push(
-    onSnapshot(doc(db, "app_config", "app_update"), (snap) => {
+    onSnapshot(doc(db, CONTRACT.collections.appConfig, "app_update"), (snap) => {
       state.appUpdateConfig = snap.exists() ? snap.data() : null;
       const url = state.appUpdateConfig?.updateUrl;
       if (url && url.startsWith("https://")) {
@@ -713,7 +715,7 @@ function startGlobalListeners(user) {
 
   // 7. Peer Presence Listener (friends + family members + admin)
   state.unsubs.push(
-    onSnapshot(query(collection(db, "presence"), where("friendUids", "array-contains", uid)), (snap) => {
+    onSnapshot(query(collection(db, CONTRACT.collections.presence), where("friendUids", "array-contains", uid)), (snap) => {
       snap.docs.forEach((d) => state.presenceMap.set(d.id, d.data()));
       renderSidebar();
       if (state.activeMode === "friend" || state.activeMode === "private") { renderActiveHeader(); renderMessages(); }
@@ -735,7 +737,7 @@ async function syncPresenceHeartbeat() {
   );
   const myName = state.isAdmin ? "G Chat" : state.myProfile.displayName || "Member";
   try {
-    await setDoc(doc(db, "presence", uid), {
+    await setDoc(doc(db, CONTRACT.collections.presence, uid), {
       userId: uid,
       displayName: myName,
       username: state.myProfile.username || "",
@@ -753,7 +755,7 @@ async function syncPresenceHeartbeat() {
 
 window.addEventListener("beforeunload", () => {
   if (state.user && db) {
-    setDoc(doc(db, "presence", state.user.uid), { online: false, lastSeenMs: Date.now() }, { merge: true }).catch(() => {});
+    setDoc(doc(db, CONTRACT.collections.presence, state.user.uid), { online: false, lastSeenMs: Date.now() }, { merge: true }).catch(() => {});
   }
 });
 
@@ -801,7 +803,7 @@ function renderSidebar() {
           el("div", { class: "friend-name", text: `Friend Request: ${name}` }),
           el("div", { style: "display:flex;gap:8px;" }, [
             el("button", { class: "btn btn-emerald btn-sm", text: "Accept", onclick: () => acceptFriend(req) }),
-            el("button", { class: "btn btn-danger btn-sm", text: "Decline", onclick: () => deleteDoc(doc(db, "friendships", req.id)) }),
+            el("button", { class: "btn btn-danger btn-sm", text: "Decline", onclick: () => deleteDoc(doc(db, CONTRACT.collections.friendships, req.id)) }),
           ]),
         ])
       );
@@ -892,20 +894,20 @@ $("add-friend-btn").addEventListener("click", async () => {
 
     if (raw.includes("@") && !raw.startsWith("@") && raw.split("@")[1]?.includes(".")) {
       const h = await sha256Hex(raw.toLowerCase());
-      const s = await getDoc(doc(db, "email_lookup", h));
+      const s = await getDoc(doc(db, CONTRACT.collections.emailLookup, h));
       if (!s.exists()) throw new Error("No user found with that Gmail.");
       targetUid = s.data().userId;
       targetName = s.data().displayName || "Friend";
     } else {
       const cleanU = raw.replace(/^@/, "").toLowerCase();
-      let s = USERNAME_REGEX.test(cleanU) ? await getDoc(doc(db, "usernames", cleanU)) : null;
+      let s = USERNAME_REGEX.test(cleanU) ? await getDoc(doc(db, CONTRACT.collections.usernames, cleanU)) : null;
       if (s && s.exists()) {
         targetUid = s.data().userId;
         targetName = s.data().displayName || "Friend";
       } else {
         const code = raw.replace(/^@/, "");
-        let fc = await getDoc(doc(db, "friend_codes", code));
-        if (!fc.exists()) fc = await getDoc(doc(db, "friend_codes", code.toUpperCase()));
+        let fc = await getDoc(doc(db, CONTRACT.collections.friendCodes, code));
+        if (!fc.exists()) fc = await getDoc(doc(db, CONTRACT.collections.friendCodes, code.toUpperCase()));
         if (!fc.exists()) throw new Error(`No user found for ${raw}`);
         targetUid = fc.data().userId;
         targetName = fc.data().displayName || "Friend";
@@ -915,11 +917,11 @@ $("add-friend-btn").addEventListener("click", async () => {
     if (!targetUid || targetUid === uid) throw new Error("Cannot add yourself.");
     const sorted = [uid, targetUid].sort();
     const pairId = `${sorted[0]}_${sorted[1]}`;
-    const existing = await getDoc(doc(db, "friendships", pairId));
+    const existing = await getDoc(doc(db, CONTRACT.collections.friendships, pairId));
     if (existing.exists()) throw new Error("Friendship or request already exists.");
 
     const myName = state.isAdmin ? "G Chat" : state.myProfile?.displayName || "Member";
-    await setDoc(doc(db, "friendships", pairId), {
+    await setDoc(doc(db, CONTRACT.collections.friendships, pairId), {
       memberUids: sorted,
       requesterUid: uid,
       requesterName: myName,
@@ -944,7 +946,7 @@ $("add-friend-btn").addEventListener("click", async () => {
 });
 
 async function acceptFriend(req) {
-  await updateDoc(doc(db, "friendships", req.id), { status: "ACCEPTED", updatedAt: serverTimestamp() });
+  await updateDoc(doc(db, CONTRACT.collections.friendships, req.id), { status: "ACCEPTED", updatedAt: serverTimestamp() });
   await syncPresenceHeartbeat();
   showToast("Friend request accepted!");
 }
@@ -959,7 +961,7 @@ async function openSupportChatInSettings() {
   }
   const sorted = [uid, adminUid].sort();
   const pairId = `${sorted[0]}_${sorted[1]}`;
-  const ref = doc(db, "friendships", pairId);
+  const ref = doc(db, CONTRACT.collections.friendships, pairId);
   const snap = await getDoc(ref);
   if (!snap.exists()) {
     const myName = state.myProfile?.displayName || "Member";
@@ -986,7 +988,7 @@ async function openSupportChatInSettings() {
 }
 
 async function deletePrivateRoomSubcollection(roomId, subcollectionName) {
-  const q=query(collection(db,"rooms",roomId,subcollectionName),where("memberUids","array-contains",state.user.uid));
+  const q=query(collection(db, CONTRACT.collections.rooms,roomId,subcollectionName),where("memberUids","array-contains",state.user.uid));
   const snap=await getDocs(q);
   for(let i=0;i<snap.docs.length;i+=400){const batch=writeBatch(db);snap.docs.slice(i,i+400).forEach(d=>batch.delete(d.ref));await batch.commit();}
 }
@@ -997,7 +999,7 @@ async function resetPrivateRoomData() {
     await deletePrivateRoomSubcollection(room.roomCode,"messages");
     await deletePrivateRoomSubcollection(room.roomCode,"media_chunks");
     await deletePrivateRoomSubcollection(room.roomCode,"call_signals");
-    await updateDoc(doc(db,"rooms",room.roomCode),{
+    await updateDoc(doc(db, CONTRACT.collections.rooms,room.roomCode),{
       epoch:(room.epoch||1)+1,lastResetByUid:state.user.uid,
       music:{trackId:"midnight_lofi",trackTitle:"Midnight Lo-Fi Drift",artist:"G Private Synth",playing:false,positionSec:0,updatedByUid:state.user.uid,updatedByName:state.myProfile?.displayName||"Member"},
       watch:{videoUrl:"",videoId:"",title:"",playing:false,positionSec:0,updatedByUid:"",updatedByName:""},
@@ -1017,11 +1019,11 @@ async function exitAndClearPrivateRoom({signOutAfter=false}={}) {
     await deletePrivateRoomSubcollection(room.roomCode,"call_signals");
     cleanupConvListeners();
     if(state.privateRoomSignalUnsub){state.privateRoomSignalUnsub();state.privateRoomSignalUnsub=null;}
-    await deleteDoc(doc(db,"rooms",room.roomCode));
+    await deleteDoc(doc(db, CONTRACT.collections.rooms,room.roomCode));
     let pairId="";
     if((room.memberUids||[]).length===2){
       const f=state.friendships.find(x=>(x.memberUids||[]).length===2&&room.memberUids.every(uid=>x.memberUids.includes(uid)));
-      if(f){pairId=f.id;if(f.privateRoomId===room.roomCode)await updateDoc(doc(db,"friendships",f.id),{privateInviteStatus:"NONE",privateInviteByUid:"",privateInviteByName:"",privateRoomId:"",privateAutoKey:"",updatedAt:serverTimestamp()});}
+      if(f){pairId=f.id;if(f.privateRoomId===room.roomCode)await updateDoc(doc(db, CONTRACT.collections.friendships,f.id),{privateInviteStatus:"NONE",privateInviteByUid:"",privateInviteByName:"",privateRoomId:"",privateAutoKey:"",updatedAt:serverTimestamp()});}
     }
     teardownPrivateRoomRtc();clearPrivateMediaUrls();try{state.youtubePlayer?.stopVideo?.();}catch{}state.lastWatchSyncKey="";updatePrivatePresenceTyping(false);state.privateRoom=null;state.privateKey=null;state.privateSecret=null;state.messages=[];state.decryptedTexts.clear();
     if(signOutAfter){await signOut(auth);return;}
@@ -1067,10 +1069,10 @@ function openPrivateRoomSettings() {
         const cleanWallpaper=wallpaper.value.trim();
         if(cleanWallpaper && !cleanWallpaper.startsWith("https://"))return showToast("Wallpaper must start with https://");
         try{
-          await updateDoc(doc(db,"rooms",room.roomCode),{roomName:name.value.trim().slice(0,50)||"Our Private Room",themeId:theme.value,customWallpaperUrl:cleanWallpaper,notificationPreviewsEnabled:preview.checked,updatedAt:serverTimestamp()});
+          await updateDoc(doc(db, CONTRACT.collections.rooms,room.roomCode),{roomName:name.value.trim().slice(0,50)||"Our Private Room",themeId:theme.value,customWallpaperUrl:cleanWallpaper,notificationPreviewsEnabled:preview.checked,updatedAt:serverTimestamp()});
           state.typingEnabled=typing.checked;state.moodSharingEnabled=moodSharing.checked;state.myMood=mood.value.trim().slice(0,40);
           localStorage.setItem("gchat_typing_enabled",String(state.typingEnabled));localStorage.setItem("gchat_mood_sharing",String(state.moodSharingEnabled));localStorage.setItem("gchat_my_mood",state.myMood);
-          await setDoc(doc(db,"presence",state.user.uid),{mood:state.moodSharingEnabled?state.myMood:"",typingToId:"",typingAtMs:0,lastSeenMs:Date.now(),updatedAt:serverTimestamp()},{merge:true});
+          await setDoc(doc(db, CONTRACT.collections.presence,state.user.uid),{mood:state.moodSharingEnabled?state.myMood:"",typingToId:"",typingAtMs:0,lastSeenMs:Date.now(),updatedAt:serverTimestamp()},{merge:true});
           close();showToast("Private Room settings saved.");
         }catch(e){showToast(e.message||"Could not save room settings.");}
       }})
@@ -1203,7 +1205,7 @@ function openFriendChat(pairId) {
 
   state.convUnsubs.push(
     onSnapshot(
-      query(collection(db, "friendships", pairId, "messages"), where("memberUids", "array-contains", state.user.uid)),
+      query(collection(db, CONTRACT.collections.friendships, pairId, CONTRACT.subcollections.messages), where("memberUids", "array-contains", state.user.uid)),
       (snap) => {
         state.messages = snap.docs
           .map((d) => ({ id: d.id, ...d.data() }))
@@ -1223,7 +1225,7 @@ $("create-family-btn").addEventListener("click", async () => {
   const code = generateRoomCode("FAM");
   const myName = state.isAdmin ? "G Chat" : state.myProfile?.displayName || "Member";
   const t = BUILT_IN_TRACKS[0];
-  await setDoc(doc(db, "family_rooms", code), {
+  await setDoc(doc(db, CONTRACT.collections.familyRooms, code), {
     roomCode: code,
     roomName: name.slice(0, 50),
     ownerUid: uid,
@@ -1258,7 +1260,7 @@ function openFamilyRoom(familyId) {
 
   state.convUnsubs.push(
     onSnapshot(
-      query(collection(db, "family_rooms", familyId, "messages"), where("memberUids", "array-contains", state.user.uid)),
+      query(collection(db, CONTRACT.collections.familyRooms, familyId, CONTRACT.subcollections.messages), where("memberUids", "array-contains", state.user.uid)),
       (snap) => {
         state.messages = snap.docs
           .map((d) => ({ id: d.id, ...d.data() }))
@@ -1269,7 +1271,7 @@ function openFamilyRoom(familyId) {
   );
   state.convUnsubs.push(
     onSnapshot(
-      query(collection(db, "family_rooms", familyId, "voice_peers"), where("memberUids", "array-contains", state.user.uid)),
+      query(collection(db, CONTRACT.collections.familyRooms, familyId, CONTRACT.subcollections.voicePeers), where("memberUids", "array-contains", state.user.uid)),
       (snap) => {
         state.familyPeers = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
         renderActiveHeader();
@@ -1328,7 +1330,7 @@ function showInviteToFamilyModal(room) {
                   return;
                 }
                 const nextNames = { ...(room.memberNames || {}), [pUid]: pName };
-                await updateDoc(doc(db, "family_rooms", room.id), {
+                await updateDoc(doc(db, CONTRACT.collections.familyRooms, room.id), {
                   memberUids: newMembers,
                   memberNames: nextNames,
                   updatedAt: serverTimestamp(),
@@ -1351,7 +1353,7 @@ async function startOrJoinPrivateRoom(friendship) {
     if (friendship.privateInviteStatus === "PENDING" && friendship.privateInviteByUid !== state.user.uid && friendship.privateRoomId && friendship.privateAutoKey) {
       const secret = friendship.privateAutoKey;
       const roomId = friendship.privateRoomId;
-      await updateDoc(doc(db, "friendships", friendship.id), {
+      await updateDoc(doc(db, CONTRACT.collections.friendships, friendship.id), {
         privateInviteStatus: "ACTIVE",
         privateAutoKey: "",
         updatedAt: serverTimestamp(),
@@ -1368,7 +1370,7 @@ async function startOrJoinPrivateRoom(friendship) {
     const verifier = await passcodeVerifierHash(roomId, autoSecret);
 
     const batch = writeBatch(db);
-    batch.set(doc(db, "rooms", roomId), {
+    batch.set(doc(db, CONTRACT.collections.rooms, roomId), {
       roomCode: roomId,
       roomName: `${myName} & ${pName}`.slice(0, 50),
       ownerUid: state.user.uid,
@@ -1386,7 +1388,7 @@ async function startOrJoinPrivateRoom(friendship) {
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-    batch.update(doc(db, "friendships", friendship.id), {
+    batch.update(doc(db, CONTRACT.collections.friendships, friendship.id), {
       privateInviteStatus: "PENDING",
       privateInviteByUid: state.user.uid,
       privateInviteByName: myName,
@@ -1423,7 +1425,7 @@ async function openPrivateRoom(roomId, secret) {
   renderGamesList();
 
   state.convUnsubs.push(
-    onSnapshot(doc(db, "rooms", roomId), async (snap) => {
+    onSnapshot(doc(db, CONTRACT.collections.rooms, roomId), async (snap) => {
       if (!snap.exists()) {
         const deletedRoom=state.privateRoom;
         if(deletedRoom){teardownPrivateRoomRtc();clearPrivateMediaUrls();try{state.youtubePlayer?.stopVideo?.();}catch{}state.lastWatchSyncKey="";updatePrivatePresenceTyping(false);const f=state.friendships.find(x=>(x.memberUids||[]).length===2&&deletedRoom.memberUids?.every(uid=>x.memberUids.includes(uid)));state.privateRoom=null;state.privateKey=null;state.privateSecret=null;if(f)openFriendChat(f.id);else{$("active-conversation-pane").classList.add("hidden");$("empty-pane-placeholder").classList.remove("hidden");$("workspace").classList.remove("chat-open");state.activeMode=null;state.activeId=null;}}
@@ -1442,13 +1444,13 @@ async function openPrivateRoom(roomId, secret) {
 
   if (state.privateRoomSignalUnsub) state.privateRoomSignalUnsub();
   state.privateRoomSignalUnsub = onSnapshot(
-    query(collection(db, "rooms", roomId, "call_signals"), where("memberUids", "array-contains", state.user.uid)),
+    query(collection(db, CONTRACT.collections.rooms, roomId, CONTRACT.subcollections.callSignals), where("memberUids", "array-contains", state.user.uid)),
     (snap) => processPrivateRoomSignals(snap, roomId)
   );
 
   state.convUnsubs.push(
     onSnapshot(
-      query(collection(db, "rooms", roomId, "messages"), where("memberUids", "array-contains", state.user.uid)),
+      query(collection(db, CONTRACT.collections.rooms, roomId, CONTRACT.subcollections.messages), where("memberUids", "array-contains", state.user.uid)),
       async (snap) => {
         state.messages = snap.docs
           .map((d) => ({ id: d.id, ...d.data() }))
@@ -1499,17 +1501,17 @@ async function sendPrivateMediaBytes(type,bytes,mimeType,durationSec=0) {
   const reply=state.replyTo;const encReply=reply?.preview?await encryptRoomText(reply.preview,key,room.roomCode,epoch):null;
   if(type==="IMAGE") {
     const enc=await encryptRoomBytes(bytes,key,room.roomCode,epoch);
-    await addDoc(collection(db,"rooms",room.roomCode,"messages"),{roomId:room.roomCode,senderUid:state.user.uid,senderName:name,memberUids:room.memberUids,epoch,messageType:"IMAGE",ciphertext:enc.ciphertext,iv:enc.iv,replyToId:reply?.id||"",replyCiphertext:encReply?.ciphertext||"",replyIv:encReply?.iv||"",reactions:{},mediaId:"",chunkCount:0,mimeType:"image/jpeg",durationSec:0,sizeBytes:bytes.length,createdAt:serverTimestamp()});
+    await addDoc(collection(db, CONTRACT.collections.rooms,room.roomCode,"messages"),{roomId:room.roomCode,senderUid:state.user.uid,senderName:name,memberUids:room.memberUids,epoch,messageType:"IMAGE",ciphertext:enc.ciphertext,iv:enc.iv,replyToId:reply?.id||"",replyCiphertext:encReply?.ciphertext||"",replyIv:encReply?.iv||"",reactions:{},mediaId:"",chunkCount:0,mimeType:"image/jpeg",durationSec:0,sizeBytes:bytes.length,createdAt:serverTimestamp()});
     clearReplyTarget();return;
   }
   const mediaId=`rm_${Date.now()}_${Math.floor(1000+Math.random()*9000)}`,chunkSize=420000,count=Math.ceil(bytes.length/chunkSize);
   for(let i=0;i<count;i++){
     const enc=await encryptRoomBytes(bytes.slice(i*chunkSize,Math.min(bytes.length,(i+1)*chunkSize)),key,room.roomCode,epoch);
-    await setDoc(doc(db,"rooms",room.roomCode,"media_chunks",`${mediaId}_${i}`),{roomId:room.roomCode,mediaId,chunkIndex:i,epoch,senderUid:state.user.uid,memberUids:room.memberUids,ciphertext:enc.ciphertext,iv:enc.iv,createdAt:serverTimestamp()});
+    await setDoc(doc(db, CONTRACT.collections.rooms,room.roomCode,"media_chunks",`${mediaId}_${i}`),{roomId:room.roomCode,mediaId,chunkIndex:i,epoch,senderUid:state.user.uid,memberUids:room.memberUids,ciphertext:enc.ciphertext,iv:enc.iv,createdAt:serverTimestamp()});
   }
   const label=type==="VOICE"?`Private Voice (${durationSec}s)`:`Private Video (${durationSec}s)`;
   const encLabel=await encryptRoomText(label,key,room.roomCode,epoch);
-  await addDoc(collection(db,"rooms",room.roomCode,"messages"),{roomId:room.roomCode,senderUid:state.user.uid,senderName:name,memberUids:room.memberUids,epoch,messageType:type,ciphertext:encLabel.ciphertext,iv:encLabel.iv,replyToId:reply?.id||"",replyCiphertext:encReply?.ciphertext||"",replyIv:encReply?.iv||"",reactions:{},mediaId,chunkCount:count,mimeType:mimeType.slice(0,64),durationSec:Math.min(15,Math.max(0,durationSec)),sizeBytes:bytes.length,createdAt:serverTimestamp()});
+  await addDoc(collection(db, CONTRACT.collections.rooms,room.roomCode,"messages"),{roomId:room.roomCode,senderUid:state.user.uid,senderName:name,memberUids:room.memberUids,epoch,messageType:type,ciphertext:encLabel.ciphertext,iv:encLabel.iv,replyToId:reply?.id||"",replyCiphertext:encReply?.ciphertext||"",replyIv:encReply?.iv||"",reactions:{},mediaId,chunkCount:count,mimeType:mimeType.slice(0,64),durationSec:Math.min(15,Math.max(0,durationSec)),sizeBytes:bytes.length,createdAt:serverTimestamp()});
   clearReplyTarget();
 }
 async function hydratePrivateMedia(message) {
@@ -1519,7 +1521,7 @@ async function hydratePrivateMedia(message) {
     if(message.messageType==="IMAGE") bytes=await decryptRoomBytes(message.ciphertext,message.iv,state.privateKey,state.activeId,epoch);
     else if(["VOICE","VIDEO"].includes(message.messageType)&&message.mediaId&&message.chunkCount>0){
       const parts=[];
-      for(let i=0;i<message.chunkCount;i++){const snap=await getDoc(doc(db,"rooms",state.activeId,"media_chunks",`${message.mediaId}_${i}`));if(!snap.exists())throw new Error("Missing media chunk");const d=snap.data();parts.push(await decryptRoomBytes(d.ciphertext,d.iv,state.privateKey,state.activeId,d.epoch||epoch));}
+      for(let i=0;i<message.chunkCount;i++){const snap=await getDoc(doc(db, CONTRACT.collections.rooms,state.activeId,"media_chunks",`${message.mediaId}_${i}`));if(!snap.exists())throw new Error("Missing media chunk");const d=snap.data();parts.push(await decryptRoomBytes(d.ciphertext,d.iv,state.privateKey,state.activeId,d.epoch||epoch));}
       const total=parts.reduce((n,p)=>n+p.length,0);bytes=new Uint8Array(total);let offset=0;for(const p of parts){bytes.set(p,offset);offset+=p.length;}
     } else return;
     const blob=new Blob([bytes],{type:message.mimeType||"application/octet-stream"});
@@ -1530,11 +1532,11 @@ async function hydratePrivateMedia(message) {
 function clearPrivateMediaUrls(){for(const url of state.privateMediaUrls.values())URL.revokeObjectURL(url);state.privateMediaUrls.clear();}
 async function togglePrivateReaction(message,emoji){
   const reactions={...(message.reactions||{})};if(reactions[state.user.uid]===emoji)delete reactions[state.user.uid];else reactions[state.user.uid]=emoji;
-  await updateDoc(doc(db,"rooms",state.activeId,"messages",message.id),{reactions});
+  await updateDoc(doc(db, CONTRACT.collections.rooms,state.activeId,"messages",message.id),{reactions});
 }
 async function deletePrivateMessage(message){
-  if(message.mediaId&&message.chunkCount>0){for(let i=0;i<message.chunkCount;i++)await deleteDoc(doc(db,"rooms",state.activeId,"media_chunks",`${message.mediaId}_${i}`));}
-  await deleteDoc(doc(db,"rooms",state.activeId,"messages",message.id));
+  if(message.mediaId&&message.chunkCount>0){for(let i=0;i<message.chunkCount;i++)await deleteDoc(doc(db, CONTRACT.collections.rooms,state.activeId,"media_chunks",`${message.mediaId}_${i}`));}
+  await deleteDoc(doc(db, CONTRACT.collections.rooms,state.activeId,"messages",message.id));
   const url=state.privateMediaUrls.get(message.id);if(url)URL.revokeObjectURL(url);state.privateMediaUrls.delete(message.id);
 }
 
@@ -1548,7 +1550,7 @@ async function updatePrivatePresenceTyping(hasText){
  const now=Date.now();if(hasText&&now-state.lastTypingSentMs<2500)return;
  state.lastTypingSentMs=now;
  const mood=state.moodSharingEnabled?state.myMood:"";
- await setDoc(doc(db,"presence",state.user.uid),{mood,typingToId:hasText&&state.typingEnabled?state.privateRoom.roomCode:"",typingAtMs:hasText&&state.typingEnabled?now:0,lastSeenMs:now,updatedAt:serverTimestamp()},{merge:true}).catch(()=>{});
+ await setDoc(doc(db, CONTRACT.collections.presence,state.user.uid),{mood,typingToId:hasText&&state.typingEnabled?state.privateRoom.roomCode:"",typingAtMs:hasText&&state.typingEnabled?now:0,lastSeenMs:now,updatedAt:serverTimestamp()},{merge:true}).catch(()=>{});
 }
 function partnerIsTyping(){
  if(!state.typingEnabled||!state.privateRoom)return false;
@@ -1626,7 +1628,7 @@ $("chat-composer").addEventListener("submit", async (e) => {
     if (state.activeMode === "friend") {
       const f = state.friendships.find((x) => x.id === state.activeId);
       if (!f) return;
-      await addDoc(collection(db, "friendships", f.id, "messages"), {
+      await addDoc(collection(db, CONTRACT.collections.friendships, f.id, CONTRACT.subcollections.messages), {
         pairId: f.id,
         senderUid: uid,
         senderName: myName,
@@ -1646,7 +1648,7 @@ $("chat-composer").addEventListener("submit", async (e) => {
     } else if (state.activeMode === "family") {
       const room = state.familyRooms.find((r) => r.id === state.activeId);
       if (!room) return;
-      await addDoc(collection(db, "family_rooms", room.id, "messages"), {
+      await addDoc(collection(db, CONTRACT.collections.familyRooms, room.id, CONTRACT.subcollections.messages), {
         familyId: room.id,
         senderUid: uid,
         senderName: myName,
@@ -1668,7 +1670,7 @@ $("chat-composer").addEventListener("submit", async (e) => {
       const room = state.privateRoom;
       const enc = await encryptRoomText(text, state.privateKey, room.roomCode, room.epoch || 1);
       const encReply = replyTarget?.preview ? await encryptRoomText(replyTarget.preview,state.privateKey,room.roomCode,room.epoch||1) : null;
-      await addDoc(collection(db, "rooms", room.roomCode, "messages"), {
+      await addDoc(collection(db, CONTRACT.collections.rooms, room.roomCode, CONTRACT.subcollections.messages), {
         roomId: room.roomCode,
         senderUid: uid,
         senderName: myName,
@@ -1746,7 +1748,7 @@ async function startWatchTogether(){
  const room=state.privateRoom;if(!room)return;
  const videoId=extractYouTubeId($("watch-url-input").value);if(!videoId)return showToast("Paste a valid YouTube link or 11-character video ID.");
  const title=$("watch-title-input").value.trim().slice(0,80)||"YouTube Together";
- await updateDoc(doc(db,"rooms",room.roomCode),{
+ await updateDoc(doc(db, CONTRACT.collections.rooms,room.roomCode),{
   watch:{videoUrl:$("watch-url-input").value.trim().slice(0,300),videoId,title,playing:true,positionSec:0,updatedByUid:state.user.uid,updatedByName:state.myProfile?.displayName||"Member"},
   "music.playing":false,updatedAt:serverTimestamp()
  });
@@ -1756,16 +1758,16 @@ async function toggleWatchTogether(){
  const room=state.privateRoom,w=room?.watch;if(!w?.videoId)return;
  const playing=!w.playing;let pos=Number(w.positionSec)||0;
  try{pos=Math.floor(state.youtubePlayer?.getCurrentTime?.()||pos)}catch{}
- await updateDoc(doc(db,"rooms",room.roomCode),{"watch.playing":playing,"watch.positionSec":pos,"watch.updatedByUid":state.user.uid,"watch.updatedByName":state.myProfile?.displayName||"Member","music.playing":false,updatedAt:serverTimestamp()});
+ await updateDoc(doc(db, CONTRACT.collections.rooms,room.roomCode),{"watch.playing":playing,"watch.positionSec":pos,"watch.updatedByUid":state.user.uid,"watch.updatedByName":state.myProfile?.displayName||"Member","music.playing":false,updatedAt:serverTimestamp()});
 }
 async function seekWatchTogether(delta){
  const room=state.privateRoom,w=room?.watch;if(!w?.videoId)return;
  let pos=Number(w.positionSec)||0;try{pos=state.youtubePlayer?.getCurrentTime?.()||pos}catch{}pos=Math.max(0,Math.floor(pos+delta));
- await updateDoc(doc(db,"rooms",room.roomCode),{"watch.positionSec":pos,"watch.updatedByUid":state.user.uid,"watch.updatedByName":state.myProfile?.displayName||"Member",updatedAt:serverTimestamp()});
+ await updateDoc(doc(db, CONTRACT.collections.rooms,room.roomCode),{"watch.positionSec":pos,"watch.updatedByUid":state.user.uid,"watch.updatedByName":state.myProfile?.displayName||"Member",updatedAt:serverTimestamp()});
 }
 async function stopWatchTogether(){
  const room=state.privateRoom;if(!room)return;
- await updateDoc(doc(db,"rooms",room.roomCode),{watch:{videoUrl:"",videoId:"",title:"",playing:false,positionSec:0,updatedByUid:"",updatedByName:""},updatedAt:serverTimestamp()});
+ await updateDoc(doc(db, CONTRACT.collections.rooms,room.roomCode),{watch:{videoUrl:"",videoId:"",title:"",playing:false,positionSec:0,updatedByUid:"",updatedByName:""},updatedAt:serverTimestamp()});
  state.lastWatchSyncKey="";
  try{state.youtubePlayer?.stopVideo?.();}catch{}
 }
@@ -1861,12 +1863,12 @@ async function proposeWebCustomGame(cg) {
   let board=`${id}|0|READY`;
   if(type==="HTML_WEB_GAME")board=`${id}|{}`;
   if(type==="WORD_SCRAMBLE"){const word=(cg.prompts?.[0]||"").split("||")[0].trim();board=`${id}|0|${word.split("").sort(()=>Math.random()-.5).join("")}`;}
-  await updateDoc(doc(db,"rooms",room.roomCode),{game:{gameType:type,gameStatus:"CHALLENGE",proposedByUid:state.user.uid,proposedByName:state.myProfile?.displayName||"Player",turnUid:state.user.uid,board,winnerUid:"",playerOneScore:0,playerTwoScore:0},updatedAt:serverTimestamp()});
+  await updateDoc(doc(db, CONTRACT.collections.rooms,room.roomCode),{game:{gameType:type,gameStatus:"CHALLENGE",proposedByUid:state.user.uid,proposedByName:state.myProfile?.displayName||"Player",turnUid:state.user.uid,board,winnerUid:"",playerOneScore:0,playerTwoScore:0},updatedAt:serverTimestamp()});
   showToast((cg.title||"Custom game")+" invitation sent.");
 }
 async function submitCustomGameAction(action,value="") {
   const room=state.privateRoom;if(!room)return;
-  const ref=doc(db,"rooms",room.roomCode);
+  const ref=doc(db, CONTRACT.collections.rooms,room.roomCode);
   await runTransaction(db,async tx=>{
     const snap=await tx.get(ref);if(!snap.exists())return;
     const live=snap.data(),g=live.game||{};
@@ -1939,7 +1941,7 @@ async function proposeWebGame(type) {
     turnUid: state.user.uid, board: ({ TIC_TAC_TOE:".........", CONNECT_FOUR:".".repeat(42), RPS_DUEL:"1|0|0|-|-", BAGH_CHAL:JSON.stringify({goatsPlaced:0,goatsCaptured:0,tigers:[0,4,20,24],goats:[],turn:"TIGER"}) })[type] || "{}", winnerUid: "",
     playerOneScore: 0, playerTwoScore: 0
   };
-  await updateDoc(doc(db, "rooms", state.activeId), { game, updatedAt: serverTimestamp() });
+  await updateDoc(doc(db, CONTRACT.collections.rooms, state.activeId), { game, updatedAt: serverTimestamp() });
   showToast(type + " invitation sent.");
 }
 
@@ -1952,7 +1954,7 @@ async function acceptWebGame() {
   if (state.privateRoom?.call?.callStatus === "ACTIVE" && (state.privateRoom.call.callType === "VIDEO" || state.privateRoom.call.cameraOn)) {
     updates.call = { ...state.privateRoom.call, cameraOn: false, videoPausedForGame: true, wasVideoBeforeGame: true };
   }
-  await updateDoc(doc(db, "rooms", state.activeId), updates);
+  await updateDoc(doc(db, CONTRACT.collections.rooms, state.activeId), updates);
 }
 
 async function closeWebGame() {
@@ -1961,7 +1963,7 @@ async function closeWebGame() {
   if (state.privateRoom?.call?.callStatus === "ACTIVE" && state.privateRoom.call.videoPausedForGame && state.privateRoom.call.wasVideoBeforeGame) {
     updates.call = { ...state.privateRoom.call, cameraOn: true, videoPausedForGame: false, wasVideoBeforeGame: false };
   }
-  await updateDoc(doc(db, "rooms", state.activeId), updates);
+  await updateDoc(doc(db, CONTRACT.collections.rooms, state.activeId), updates);
   state.activeWebGame = null;
 }
 
@@ -2024,7 +2026,7 @@ window.GPrivateRoomBridge = {
   getContext() { return JSON.stringify(buildWebGameContext(currentPrivateGame())); },
     async submitRpsChoice(choice) {
     if (!["R","P","S"].includes(choice) || !state.activeId) return;
-    const ref=doc(db,"rooms",state.activeId);
+    const ref=doc(db, CONTRACT.collections.rooms,state.activeId);
     await runTransaction(db,async tx=>{
       const snap=await tx.get(ref);if(!snap.exists())return;
       const room=snap.data(),g=room.game||{};
@@ -2057,7 +2059,7 @@ window.GPrivateRoomBridge = {
     const nextUid = nextTurnToken === "PARTNER"
       ? (state.user.uid === oneUid ? room.memberTwoUid : oneUid)
       : state.user.uid;
-    await updateDoc(doc(db, "rooms", state.activeId), {
+    await updateDoc(doc(db, CONTRACT.collections.rooms, state.activeId), {
       "game.board": stateJson, "game.turnUid": nextTurnToken === "ME" ? state.user.uid : (nextUid || game.turnUid || state.user.uid),
       updatedAt: serverTimestamp()
     });
@@ -2076,7 +2078,7 @@ window.GPrivateRoomBridge = {
     if (room.call?.callStatus === "ACTIVE" && room.call.videoPausedForGame && room.call.wasVideoBeforeGame) {
       updates.call = { ...room.call, cameraOn: true, videoPausedForGame: false, wasVideoBeforeGame: false };
     }
-    await updateDoc(doc(db, "rooms", state.activeId), updates);
+    await updateDoc(doc(db, CONTRACT.collections.rooms, state.activeId), updates);
   }
 };
 
@@ -2134,7 +2136,7 @@ function renderGamesList() {
 async function sendPrivateRoomSignal(type, payload) {
   const room = state.privateRoom;
   if (!room || !state.user) return;
-  await addDoc(collection(db, "rooms", room.roomCode, "call_signals"), {
+  await addDoc(collection(db, CONTRACT.collections.rooms, room.roomCode, CONTRACT.subcollections.callSignals), {
     roomId: room.roomCode, senderUid: state.user.uid, memberUids: room.memberUids,
     signalType: type, payload: JSON.stringify(payload).slice(0, 31500), createdAt: serverTimestamp()
   });
@@ -2147,7 +2149,7 @@ async function startPrivateRoomCall(callType) {
   const pauseVideo = callType === "VIDEO" && room.game?.gameStatus === "ACTIVE";
   const session = Date.now();
   const callerName = state.myProfile?.displayName || state.user.displayName || "Member";
-  await updateDoc(doc(db, "rooms", room.roomCode), {
+  await updateDoc(doc(db, CONTRACT.collections.rooms, room.roomCode), {
     call: { callStatus:"RINGING", callType, callerUid:state.user.uid, callerName, callerMuted:false, calleeMuted:false, cameraOn:callType==="VIDEO" && !pauseVideo, videoPausedForGame:pauseVideo, wasVideoBeforeGame:pauseVideo, startedEpochMillis:session },
     updatedAt:serverTimestamp()
   });
@@ -2160,7 +2162,7 @@ async function acceptPrivateRoomCall() {
   if (!room?.call || room.call.callStatus !== "RINGING" || room.call.callerUid === state.user.uid) return;
   const call = room.call;
   const pauseVideo = call.callType === "VIDEO" && room.game?.gameStatus === "ACTIVE";
-  await updateDoc(doc(db, "rooms", room.roomCode), {
+  await updateDoc(doc(db, CONTRACT.collections.rooms, room.roomCode), {
     "call.callStatus":"ACTIVE", "call.cameraOn":call.callType==="VIDEO" && !pauseVideo,
     "call.videoPausedForGame":pauseVideo, updatedAt:serverTimestamp()
   });
@@ -2185,7 +2187,7 @@ async function beginPrivateRoomRtc(room, callType, isCaller, session) {
     await pc.setLocalDescription(offer);
     await sendPrivateRoomSignal("OFFER",{session,sdp:offer.sdp});
   } else {
-    const existing = await getDocs(query(collection(db, "rooms", room.roomCode, "call_signals"), where("memberUids", "array-contains", state.user.uid)));
+    const existing = await getDocs(query(collection(db, CONTRACT.collections.rooms, room.roomCode, CONTRACT.subcollections.callSignals), where("memberUids", "array-contains", state.user.uid)));
     await processPrivateRoomSignals(existing, room.roomCode);
   }
 }
@@ -2242,7 +2244,7 @@ function armPrivateRoomRingTimeout(room,call){
   const latest=state.privateRoom?.call;
   if(latest?.callStatus==="RINGING"&&latest.startedEpochMillis===call.startedEpochMillis){
    stopPrivateRoomRingtone();teardownPrivateRoomRtc();
-   await updateDoc(doc(db,"rooms",room.roomCode),{call:{callStatus:"IDLE",callType:"VOICE",callerUid:"",callerName:"",callerMuted:false,calleeMuted:false,cameraOn:false,videoPausedForGame:false,wasVideoBeforeGame:false,startedEpochMillis:0},updatedAt:serverTimestamp()}).catch(()=>{});
+   await updateDoc(doc(db, CONTRACT.collections.rooms,room.roomCode),{call:{callStatus:"IDLE",callType:"VOICE",callerUid:"",callerName:"",callerMuted:false,calleeMuted:false,cameraOn:false,videoPausedForGame:false,wasVideoBeforeGame:false,startedEpochMillis:0},updatedAt:serverTimestamp()}).catch(()=>{});
   }
  },Math.max(500,deadline-Date.now()));
  if(document.hidden&&state.privateNotifiedSession!==key&&"Notification"in window&&Notification.permission==="granted"){
@@ -2285,7 +2287,7 @@ function renderPrivateRoomCallUi() {
     $("inline-expand-btn").classList.toggle("hidden",!(video&&call.callStatus==="ACTIVE"));
     $("inline-expand-btn").onclick=()=>{state.privateRoomCallMinimized=false;renderPrivateRoomCallUi()};
     $("inline-end-btn").onclick=()=>endPrivateRoomCall();
-    $("inline-mute-btn").onclick=async()=>{state.micMuted=!state.micMuted;state.localStream?.getAudioTracks().forEach(t=>t.enabled=!state.micMuted);$("inline-mute-btn").textContent=state.micMuted?"Unmute":"Mute";await updateDoc(doc(db,"rooms",room.roomCode),{[call.callerUid===state.user.uid?"call.callerMuted":"call.calleeMuted"]:state.micMuted,updatedAt:serverTimestamp()}).catch(()=>{});};
+    $("inline-mute-btn").onclick=async()=>{state.micMuted=!state.micMuted;state.localStream?.getAudioTracks().forEach(t=>t.enabled=!state.micMuted);$("inline-mute-btn").textContent=state.micMuted?"Unmute":"Mute";await updateDoc(doc(db, CONTRACT.collections.rooms,room.roomCode),{[call.callerUid===state.user.uid?"call.callerMuted":"call.calleeMuted"]:state.micMuted,updatedAt:serverTimestamp()}).catch(()=>{});};
   }
 }
 
@@ -2295,7 +2297,7 @@ async function endPrivateRoomCall() {
   stopPrivateRoomRingtone();if(state.privateRingTimeout)clearTimeout(state.privateRingTimeout);state.privateRingTimeout=null;state.privateRingSession="";
   teardownPrivateRoomRtc();
   state.privateRoomCallMinimized=false;
-  await updateDoc(doc(db,"rooms",room.roomCode),{call:{callStatus:"IDLE",callType:"VOICE",callerUid:"",callerName:"",callerMuted:false,calleeMuted:false,cameraOn:false,videoPausedForGame:false,wasVideoBeforeGame:false,startedEpochMillis:0},updatedAt:serverTimestamp()});
+  await updateDoc(doc(db, CONTRACT.collections.rooms,room.roomCode),{call:{callStatus:"IDLE",callType:"VOICE",callerUid:"",callerName:"",callerMuted:false,calleeMuted:false,cameraOn:false,videoPausedForGame:false,wasVideoBeforeGame:false,startedEpochMillis:0},updatedAt:serverTimestamp()});
   renderPrivateRoomCallUi();
 }
 
@@ -2366,7 +2368,7 @@ async function startFriendCall(friendship, callType) {
   const myName = state.isAdmin ? "G Chat" : state.myProfile?.displayName || "Member";
   openFriendChat(friendship.id);
   state.callMinimized = false;
-  await updateDoc(doc(db, "friendships", friendship.id), {
+  await updateDoc(doc(db, CONTRACT.collections.friendships, friendship.id), {
     call: {
       callStatus: "RINGING",
       callType,
@@ -2400,7 +2402,7 @@ function checkIncomingOrRingingCalls() {
       banner.classList.add("hidden");
       openFriendChat(incoming.id);
       state.callMinimized = false;
-      await updateDoc(doc(db, "friendships", incoming.id), {
+      await updateDoc(doc(db, CONTRACT.collections.friendships, incoming.id), {
         "call.callStatus": "ACTIVE",
         updatedAt: serverTimestamp(),
       });
@@ -2482,7 +2484,7 @@ function updateCallUiOverlay(friendship) {
 function attachCallSignalListener(pairId) {
   state.convUnsubs.push(
     onSnapshot(
-      query(collection(db, "friendships", pairId, "call_signals"), where("memberUids", "array-contains", state.user.uid)),
+      query(collection(db, CONTRACT.collections.friendships, pairId, CONTRACT.subcollections.callSignals), where("memberUids", "array-contains", state.user.uid)),
       async (snap) => {
         if (!state.pc) return;
         for (const d of snap.docs) {
@@ -2513,7 +2515,7 @@ function attachCallSignalListener(pairId) {
 async function sendCallSignal(pairId, signalType, payload) {
   const f = state.friendships.find((x) => x.id === pairId);
   if (!f) return;
-  await addDoc(collection(db, "friendships", pairId, "call_signals"), {
+  await addDoc(collection(db, CONTRACT.collections.friendships, pairId, CONTRACT.subcollections.callSignals), {
     pairId,
     senderUid: state.user.uid,
     memberUids: f.memberUids,
@@ -2557,7 +2559,7 @@ async function beginWebRtc(friendship, callType, isCaller) {
 async function endFriendCall(friendship) {
   teardownWebRtc();
   try {
-    await updateDoc(doc(db, "friendships", friendship.id), {
+    await updateDoc(doc(db, CONTRACT.collections.friendships, friendship.id), {
       call: {
         callStatus: "IDLE",
         callType: "VOICE",
@@ -2591,7 +2593,7 @@ $("fs-mute-btn").addEventListener("click", async () => {
   state.localStream?.getAudioTracks().forEach((t) => { t.enabled = !state.micMuted; });
   $("fs-mute-btn").textContent = state.micMuted ? "🔇" : "🎤";
   const room=state.activeMode==="private"?state.privateRoom:null;
-  if(room?.call?.callStatus==="ACTIVE") await updateDoc(doc(db,"rooms",room.roomCode),{[room.call.callerUid===state.user.uid?"call.callerMuted":"call.calleeMuted"]:state.micMuted,updatedAt:serverTimestamp()}).catch(()=>{});
+  if(room?.call?.callStatus==="ACTIVE") await updateDoc(doc(db, CONTRACT.collections.rooms,room.roomCode),{[room.call.callerUid===state.user.uid?"call.callerMuted":"call.calleeMuted"]:state.micMuted,updatedAt:serverTimestamp()}).catch(()=>{});
 });
 
 $("fs-cam-btn").addEventListener("click", async () => {
@@ -2599,7 +2601,7 @@ $("fs-cam-btn").addEventListener("click", async () => {
   state.localStream?.getVideoTracks().forEach((t) => { t.enabled = !state.camOff; });
   $("fs-cam-btn").textContent = state.camOff ? "🚫" : "📹";
   const room=state.activeMode==="private"?state.privateRoom:null;
-  if(room?.call?.callStatus==="ACTIVE") await updateDoc(doc(db,"rooms",room.roomCode),{"call.cameraOn":!state.camOff,"call.callType":"VIDEO","call.videoPausedForGame":false,updatedAt:serverTimestamp()}).catch(()=>{});
+  if(room?.call?.callStatus==="ACTIVE") await updateDoc(doc(db, CONTRACT.collections.rooms,room.roomCode),{"call.cameraOn":!state.camOff,"call.callType":"VIDEO","call.videoPausedForGame":false,updatedAt:serverTimestamp()}).catch(()=>{});
 });
 
 $("fs-flip-cam-btn").addEventListener("click", async () => {
@@ -2658,7 +2660,7 @@ $("open-settings-btn").addEventListener("click", () => {
         if (!state.isAdmin) {
           const val = nameInput.value.trim().slice(0, 60);
           if (!val) return showToast("Display name cannot be empty.");
-          await updateDoc(doc(db, "users", state.user.uid), { displayName: val, updatedAt: serverTimestamp() });
+          await updateDoc(doc(db, CONTRACT.collections.users, state.user.uid), { displayName: val, updatedAt: serverTimestamp() });
         }
         close();
         showToast("Settings updated.");
@@ -2792,7 +2794,7 @@ $("open-admin-btn").addEventListener("click", () => {
       const wallpaper=themeWallpaper.value.trim();if(wallpaper&&!wallpaper.startsWith("https://"))return showToast("Wallpaper must use HTTPS.");
       const colors={};for(const [k,input] of Object.entries(colorInputs)){const v=input.value.trim();if(!/^#[0-9a-fA-F]{6}$/.test(v))return showToast("Every theme color must be a #RRGGBB value.");colors[k]=v;}
       const themeId=generateId("theme",8);
-      await setDoc(doc(db,"catalog_themes",themeId),{themeId,name:name.slice(0,60),subtitle:themeSubtitle.value.trim().slice(0,120),seasonTag:themeSeason.value.trim().slice(0,40)||"Custom",wallpaperUrl:wallpaper,ambientEffect:themeAmbient.value,audienceScope:themeScope.value,isDark:themeDark.checked,...colors,active:true,addedByUid:state.user.uid,createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
+      await setDoc(doc(db, CONTRACT.collections.catalogThemes,themeId),{themeId,name:name.slice(0,60),subtitle:themeSubtitle.value.trim().slice(0,120),seasonTag:themeSeason.value.trim().slice(0,40)||"Custom",wallpaperUrl:wallpaper,ambientEffect:themeAmbient.value,audienceScope:themeScope.value,isDark:themeDark.checked,...colors,active:true,addedByUid:state.user.uid,createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
       themeName.value="";themeSubtitle.value="";themeWallpaper.value="";showToast("Custom room theme published.");
     }});
     card.appendChild(el("div",{class:"card"},[
@@ -2814,7 +2816,7 @@ $("open-admin-btn").addEventListener("click", () => {
       if(!title||!prompts.length)return showToast("Enter a game title and at least one prompt or URL.");
       if(gameTypeSelect.value==="HTML_WEB_GAME"&&!prompts[0].startsWith("https://"))return showToast("HTML5 game URL must start with https://");
       const gameId=generateId("game",8);
-      await setDoc(doc(db,"catalog_games",gameId),{gameId,title:title.slice(0,80),description:gameDescInput.value.trim().slice(0,240),templateType:gameTypeSelect.value,prompts,audienceScope:gameAudience.value,active:true,addedByUid:state.user.uid,createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
+      await setDoc(doc(db, CONTRACT.collections.catalogGames,gameId),{gameId,title:title.slice(0,80),description:gameDescInput.value.trim().slice(0,240),templateType:gameTypeSelect.value,prompts,audienceScope:gameAudience.value,active:true,addedByUid:state.user.uid,createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
       gameTitleInput.value="";gameDescInput.value="";gamePrompts.value="";showToast("Custom game published to the catalog.");
     }});
     card.appendChild(el("div",{class:"card"},[
@@ -2837,7 +2839,7 @@ $("open-admin-btn").addEventListener("click", () => {
       class: "btn btn-emerald btn-sm",
       text: "Save APK Update & TURN Config",
       onclick: async () => {
-        await setDoc(doc(db, "app_config", "app_update"), {
+        await setDoc(doc(db, CONTRACT.collections.appConfig, "app_update"), {
           configId: "app_update",
           latestVersionCode: (state.appUpdateConfig?.latestVersionCode || 1) + 1,
           latestVersionName: "1.1",
@@ -2848,7 +2850,7 @@ $("open-admin-btn").addEventListener("click", () => {
           updatedByUid: state.user.uid,
           updatedAt: serverTimestamp(),
         });
-        await setDoc(doc(db, "app_config", "webrtc_ice"), {
+        await setDoc(doc(db, CONTRACT.collections.appConfig, "webrtc_ice"), {
           configId: "webrtc_ice",
           turnUrls: state.iceConfig?.turnUrls || [],
           turnUsername: state.iceConfig?.turnUsername || "",
