@@ -965,7 +965,7 @@ async function resetPrivateRoomData() {
     await updateDoc(doc(db,"rooms",room.roomCode),{
       epoch:(room.epoch||1)+1,lastResetByUid:state.user.uid,
       music:{trackId:"midnight_lofi",trackTitle:"Midnight Lo-Fi Drift",artist:"G Private Synth",playing:false,positionSec:0,updatedByUid:state.user.uid,updatedByName:state.myProfile?.displayName||"Member"},
-      watch:{videoId:"",videoTitle:"",playing:false,positionSec:0,updatedByUid:"",updatedByName:""},
+      watch:{videoUrl:"",videoId:"",title:"",playing:false,positionSec:0,updatedByUid:"",updatedByName:""},
       call:{callStatus:"IDLE",callType:"VOICE",callerUid:"",callerName:"",callerMuted:false,calleeMuted:false,cameraOn:false,videoPausedForGame:false,wasVideoBeforeGame:false,startedEpochMillis:0},
       game:{gameType:"NONE",gameStatus:"IDLE",proposedByUid:"",proposedByName:"",turnUid:"",board:"",winnerUid:"",playerOneScore:0,playerTwoScore:0},
       updatedAt:serverTimestamp()
@@ -980,6 +980,8 @@ async function exitAndClearPrivateRoom({signOutAfter=false}={}) {
     await deletePrivateRoomSubcollection(room.roomCode,"messages");
     await deletePrivateRoomSubcollection(room.roomCode,"media_chunks");
     await deletePrivateRoomSubcollection(room.roomCode,"call_signals");
+    cleanupConvListeners();
+    if(state.privateRoomSignalUnsub){state.privateRoomSignalUnsub();state.privateRoomSignalUnsub=null;}
     await deleteDoc(doc(db,"rooms",room.roomCode));
     let pairId="";
     if((room.memberUids||[]).length===2){
