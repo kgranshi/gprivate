@@ -659,7 +659,15 @@ function startGlobalListeners(user) {
     })
   );
 
-  // 5b. Admin-curated game catalog shared with Android\n  state.unsubs.push(\n    onSnapshot(query(collection(db, "catalog_games"), where("active", "==", true)), (snap) => {\n      state.catalogGames = snap.docs.map((d) => ({ id: d.id, ...d.data() }));\n      if (state.activeMode === "private") renderGamesList();\n    })\n  );\n\n  // 6. WebRTC ICE & App Update Config
+  // 5b. Admin-curated game catalog shared with Android
+  state.unsubs.push(
+    onSnapshot(query(collection(db, "catalog_games"), where("active", "==", true)), (snap) => {
+      state.catalogGames = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      if (state.activeMode === "private") renderGamesList();
+    })
+  );
+
+  // 6. WebRTC ICE & App Update Config
   state.unsubs.push(
     onSnapshot(doc(db, "app_config", "webrtc_ice"), (snap) => {
       state.iceConfig = snap.exists() ? snap.data() : null;
