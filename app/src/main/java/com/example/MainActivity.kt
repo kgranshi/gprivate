@@ -206,6 +206,7 @@ private fun AppContent() {
 
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
     var nativeGoogleIdToken by remember { mutableStateOf<String?>(null) }
+    var initialWebTokenRequestAttempted by remember { mutableStateOf(false) }
     var forceSecurePrivateMode by remember { mutableStateOf(false) }
 
     // Biometric / Password Auto-Lock state (default 10 min)
@@ -224,7 +225,10 @@ private fun AppContent() {
     }
 
     LaunchedEffect(currentUser?.uid) {
-        if (currentUser != null && nativeGoogleIdToken.isNullOrBlank()) {
+        if (currentUser == null) {
+            initialWebTokenRequestAttempted = false
+        } else if (nativeGoogleIdToken.isNullOrBlank() && !initialWebTokenRequestAttempted) {
+            initialWebTokenRequestAttempted = true
             requestGoogleIdTokenForWeb(context, credentialManager, scope) { token ->
                 nativeGoogleIdToken = token
             }
@@ -356,6 +360,7 @@ private fun AppContent() {
             localPasswordSalt = localPasswordSalt,
             localPasswordHash = localPasswordHash,
             onAuthSuccess = { googleIdToken ->
+                initialWebTokenRequestAttempted = true
                 nativeGoogleIdToken = googleIdToken
                 markUnlocked()
                 currentUser = Firebase.auth.currentUser
