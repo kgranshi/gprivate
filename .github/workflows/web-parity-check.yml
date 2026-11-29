@@ -37,6 +37,7 @@ jobs:
           test -s public/games/pool.html
           test -s public/games/bagh_chal.html
           test -s app/src/main/assets/games/bagh_chal.html
+          cmp -s public/games/bagh_chal.html app/src/main/assets/games/bagh_chal.html
           test -s public/games/tic_tac_toe.html
           test -s public/games/connect_four.html
           test -s public/games/rps_duel.html
