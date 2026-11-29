@@ -2713,6 +2713,59 @@ $("open-settings-btn").addEventListener("click", () => {
 
     card.appendChild(el("label", {}, [el("span", { class: "muted", text: "Display Name (shown instead of Gmail)" }), nameInput]));
     card.appendChild(el("div", { class: "muted", text: `Friend Code: ${p.friendCode || ""}` }));
+    if (window.GChatAndroid?.getDeviceSecuritySettings && window.__GCHAT_NATIVE_BRIDGE_NONCE) {
+      let deviceSecurity = {};
+      try {
+        deviceSecurity = JSON.parse(
+          window.GChatAndroid.getDeviceSecuritySettings(window.__GCHAT_NATIVE_BRIDGE_NONCE) || "{}"
+        );
+      } catch (_) {}
+
+      const shieldToggle = el("input", { type: "checkbox" });
+      shieldToggle.checked = deviceSecurity.screenShieldEnabled !== false;
+      shieldToggle.addEventListener("change", () => {
+        window.GChatAndroid.setScreenShieldEnabled(
+          window.__GCHAT_NATIVE_BRIDGE_NONCE,
+          shieldToggle.checked,
+        );
+        showToast(shieldToggle.checked ? "Screen Shield enabled." : "Screen Shield disabled.");
+      });
+
+      const lockTimeout = el("select", { class: "input" });
+      [
+        [-1, "Off"],
+        [0, "Immediately when leaving app"],
+        [1, "1 minute"],
+        [5, "5 minutes"],
+        [10, "10 minutes"],
+        [15, "15 minutes"],
+        [30, "30 minutes"],
+      ].forEach(([value, label]) => {
+        const option = el("option", { value: String(value), text: label });
+        lockTimeout.appendChild(option);
+      });
+      lockTimeout.value = String(Number.isInteger(deviceSecurity.autoLockTimeoutMinutes) ? deviceSecurity.autoLockTimeoutMinutes : 10);
+      lockTimeout.addEventListener("change", () => {
+        window.GChatAndroid.setAutoLockTimeoutMinutes(
+          window.__GCHAT_NATIVE_BRIDGE_NONCE,
+          Number(lockTimeout.value),
+        );
+        showToast("Device auto-lock setting saved.");
+      });
+
+      card.appendChild(el("div", { class: "card", style: "margin-top:12px;" }, [
+        el("strong", { text: "Android Device Security" }),
+        el("label", { style: "display:flex;align-items:center;gap:10px;margin-top:10px;" }, [
+          shieldToggle,
+          el("span", { text: "Screen Shield (block screenshots and screen recording)" }),
+        ]),
+        el("label", { style: "display:block;margin-top:10px;" }, [
+          el("span", { class: "muted", text: "Auto-lock when leaving G Chat" }),
+          lockTimeout,
+        ]),
+      ]));
+    }
+
 
     const saveBtn = el("button", {
       class: "btn btn-primary",
