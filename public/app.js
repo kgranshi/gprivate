@@ -271,6 +271,9 @@ const state = {
   callMinimized: false,
   activeWebGame: null,
   lastMusicSyncKey: "",
+  youtubePlayer: null,
+  youtubeApiLoading: false,
+  lastWatchSyncKey: "",
   privateRoomPc: null,
   privateRoomSignalUnsub: null,
   processedPrivateSignals: new Set(),
@@ -1611,7 +1614,57 @@ $("voice-record-btn").addEventListener("click",async()=>{
  }catch(err){showToast("Microphone permission is required for voice notes.");}
 });
 
-// -------------------- Music Player --------------------
+function extractYouTubeId(input){
+ const raw=String(input||"").trim();if(/^[a-zA-Z0-9_-]{11}$/.test(raw))return raw;
+ try{const u=new URL(raw);if(u.hostname.endsWith("youtu.be"))return u.pathname.split("/").filter(Boolean)[0]||"";if(u.hostname.includes("youtube.com")){if(u.pathname==="/watch")return u.searchParams.get("v")||"";const p=u.pathname.split("/").filter(Boolean);if(["embed","shorts","live"].includes(p[0]))return p[1]||"";}}catch{}return "";
+}
+function ensureYouTubePlayer(){
+ if(state.youtubePlayer||state.youtubeApiLoading)return;
+ if(window.YT?.Player){createYouTubePlayer();return;}
+ state.youtubeApiLoading=true;window.onYouTubeIframeAPIReady=()=>{state.youtubeApiLoading=false;createYouTubePlayer();};
+ if(!document.querySelector('script[data-youtube-api]')){const s=document.createElement("script");s.src="https://www.youtube.com/iframe_api";s.dataset.youtubeApi="1";document.head.appendChild(s);}
+}
+function createYouTubePlayer(){
+ if(!window.YT?.Player||state.youtubePlayer)return;
+ state.youtubePlayer=new YT.Player("youtube-player",{width:"100%",height:"100%",videoId:"",playerVars:{playsinline:1,rel:0,enablejsapi:1},events:{onReady:()=>syncWatchPlayer(),onError:()=>showToast("This YouTube video cannot be embedded.")}});
+}
+function syncWatchPlayer(){
+ const room=state.privateRoom,w=room?.watch;if(!w?.videoId)return;
+ ensureYouTubePlayer();if(!state.youtubePlayer?.loadVideoById)return;
+ const key=`${w.videoId}|${w.playing}|${w.positionSec||0}|${w.updatedByUid||""}`;
+ if(key===state.lastWatchSyncKey)return;
+ const current=state.youtubePlayer.getVideoData?.().video_id||"";
+ if(current!==w.videoId){if(w.playing)state.youtubePlayer.loadVideoById({videoId:w.videoId,startSeconds:w.positionSec||0});else state.youtubePlayer.cueVideoById({videoId:w.videoId,startSeconds:w.positionSec||0});}
+ else{if(w.playing)state.youtubePlayer.playVideo();else state.youtubePlayer.pauseVideo();if(Number.isFinite(Number(w.positionSec)))state.youtubePlayer.seekTo(Number(w.positionSec)||0,true);}
+ state.lastWatchSyncKey=key;
+}
+async function startWatchTogether(){
+ const room=state.privateRoom;if(!room)return;
+ const videoId=extractYouTubeId($("watch-url-input").value);if(!videoId)return showToast("Paste a valid YouTube link or 11-character video ID.");
+ const title=$("watch-title-input").value.trim().slice(0,80)||"YouTube Together";
+ await updateDoc(doc(db,"rooms",room.roomCode),{
+  watch:{videoUrl:$("watch-url-input").value.trim().slice(0,300),videoId,title,playing:true,positionSec:0,updatedByUid:state.user.uid,updatedByName:state.myProfile?.displayName||"Member"},
+  "music.playing":false,updatedAt:serverTimestamp()
+ });
+ $("watch-url-input").value="";$("watch-title-input").value="";
+}
+async function toggleWatchTogether(){
+ const room=state.privateRoom,w=room?.watch;if(!w?.videoId)return;
+ const playing=!w.playing;let pos=Number(w.positionSec)||0;
+ try{pos=Math.floor(state.youtubePlayer?.getCurrentTime?.()||pos)}catch{}
+ await updateDoc(doc(db,"rooms",room.roomCode),{"watch.playing":playing,"watch.positionSec":pos,"watch.updatedByUid":state.user.uid,"watch.updatedByName":state.myProfile?.displayName||"Member","music.playing":false,updatedAt:serverTimestamp()});
+}
+async function seekWatchTogether(delta){
+ const room=state.privateRoom,w=room?.watch;if(!w?.videoId)return;
+ let pos=Number(w.positionSec)||0;try{pos=state.youtubePlayer?.getCurrentTime?.()||pos}catch{}pos=Math.max(0,Math.floor(pos+delta));
+ await updateDoc(doc(db,"rooms",room.roomCode),{"watch.positionSec":pos,"watch.updatedByUid":state.user.uid,"watch.updatedByName":state.myProfile?.displayName||"Member",updatedAt:serverTimestamp()});
+}
+async function stopWatchTogether(){
+ const room=state.privateRoom;if(!room)return;
+ await updateDoc(doc(db,"rooms",room.roomCode),{watch:{videoUrl:"",videoId:"",title:"",playing:false,positionSec:0,updatedByUid:"",updatedByName:""},updatedAt:serverTimestamp()});
+ state.lastWatchSyncKey="";
+}
+\n// -------------------- Music Player --------------------
 function renderMusicTracksList() {
   const list = $("music-tracks-list");
   clear(list);
@@ -1656,6 +1709,11 @@ async function playRoomTrack(track) {
 function renderRoomMusicState() {
   const room = state.activeMode === "family" ? state.familyRooms.find((r) => r.id === state.activeId) : state.privateRoom;
   if (!room || !room.music) return;
+  const watching=!!room.watch?.videoId;
+  $("watch-start-row").classList.toggle("hidden",watching);
+  $("watch-active-box").classList.toggle("hidden",!watching);
+  $("shared-music-box").classList.toggle("hidden",watching);
+  if(watching){$("watch-video-title").textContent=room.watch.title||"YouTube Together";$("watch-play-pause-btn").textContent=room.watch.playing?"Pause Together":"Play Together";syncWatchPlayer();}
   $("now-playing-title").textContent = room.music.trackTitle || "No track";
   $("now-playing-artist").textContent = room.music.artist || "";
   const match = state.catalogTracks.find((t) => t.trackId === room.music.trackId || t.id === room.music.trackId);
@@ -2106,6 +2164,12 @@ function teardownPrivateRoomRtc() {
   if(state.localStream){state.localStream.getTracks().forEach(t=>t.stop());state.localStream=null}
   $("local-video").srcObject=null;$("remote-video").srcObject=null;
 }
+
+$("watch-start-btn").addEventListener("click",()=>startWatchTogether().catch(e=>showToast(e.message)));
+$("watch-play-pause-btn").addEventListener("click",()=>toggleWatchTogether().catch(e=>showToast(e.message)));
+$("watch-back-btn").addEventListener("click",()=>seekWatchTogether(-10).catch(e=>showToast(e.message)));
+$("watch-forward-btn").addEventListener("click",()=>seekWatchTogether(10).catch(e=>showToast(e.message)));
+$("watch-stop-btn").addEventListener("click",()=>stopWatchTogether().catch(e=>showToast(e.message)));
 
 // -------------------- WebRTC Calling (Offline Block + 28s Auto-Cut + Full-Screen Answered Video) --------------------
 async function getRtcIceConfig() {

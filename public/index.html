@@ -194,6 +194,25 @@
 
           <!-- Sub-view: Synced Music -->
           <div id="subview-music" class="panel-pad hidden">
+            <div id="watch-together-box" class="card">
+              <strong>Watch Together (YouTube)</strong>
+              <div id="watch-start-row" class="watch-start-row">
+                <input id="watch-url-input" class="input" placeholder="Paste YouTube link or video ID" />
+                <input id="watch-title-input" class="input" placeholder="Video title (optional)" />
+                <button id="watch-start-btn" class="btn btn-primary btn-sm">Start Together</button>
+              </div>
+              <div id="watch-active-box" class="hidden">
+                <strong id="watch-video-title">YouTube Together</strong>
+                <div id="youtube-player" class="youtube-player"></div>
+                <div class="card-row">
+                  <button id="watch-play-pause-btn" class="btn btn-primary btn-sm">Play / Pause</button>
+                  <button id="watch-back-btn" class="btn btn-secondary btn-sm">−10s</button>
+                  <button id="watch-forward-btn" class="btn btn-secondary btn-sm">+10s</button>
+                  <button id="watch-stop-btn" class="btn btn-danger btn-sm">Stop</button>
+                </div>
+              </div>
+            </div>
+            <div id="shared-music-box">
             <div class="card">
               <div class="card-row">
                 <div>
@@ -205,6 +224,7 @@
               <audio id="room-audio-player" controls style="width:100%;margin-top:8px;"></audio>
             </div>
             <div id="music-tracks-list" style="display:flex;flex-direction:column;gap:8px;"></div>
+            </div>
           </div>
 
           <!-- Sub-view: Games -->
