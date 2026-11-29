@@ -31,6 +31,13 @@ jobs:
           test -s public/games/tic_tac_toe.html
           test -s public/games/connect_four.html
           test -s public/games/rps_duel.html
+      - name: Verify APK-compatible Web features
+        run: |
+          grep -q "startPrivateRoomCall" public/app.js
+          grep -q "sendPrivateMediaBytes" public/app.js
+          grep -q "exitAndClearPrivateRoom" public/app.js
+          grep -q "startWatchTogether" public/app.js
+          grep -q "catalog_games" public/app.js
       - name: Verify game bridge hooks
         run: |
           grep -q 'GCHAT_ROOM_GAME_STATE' public/games/ludo.html
