@@ -950,6 +950,49 @@ async function openSupportChatInSettings() {
   openFriendChat(pairId);
 }
 
+async function deletePrivateRoomSubcollection(roomId, subcollectionName) {
+  const q=query(collection(db,"rooms",roomId,subcollectionName),where("memberUids","array-contains",state.user.uid));
+  const snap=await getDocs(q);
+  for(let i=0;i<snap.docs.length;i+=400){const batch=writeBatch(db);snap.docs.slice(i,i+400).forEach(d=>batch.delete(d.ref));await batch.commit();}
+}
+async function resetPrivateRoomData() {
+  const room=state.privateRoom;if(!room)return;
+  if(!confirm("Reset this Private Room for both devices? All messages and shared media will be deleted. The room will remain open."))return;
+  try{
+    await deletePrivateRoomSubcollection(room.roomCode,"messages");
+    await deletePrivateRoomSubcollection(room.roomCode,"media_chunks");
+    await deletePrivateRoomSubcollection(room.roomCode,"call_signals");
+    await updateDoc(doc(db,"rooms",room.roomCode),{
+      epoch:(room.epoch||1)+1,lastResetByUid:state.user.uid,
+      music:{trackId:"midnight_lofi",trackTitle:"Midnight Lo-Fi Drift",artist:"G Private Synth",playing:false,positionSec:0,updatedByUid:state.user.uid,updatedByName:state.myProfile?.displayName||"Member"},
+      watch:{videoId:"",videoTitle:"",playing:false,positionSec:0,updatedByUid:"",updatedByName:""},
+      call:{callStatus:"IDLE",callType:"VOICE",callerUid:"",callerName:"",callerMuted:false,calleeMuted:false,cameraOn:false,videoPausedForGame:false,wasVideoBeforeGame:false,startedEpochMillis:0},
+      game:{gameType:"NONE",gameStatus:"IDLE",proposedByUid:"",proposedByName:"",turnUid:"",board:"",winnerUid:"",playerOneScore:0,playerTwoScore:0},
+      updatedAt:serverTimestamp()
+    });
+    state.messages=[];state.decryptedTexts.clear();clearPrivateMediaUrls();showToast("Private Room reset for both devices.");
+  }catch(e){showToast(e.message||"Room reset failed.");}
+}
+async function exitAndClearPrivateRoom({signOutAfter=false}={}) {
+  const room=state.privateRoom;if(!room)return;
+  if(!confirm("Exit and permanently clear this Private Room for both devices? All room messages, photos, videos, voice notes and call history will be deleted."))return;
+  try{
+    await deletePrivateRoomSubcollection(room.roomCode,"messages");
+    await deletePrivateRoomSubcollection(room.roomCode,"media_chunks");
+    await deletePrivateRoomSubcollection(room.roomCode,"call_signals");
+    await deleteDoc(doc(db,"rooms",room.roomCode));
+    let pairId="";
+    if((room.memberUids||[]).length===2){
+      const f=state.friendships.find(x=>(x.memberUids||[]).length===2&&room.memberUids.every(uid=>x.memberUids.includes(uid)));
+      if(f){pairId=f.id;if(f.privateRoomId===room.roomCode)await updateDoc(doc(db,"friendships",f.id),{privateInviteStatus:"NONE",privateInviteByUid:"",privateInviteByName:"",privateRoomId:"",privateAutoKey:"",updatedAt:serverTimestamp()});}
+    }
+    teardownPrivateRoomRtc();clearPrivateMediaUrls();state.privateRoom=null;state.privateKey=null;state.privateSecret=null;state.messages=[];state.decryptedTexts.clear();
+    if(signOutAfter){await signOut(auth);return;}
+    if(pairId)openFriendChat(pairId);else{$("active-conversation-pane").classList.add("hidden");$("empty-pane-placeholder").classList.remove("hidden");$("workspace").classList.remove("chat-open");state.activeMode=null;state.activeId=null;}
+    showToast("Private Room and its shared data were cleared on both devices.");
+  }catch(e){showToast(e.message||"Could not clear Private Room.");}
+}
+
 function openPrivateRoomSettings() {
   const room=state.privateRoom;if(!room)return;
   showModal((card,close)=>{
@@ -964,6 +1007,14 @@ function openPrivateRoomSettings() {
     card.appendChild(el("label",{class:"field-label"},[el("span",{class:"muted",text:"Shared theme"}),theme]));
     card.appendChild(el("label",{class:"field-label"},[el("span",{class:"muted",text:"Custom wallpaper HTTPS URL"}),wallpaper]));
     card.appendChild(el("label",{class:"card-row"},[el("span",{text:"Show notification previews"}),preview]));
+    card.appendChild(el("div",{class:"card"},[
+      el("strong",{text:"Shared data controls"}),
+      el("p",{class:"muted",text:"Reset deletes shared messages and media but keeps this room. Exit & Clear deletes the room for both devices."}),
+      el("div",{class:"card-row"},[
+        el("button",{class:"btn btn-secondary btn-sm",text:"Reset Room Data",onclick:()=>resetPrivateRoomData()}),
+        el("button",{class:"btn btn-danger btn-sm",text:"Exit & Clear",onclick:()=>{close();exitAndClearPrivateRoom()}})
+      ])
+    ]));
     card.appendChild(el("div",{class:"card-row"},[
       el("button",{class:"btn btn-secondary",text:"Cancel",onclick:close}),
       el("button",{class:"btn btn-primary",text:"Save Room Settings",onclick:async()=>{
@@ -1295,7 +1346,11 @@ async function openPrivateRoom(roomId, secret) {
 
   state.convUnsubs.push(
     onSnapshot(doc(db, "rooms", roomId), async (snap) => {
-      if (!snap.exists()) return;
+      if (!snap.exists()) {
+        const deletedRoom=state.privateRoom;
+        if(deletedRoom){teardownPrivateRoomRtc();clearPrivateMediaUrls();const f=state.friendships.find(x=>(x.memberUids||[]).length===2&&deletedRoom.memberUids?.every(uid=>x.memberUids.includes(uid)));state.privateRoom=null;state.privateKey=null;state.privateSecret=null;if(f)openFriendChat(f.id);else{$("active-conversation-pane").classList.add("hidden");$("empty-pane-placeholder").classList.remove("hidden");$("workspace").classList.remove("chat-open");state.activeMode=null;state.activeId=null;}}
+        return;
+      }
       state.privateRoom = { id: snap.id, ...snap.data() };
       const ep = state.privateRoom.epoch || 1;
       state.privateKey = await deriveEpochKey(roomId, state.privateSecret, ep);
@@ -2308,9 +2363,10 @@ $("open-settings-btn").addEventListener("click", () => {
     const signoutBtn = el("button", {
       class: "btn btn-danger btn-sm",
       text: "Sign Out",
-      onclick: () => {
+      onclick: async () => {
         close();
-        signOut(auth);
+        if(state.activeMode==="private" && state.privateRoom) await exitAndClearPrivateRoom({signOutAfter:true});
+        else await signOut(auth);
       },
     });
 
