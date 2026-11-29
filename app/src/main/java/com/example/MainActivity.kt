@@ -1,19 +1,28 @@
 package com.example
 
+import android.Manifest
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,6 +31,8 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,9 +41,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CallEnd
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -47,6 +61,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -61,6 +76,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -69,6 +85,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
@@ -89,6 +106,9 @@ import com.example.data.LocalPrivacyStore
 import com.example.data.RoomRepository
 import com.example.data.UiState
 import com.example.media.AmbientMusicEngine
+import com.example.media.CallAudioController
+import com.example.media.CallAudioPhase
+import com.example.media.CallNotificationHelper
 import com.example.media.WebRtcCallEngine
 import com.example.ui.admin.AdminPanelScreen
 import com.example.ui.admin.AdminViewModel
@@ -113,19 +133,39 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class MainActivity : FragmentActivity() {
+    private var pendingCallPairId by mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        CallNotificationHelper.ensureChannel(this)
+        pendingCallPairId = intent?.getStringExtra(CallNotificationHelper.EXTRA_CALL_PAIR_ID)
         setContent {
             GPrivateRoomTheme {
-                AppContent()
+                AppContent(
+                    pendingCallPairId = pendingCallPairId,
+                    onConsumePendingCallPairId = { pendingCallPairId = null },
+                )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.getStringExtra(CallNotificationHelper.EXTRA_CALL_PAIR_ID)?.let { pairId ->
+            if (pairId.isNotBlank()) {
+                pendingCallPairId = pairId
             }
         }
     }
 }
 
 @Composable
-private fun AppContent() {
+private fun AppContent(
+    pendingCallPairId: String?,
+    onConsumePendingCallPairId: () -> Unit,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
@@ -363,16 +403,31 @@ private fun AppContent() {
                 }
             )
 
+            var isAppInForeground by remember { mutableStateOf(true) }
             DisposableEffect(lifecycleOwner, friendViewModel) {
                 val observer = LifecycleEventObserver { _, event ->
                     when (event) {
-                        Lifecycle.Event.ON_START -> friendViewModel.setForegroundOnline(true)
-                        Lifecycle.Event.ON_STOP -> friendViewModel.setForegroundOnline(false)
+                        Lifecycle.Event.ON_START -> {
+                            isAppInForeground = true
+                            friendViewModel.onAppForegrounded()
+                        }
+                        Lifecycle.Event.ON_STOP -> {
+                            isAppInForeground = false
+                            friendViewModel.onAppBackgrounded()
+                        }
                         else -> Unit
                     }
                 }
                 lifecycleOwner.lifecycle.addObserver(observer)
                 onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+            }
+
+            val callAudioController = remember(context) { CallAudioController(context) }
+            DisposableEffect(callAudioController) {
+                onDispose {
+                    callAudioController.release()
+                    CallNotificationHelper.cancelIncomingCallNotification(context)
+                }
             }
 
             var enteredPrivateRoomId by remember { mutableStateOf<String?>(null) }
@@ -381,6 +436,13 @@ private fun AppContent() {
             val myProfile by friendViewModel.myProfile.collectAsStateWithLifecycle()
             val profileResolved by friendViewModel.profileResolved.collectAsStateWithLifecycle()
             val friendUiState by friendViewModel.uiState.collectAsStateWithLifecycle()
+            val incomingRingingFriendCall by friendViewModel.incomingRingingCall.collectAsStateWithLifecycle()
+            val activeCallFriendship by friendViewModel.activeCallFriendship.collectAsStateWithLifecycle()
+            val localSpeakerOn by friendViewModel.localSpeakerOn.collectAsStateWithLifecycle()
+            val roomUiState by roomViewModel.uiState.collectAsStateWithLifecycle()
+            val roomLocalSpeakerOn by roomViewModel.localSpeakerOn.collectAsStateWithLifecycle()
+            val familyVoiceJoined by familyViewModel.voiceJoined.collectAsStateWithLifecycle()
+            val familyLocalSpeakerOn by familyViewModel.localSpeakerOn.collectAsStateWithLifecycle()
             val catalogThemes by friendViewModel.catalogThemes.collectAsStateWithLifecycle()
             val selectedAppThemeId by friendViewModel.selectedAppThemeId.collectAsStateWithLifecycle()
             val autoLockTimeoutMinutes by friendViewModel.autoLockTimeoutMinutes.collectAsStateWithLifecycle()
@@ -391,6 +453,40 @@ private fun AppContent() {
             val checkingAppUpdate by friendViewModel.checkingAppUpdate.collectAsStateWithLifecycle()
             val updateCheckMessage by friendViewModel.updateCheckMessage.collectAsStateWithLifecycle()
             var dismissedUpdateVersion by remember { mutableStateOf<Long?>(null) }
+            var askedNotificationPermission by remember { mutableStateOf(false) }
+            val notificationPermissionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestPermission()
+            ) { /* User choice respected gracefully */ }
+
+            var pendingGlobalCallAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+            val globalCallPermissionLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.RequestMultiplePermissions()
+            ) { results ->
+                val audioGranted = results[Manifest.permission.RECORD_AUDIO] == true ||
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                if (audioGranted) {
+                    pendingGlobalCallAction?.invoke()
+                } else {
+                    friendViewModel.postStatusBanner("Microphone permission is needed to answer calls.")
+                }
+                pendingGlobalCallAction = null
+            }
+
+            fun runWithCallPermissions(needsCamera: Boolean, action: () -> Unit) {
+                val needed = mutableListOf<String>()
+                if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    needed.add(Manifest.permission.RECORD_AUDIO)
+                }
+                if (needsCamera && ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                    needed.add(Manifest.permission.CAMERA)
+                }
+                if (needed.isEmpty()) {
+                    action()
+                } else {
+                    pendingGlobalCallAction = action
+                    globalCallPermissionLauncher.launch(needed.toTypedArray())
+                }
+            }
 
             LaunchedEffect(myProfile?.displayName, myProfile?.avatarBase64, friendViewModel.isAdmin) {
                 val liveName = if (friendViewModel.isAdmin) {
@@ -415,8 +511,7 @@ private fun AppContent() {
                     enteredPrivateRoomId = null
                     showAdminPanel = false
                     roomViewModel.setActiveRoomId(null)
-                    friendViewModel.endActiveWebRtcSession()
-                    friendViewModel.setForegroundOnline(false)
+                    friendViewModel.setSignedOutOrBanned()
                 }
             }
 
@@ -432,16 +527,18 @@ private fun AppContent() {
             }
 
             val doSignOut: () -> Unit = {
-                friendViewModel.setForegroundOnline(false)
-                friendViewModel.endActiveWebRtcSession()
+                callAudioController.updateState(CallAudioPhase.IDLE, speakerOn = false, isVideo = false)
+                CallNotificationHelper.cancelIncomingCallNotification(context)
                 enteredPrivateRoomId = null
                 showAdminPanel = false
                 roomViewModel.setActiveRoomId(null)
                 familyViewModel.openFamilyRoom(null)
-                performSafeSignOut(
-                    credentialManager = credentialManager,
-                    scope = scope,
-                )
+                friendViewModel.setSignedOutOrBanned {
+                    performSafeSignOut(
+                        credentialManager = credentialManager,
+                        scope = scope,
+                    )
+                }
             }
 
             val ageVerified18Plus = myProfile?.ageVerified18Plus ?: true
@@ -461,15 +558,129 @@ private fun AppContent() {
             val shouldRequireLock = (autoLockTimeoutPref ?: -1) >= 0 &&
                 !isAppUnlocked &&
                 (activeVaultHash.isNotBlank() || myProfile == null || myProfile?.onboardingCompleted == true)
+            val isSessionReadyForUi = profileResolved &&
+                !shouldRequireLock &&
+                myProfile?.banned != true &&
+                (friendViewModel.isAdmin || myProfile?.onboardingCompleted == true)
 
+            LaunchedEffect(isSessionReadyForUi) {
+                if (isSessionReadyForUi &&
+                    !askedNotificationPermission &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                ) {
+                    askedNotificationPermission = true
+                    val granted = ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.POST_NOTIFICATIONS,
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (!granted) {
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }
+            }
+
+            LaunchedEffect(pendingCallPairId, isSessionReadyForUi) {
+                val targetPairId = pendingCallPairId
+                if (!targetPairId.isNullOrBlank() && isSessionReadyForUi) {
+                    showAdminPanel = false
+                    if (enteredPrivateRoomId != null) {
+                        enteredPrivateRoomId = null
+                        roomViewModel.setActiveRoomId(null)
+                    }
+                    friendViewModel.openFriendChat(targetPairId)
+                    onConsumePendingCallPairId()
+                }
+            }
+
+            val friendSuccessData = (friendUiState as? UiState.Success)?.data
+            val friendPresenceMap = friendSuccessData?.presenceByUid.orEmpty()
+            val selectedFriendship = friendSuccessData?.selectedFriendship
+            val privateRoomCall = if (enteredPrivateRoomId != null) {
+                (roomUiState as? UiState.Success)?.data?.room?.call
+            } else {
+                null
+            }
+
+            val callAudioPhase: CallAudioPhase
+            val callAudioSpeaker: Boolean
+            val callAudioIsVideo: Boolean
+            when {
+                myProfile?.banned == true -> {
+                    callAudioPhase = CallAudioPhase.IDLE
+                    callAudioSpeaker = false
+                    callAudioIsVideo = false
+                }
+                privateRoomCall != null && privateRoomCall.callStatus != "IDLE" -> {
+                    callAudioPhase = when {
+                        privateRoomCall.callStatus == "RINGING" && privateRoomCall.callerUid == uid -> CallAudioPhase.OUTGOING_RINGING
+                        privateRoomCall.callStatus == "RINGING" -> CallAudioPhase.INCOMING_RINGING
+                        else -> CallAudioPhase.ACTIVE_CALL
+                    }
+                    callAudioSpeaker = roomLocalSpeakerOn
+                    callAudioIsVideo = privateRoomCall.callType == "VIDEO" || privateRoomCall.cameraOn
+                }
+                activeCallFriendship != null && activeCallFriendship!!.call.callStatus != "IDLE" -> {
+                    val fc = activeCallFriendship!!.call
+                    callAudioPhase = when {
+                        fc.callStatus == "RINGING" && fc.callerUid == uid -> CallAudioPhase.OUTGOING_RINGING
+                        fc.callStatus == "RINGING" -> CallAudioPhase.INCOMING_RINGING
+                        else -> CallAudioPhase.ACTIVE_CALL
+                    }
+                    callAudioSpeaker = localSpeakerOn
+                    callAudioIsVideo = fc.callType == "VIDEO" || fc.cameraOn
+                }
+                familyVoiceJoined -> {
+                    callAudioPhase = CallAudioPhase.ACTIVE_CALL
+                    callAudioSpeaker = familyLocalSpeakerOn
+                    callAudioIsVideo = false
+                }
+                else -> {
+                    callAudioPhase = CallAudioPhase.IDLE
+                    callAudioSpeaker = false
+                    callAudioIsVideo = false
+                }
+            }
+
+            LaunchedEffect(callAudioPhase, callAudioSpeaker, callAudioIsVideo) {
+                callAudioController.updateState(
+                    phase = callAudioPhase,
+                    speakerOn = callAudioSpeaker,
+                    isVideo = callAudioIsVideo,
+                )
+            }
+
+            LaunchedEffect(isAppInForeground, incomingRingingFriendCall, enteredPrivateRoomId, myProfile?.banned, friendPresenceMap) {
+                val ringing = incomingRingingFriendCall
+                if (!isAppInForeground && ringing != null && enteredPrivateRoomId == null && myProfile?.banned != true) {
+                    val pUid = ringing.partnerUidFor(uid)
+                    val callerLabel = ringing.call.callerName.takeIf { it.isNotBlank() }
+                        ?: friendPresenceMap[pUid]?.displayName?.takeIf { it.isNotBlank() }
+                        ?: ringing.partnerNameFor(uid)
+                    CallNotificationHelper.showIncomingCallNotification(
+                        context = context,
+                        callerName = callerLabel,
+                        isVideo = ringing.call.callType == "VIDEO",
+                        pairId = ringing.id,
+                    )
+                } else {
+                    CallNotificationHelper.cancelIncomingCallNotification(context)
+                }
+            }
+
+            var lastPointerActivityMs by remember { mutableLongStateOf(0L) }
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(Unit) {
+                    .pointerInput(friendViewModel) {
                         awaitPointerEventScope {
                             while (true) {
                                 awaitPointerEvent(PointerEventPass.Initial)
                                 activityTick++
+                                val now = System.currentTimeMillis()
+                                if (now - lastPointerActivityMs >= 5_000L) {
+                                    lastPointerActivityMs = now
+                                    friendViewModel.recordUserActivity()
+                                }
                             }
                         }
                     }
@@ -574,7 +785,6 @@ private fun AppContent() {
                             )
                         } else {
                             val statusBanner by friendViewModel.statusBanner.collectAsStateWithLifecycle()
-                            val localSpeakerOn by friendViewModel.localSpeakerOn.collectAsStateWithLifecycle()
                             val localVideoTrack by friendViewModel.localVideoTrack.collectAsStateWithLifecycle()
                             val remoteVideoTrack by friendViewModel.remoteVideoTrack.collectAsStateWithLifecycle()
                             val callTelemetry by friendViewModel.callTelemetry.collectAsStateWithLifecycle()
@@ -591,11 +801,8 @@ private fun AppContent() {
                             val familyStatusBanner by familyViewModel.statusBanner.collectAsStateWithLifecycle()
                             val familyMediaBytesCache by familyViewModel.mediaBytesCache.collectAsStateWithLifecycle()
                             val familyLoadingMediaIds by familyViewModel.loadingMediaIds.collectAsStateWithLifecycle()
-                            val familyVoiceJoined by familyViewModel.voiceJoined.collectAsStateWithLifecycle()
                             val familyVoiceMicMuted by familyViewModel.voiceMicMuted.collectAsStateWithLifecycle()
-                            val familyLocalSpeakerOn by familyViewModel.localSpeakerOn.collectAsStateWithLifecycle()
 
-                            val selectedFriendship = (friendUiState as? UiState.Success)?.data?.selectedFriendship
                             if (selectedFriendship != null) {
                                 val data = (friendUiState as UiState.Success).data
                                 val partnerUid = selectedFriendship.partnerUidFor(uid)
@@ -840,6 +1047,190 @@ private fun AppContent() {
                                     }
                                 },
                             )
+                        }
+
+                        // Global Incoming Friend Call Overlay (works from any screen outside that chat & outside Private Room)
+                        val globalIncoming = incomingRingingFriendCall
+                        val showGlobalIncoming = isSessionReadyForUi &&
+                            enteredPrivateRoomId == null &&
+                            globalIncoming != null &&
+                            selectedFriendship?.id != globalIncoming.id
+                        AnimatedVisibility(
+                            visible = showGlobalIncoming,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .statusBarsPadding()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            globalIncoming?.let { callFriend ->
+                                val partnerUid = callFriend.partnerUidFor(uid)
+                                val callerName = callFriend.call.callerName.takeIf { it.isNotBlank() }
+                                    ?: friendPresenceMap[partnerUid]?.displayName?.takeIf { it.isNotBlank() }
+                                    ?: callFriend.partnerNameFor(uid)
+                                val isVideoCall = callFriend.call.callType == "VIDEO"
+                                Card(
+                                    shape = RoundedCornerShape(22.dp),
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                                    ),
+                                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
+                                    elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("global_incoming_call_card"),
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        ) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = MaterialTheme.colorScheme.primaryContainer,
+                                                modifier = Modifier.size(44.dp),
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(
+                                                        imageVector = if (isVideoCall) Icons.Filled.Videocam else Icons.Filled.Call,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    )
+                                                }
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = callerName,
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = if (isVideoCall) "Incoming Video Call on G Chat..." else "Incoming Voice Call on G Chat...",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                )
+                                            }
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            Button(
+                                                onClick = {
+                                                    runWithCallPermissions(isVideoCall) {
+                                                        showAdminPanel = false
+                                                        friendViewModel.acceptFriendCall(callFriend)
+                                                        friendViewModel.openFriendChat(callFriend.id)
+                                                    }
+                                                },
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = Color(0xFF16A34A),
+                                                    contentColor = Color.White,
+                                                ),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(48.dp)
+                                                    .testTag("global_accept_call_button"),
+                                            ) {
+                                                Icon(Icons.Filled.Call, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Answer")
+                                            }
+                                            Button(
+                                                onClick = { friendViewModel.endFriendCall(callFriend) },
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = MaterialTheme.colorScheme.error,
+                                                    contentColor = MaterialTheme.colorScheme.onError,
+                                                ),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(48.dp)
+                                                    .testTag("global_decline_call_button"),
+                                            ) {
+                                                Icon(Icons.Filled.CallEnd, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Decline")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Ongoing Friend Call Return Pill when user navigates away from the active call chat
+                        val ongoingFriend = activeCallFriendship
+                        val showOngoingPill = isSessionReadyForUi &&
+                            enteredPrivateRoomId == null &&
+                            ongoingFriend != null &&
+                            ongoingFriend.id != globalIncoming?.id &&
+                            selectedFriendship?.id != ongoingFriend.id
+                        AnimatedVisibility(
+                            visible = showOngoingPill,
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .statusBarsPadding()
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                        ) {
+                            ongoingFriend?.let { activeFriend ->
+                                val pUid = activeFriend.partnerUidFor(uid)
+                                val pName = friendPresenceMap[pUid]?.displayName?.takeIf { it.isNotBlank() }
+                                    ?: activeFriend.partnerNameFor(uid)
+                                Surface(
+                                    shape = RoundedCornerShape(24.dp),
+                                    color = Color(0xFF15803D),
+                                    contentColor = Color.White,
+                                    shadowElevation = 6.dp,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            showAdminPanel = false
+                                            friendViewModel.openFriendChat(activeFriend.id)
+                                        }
+                                        .testTag("global_return_to_call_pill"),
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Icon(Icons.Filled.Call, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Text(
+                                                text = if (activeFriend.call.callStatus == "RINGING") {
+                                                    "Calling $pName — tap to open"
+                                                } else {
+                                                    "Ongoing call with $pName — tap to return"
+                                                },
+                                                style = MaterialTheme.typography.labelLarge,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { friendViewModel.endFriendCall(activeFriend) },
+                                            modifier = Modifier.size(48.dp).testTag("global_end_call_button"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.CallEnd,
+                                                contentDescription = "End call",
+                                                tint = Color.White,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

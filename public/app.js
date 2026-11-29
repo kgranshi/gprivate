@@ -35,7 +35,9 @@ const PRIMARY_ADMIN_EMAIL = (cfg.primaryAdminEmail || "koiralagopalpd@gmail.com"
 const DATABASE_ID = cfg.databaseId || "ai-studio-android-c6e7978b-290c-440c-88d3-2d26430be616";
 const USERNAME_REGEX = /^[a-z0-9_.]{3,24}$/;
 const RESERVED_USERNAMES = new Set(["admin", "g", "support", "system", "moderator"]);
-const ONLINE_WINDOW_MS = 120_000;
+const ONLINE_WINDOW_MS = 15 * 60_000;
+const PRESENCE_RECENT_MS = 2 * 60_000;
+const PRESENCE_HEARTBEAT_MS = 40_000;
 const RING_TIMEOUT_MS = GCHAT_CONTRACT.limits.ringTimeoutMs;
 const CONTRACT = GCHAT_CONTRACT;
 
@@ -283,6 +285,22 @@ window.GChatNativeAuth = Object.freeze({
 
 
 async function signOutEverywhere() {
+  stopFriendRingtone();
+  stopPrivateRoomRingtone();
+  teardownWebRtc();
+  teardownPrivateRoomRtc();
+  if (state.user && db) {
+    try {
+      await setDoc(doc(db, CONTRACT.collections.presence, state.user.uid), {
+        online: false,
+        activityStatus: "",
+        typingToId: "",
+        typingAtMs: 0,
+        lastSeenMs: Date.now(),
+        updatedAt: serverTimestamp(),
+      }, { merge: true });
+    } catch {}
+  }
   if (auth) await signOut(auth);
   if (window.GChatAndroid?.signOutNative) {
     const nativeSignOut = () => window.GChatAndroid.signOutNative(window.__GCHAT_NATIVE_BRIDGE_NONCE);
@@ -349,7 +367,14 @@ const state = {
   speakerOn: false,
   camOff: false,
   activeCallPairId: null,
+  friendCallEpoch: 0,
   processedSignalIds: new Set(),
+  pendingFriendIce: [],
+  friendRingInterval: null,
+  friendRingContext: null,
+  friendNotifiedSession: "",
+  lastActivityMs: Date.now(),
+  offlineDueToInactivity: false,
   ringTimer: null,
   heartbeatTimer: null,
   unsubs: [],
@@ -390,6 +415,8 @@ if (window.GChatAndroid?.requestGoogleSignIn) {
 function cleanupAllListeners() {
   if(state.privateRoomSignalUnsub){try{state.privateRoomSignalUnsub()}catch{}state.privateRoomSignalUnsub=null;}
   if(typeof clearPrivateMediaUrls==="function")clearPrivateMediaUrls();
+  if(typeof stopFriendRingtone==="function")stopFriendRingtone();
+  if(typeof stopPrivateRoomRingtone==="function")stopPrivateRoomRingtone();
   state.unsubs.forEach((u) => { try { u(); } catch {} });
   state.unsubs = [];
   cleanupConvListeners();
@@ -405,7 +432,25 @@ function cleanupConvListeners() {
 function isPresenceOnline(presence) {
   if (!presence || !presence.online) return false;
   const age = Date.now() - (presence.lastSeenMs || 0);
-  return age >= 0 && age <= ONLINE_WINDOW_MS;
+  return age >= -60_000 && age <= ONLINE_WINDOW_MS;
+}
+
+function formatPresenceStatus(presence) {
+  if (!presence) return "Offline";
+  if (isPresenceOnline(presence)) {
+    if (presence.activityStatus === "PRIVATE") return "Busy in Private";
+    const diffMin = Math.max(0, Math.floor((Date.now() - (presence.lastSeenMs || 0)) / 60_000));
+    return (Date.now() - (presence.lastSeenMs || 0)) <= PRESENCE_RECENT_MS
+      ? "Online now"
+      : `Active ${diffMin}m ago • Online`;
+  }
+  const lastSeen = presence.lastSeenMs || 0;
+  if (lastSeen <= 0) return "Offline";
+  const diffMin = Math.max(0, Math.floor((Date.now() - lastSeen) / 60_000));
+  if (diffMin < 1) return "Last seen just now";
+  if (diffMin < 60) return `Last seen ${diffMin}m ago`;
+  if (diffMin < 1440) return `Last seen ${Math.floor(diffMin / 60)}h ago`;
+  return "Offline";
 }
 
 function resolveDisplayName(uid, fallback = "Friend") {
@@ -822,12 +867,45 @@ function startGlobalListeners(user) {
   );
 
   clearInterval(state.heartbeatTimer);
-  state.heartbeatTimer = setInterval(syncPresenceHeartbeat, 25_000);
+  state.lastActivityMs = Date.now();
+  state.offlineDueToInactivity = false;
+  state.heartbeatTimer = setInterval(syncPresenceHeartbeat, PRESENCE_HEARTBEAT_MS);
 }
+
+function recordWebActivity() {
+  state.lastActivityMs = Date.now();
+  if (state.offlineDueToInactivity && state.user) {
+    state.offlineDueToInactivity = false;
+    syncPresenceHeartbeat();
+  }
+}
+
+["pointerdown", "keydown", "touchstart"].forEach((evName) => {
+  window.addEventListener(evName, () => recordWebActivity(), { passive: true });
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && state.user) {
+    state.lastActivityMs = Date.now();
+    state.offlineDueToInactivity = false;
+    syncPresenceHeartbeat();
+  }
+});
 
 async function syncPresenceHeartbeat() {
   if (!state.user || !state.myProfile) return;
   const uid = state.user.uid;
+  const now = Date.now();
+  const hasAnyCall =
+    state.friendships.some((f) => f.status === "ACCEPTED" && f.call?.callStatus && f.call.callStatus !== "IDLE") ||
+    Boolean(state.privateRoom?.call?.callStatus && state.privateRoom.call.callStatus !== "IDLE");
+  if (hasAnyCall) {
+    state.lastActivityMs = now;
+  }
+  const isWithinWindow = (now - state.lastActivityMs) <= ONLINE_WINDOW_MS;
+  if (!isWithinWindow && state.offlineDueToInactivity) return;
+  state.offlineDueToInactivity = !isWithinWindow;
+
   const friendUids = Array.from(
     new Set([
       ...state.friendships.flatMap((f) => f.memberUids || []),
@@ -841,9 +919,9 @@ async function syncPresenceHeartbeat() {
       displayName: myName,
       username: state.myProfile.username || "",
       avatarBase64: state.myProfile.avatarBase64 || "",
-      activityStatus: state.activeMode === "private" ? "PRIVATE" : "",
-      online: true,
-      lastSeenMs: Date.now(),
+      activityStatus: state.activeMode === "private" && isWithinWindow ? "PRIVATE" : "",
+      online: isWithinWindow,
+      lastSeenMs: now,
       friendUids,
       updatedAt: serverTimestamp(),
     });
@@ -851,12 +929,6 @@ async function syncPresenceHeartbeat() {
     // ignore transient presence errors
   }
 }
-
-window.addEventListener("beforeunload", () => {
-  if (state.user && db) {
-    setDoc(doc(db, CONTRACT.collections.presence, state.user.uid), { online: false, lastSeenMs: Date.now() }, { merge: true }).catch(() => {});
-  }
-});
 
 // -------------------- Sidebar Tabs & Rendering --------------------
 $("tab-friends-btn").addEventListener("click", () => {
@@ -924,7 +996,6 @@ function renderSidebar() {
       const pPres = state.presenceMap.get(pUid);
       const pName = resolveDisplayName(pUid, getFriendshipNameFallback(f));
       const online = isPresenceOnline(pPres);
-      const isPrivate = pPres?.activityStatus === "PRIVATE";
       const isSelected = state.activeMode === "friend" && state.activeId === f.id;
 
       const card = el("div", { class: `card ${isSelected ? "selected" : ""}` }, [
@@ -933,7 +1004,7 @@ function renderSidebar() {
             el("div", { class: "friend-name", text: pName }),
             el("div", {
               class: "friend-sub",
-              text: isPrivate ? "Busy (Private Mode)" : online ? "Online" : "Offline",
+              text: formatPresenceStatus(pPres),
             }),
           ]),
           el("span", {
@@ -1230,10 +1301,9 @@ function renderActiveHeader() {
     const pUid = getPartnerUid(f);
     const pPres = state.presenceMap.get(pUid);
     const pName = f.isAdminSupport && !state.isAdmin ? "G Chat" : resolveDisplayName(pUid, getFriendshipNameFallback(f));
-    const online = isPresenceOnline(pPres);
 
     $("conv-title").textContent = pName;
-    $("conv-subtitle").textContent = online ? "Online" : "Offline";
+    $("conv-subtitle").textContent = formatPresenceStatus(pPres);
     switchSubtab("chat");
 
     actBox.append(
@@ -2274,7 +2344,19 @@ async function beginPrivateRoomRtc(room, callType, isCaller, session) {
   state.localStream = stream;
   $("local-video").srcObject = stream;
   stream.getTracks().forEach(track=>pc.addTrack(track,stream));
-  pc.ontrack = e => { if(e.streams?.[0]) $("remote-video").srcObject=e.streams[0]; };
+  pc.ontrack = (e) => {
+    const remoteStream = e.streams?.[0] || new MediaStream([e.track]);
+    const remoteAudio = $("remote-audio");
+    const remoteVid = $("remote-video");
+    if (remoteAudio && remoteAudio.srcObject !== remoteStream) {
+      remoteAudio.srcObject = remoteStream;
+      remoteAudio.play?.().catch(() => {});
+    }
+    if (remoteVid && remoteVid.srcObject !== remoteStream) {
+      remoteVid.srcObject = remoteStream;
+      remoteVid.play?.().catch(() => {});
+    }
+  };
   pc.onicecandidate = e => { if(e.candidate) sendPrivateRoomSignal("ICE",{session,sdpMid:e.candidate.sdpMid,sdpMLineIndex:e.candidate.sdpMLineIndex,candidate:e.candidate.candidate}).catch(()=>{}); };
   if(isCaller) {
     const offer=await pc.createOffer();
@@ -2400,6 +2482,7 @@ function teardownPrivateRoomRtc() {
   if(state.privateRoomPc){try{state.privateRoomPc.close()}catch{}state.privateRoomPc=null}
   if(state.localStream){state.localStream.getTracks().forEach(t=>t.stop());state.localStream=null}
   $("local-video").srcObject=null;$("remote-video").srcObject=null;
+  const ra=$("remote-audio");if(ra)ra.srcObject=null;
 }
 
 $("watch-start-btn").addEventListener("click",()=>startWatchTogether().catch(e=>showToast(e.message)));
@@ -2450,7 +2533,60 @@ async function getRtcIceConfig() {
   return { iceServers };
 }
 
+function stopFriendRingtone() {
+  if (state.friendRingInterval) clearInterval(state.friendRingInterval);
+  state.friendRingInterval = null;
+  try { state.friendRingContext?.close?.(); } catch {}
+  state.friendRingContext = null;
+}
+
+function startFriendRingtone(isIncoming) {
+  if (state.friendRingInterval) return;
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  if (!Ctx) return;
+  try {
+    const ctx = new Ctx();
+    state.friendRingContext = ctx;
+    const beep = () => {
+      if (ctx.state === "closed") return;
+      if (ctx.state === "suspended") ctx.resume?.().catch(() => {});
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.value = isIncoming ? 880 : 440;
+      const dur = isIncoming ? 0.34 : 0.45;
+      gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(isIncoming ? 0.09 : 0.045, ctx.currentTime + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + dur + 0.02);
+    };
+    beep();
+    state.friendRingInterval = setInterval(beep, isIncoming ? 1500 : 2800);
+  } catch (e) {
+    console.warn("Friend ringtone unavailable", e);
+  }
+}
+
+async function clearFriendCallSignals(pairId) {
+  try {
+    const q = query(
+      collection(db, CONTRACT.collections.friendships, pairId, CONTRACT.subcollections.callSignals),
+      where("memberUids", "array-contains", state.user.uid)
+    );
+    const snap = await getDocs(q);
+    for (let i = 0; i < snap.docs.length; i += 400) {
+      const batch = writeBatch(db);
+      snap.docs.slice(i, i + 400).forEach((d) => batch.delete(d.ref));
+      await batch.commit();
+    }
+  } catch {}
+}
+
 async function startFriendCall(friendship, callType) {
+  recordWebActivity();
   const pUid = getPartnerUid(friendship);
   const pName = resolveDisplayName(pUid, getFriendshipNameFallback(friendship));
   const pPres = state.presenceMap.get(pUid);
@@ -2460,8 +2596,10 @@ async function startFriendCall(friendship, callType) {
     return;
   }
   const myName = state.isAdmin ? "G Chat" : state.myProfile?.displayName || "Member";
+  const sessionEpoch = Date.now();
   openFriendChat(friendship.id);
   state.callMinimized = false;
+  await clearFriendCallSignals(friendship.id);
   await updateDoc(doc(db, CONTRACT.collections.friendships, friendship.id), {
     call: {
       callStatus: "RINGING",
@@ -2473,49 +2611,64 @@ async function startFriendCall(friendship, callType) {
       cameraOn: callType === "VIDEO",
       videoPausedForGame: false,
       wasVideoBeforeGame: false,
-      startedEpochMillis: Date.now(),
+      startedEpochMillis: sessionEpoch,
     },
     updatedAt: serverTimestamp(),
   });
-  await beginWebRtc(friendship, callType, true);
+  await beginWebRtc(friendship, callType, true, sessionEpoch);
 }
 
 function checkIncomingOrRingingCalls() {
   if (!state.user) return;
   const uid = state.user.uid;
   const incoming = state.friendships.find(
-    (f) => f.call?.callStatus === "RINGING" && f.call?.callerUid !== uid
+    (f) => f.status === "ACCEPTED" && f.call?.callStatus === "RINGING" && f.call?.callerUid !== uid
   );
   const banner = $("incoming-call-banner");
   if (incoming) {
     const cName = resolveDisplayName(incoming.call.callerUid, incoming.call.callerName);
-    $("incoming-call-title").textContent = `${cName} • ${incoming.call.callType === "VIDEO" ? "Video Call" : "Voice Call"}`;
+    const isVid = incoming.call.callType === "VIDEO";
+    $("incoming-call-title").textContent = `${cName} • ${isVid ? "Video Call" : "Voice Call"}`;
     $("incoming-call-subtitle").textContent = "Incoming call...";
     banner.classList.remove("hidden");
+    startFriendRingtone(true);
+    const nKey = `${incoming.id}:${incoming.call.startedEpochMillis || 0}`;
+    if (document.hidden && state.friendNotifiedSession !== nKey && "Notification" in window && Notification.permission === "granted") {
+      state.friendNotifiedSession = nKey;
+      try {
+        const n = new Notification("G Chat — Incoming call", { body: `${cName} is calling you` });
+        n.onclick = () => window.focus();
+      } catch {}
+    }
     $("accept-call-btn").onclick = async () => {
+      recordWebActivity();
+      stopFriendRingtone();
       banner.classList.add("hidden");
       openFriendChat(incoming.id);
       state.callMinimized = false;
+      const sessionEpoch = incoming.call.startedEpochMillis || Date.now();
       await updateDoc(doc(db, CONTRACT.collections.friendships, incoming.id), {
         "call.callStatus": "ACTIVE",
+        "call.startedEpochMillis": sessionEpoch,
         updatedAt: serverTimestamp(),
       });
-      await beginWebRtc(incoming, incoming.call.callType || "VIDEO", false);
+      await beginWebRtc(incoming, incoming.call.callType || "VIDEO", false, sessionEpoch);
     };
     $("decline-call-btn").onclick = () => endFriendCall(incoming);
-  } else {
+  } else if (state.activeMode !== "private") {
     banner.classList.add("hidden");
   }
 
   // Outgoing RINGING timeout + auto-cut if partner goes offline
   const outgoingRinging = state.friendships.find(
-    (f) => f.call?.callStatus === "RINGING" && f.call?.callerUid === uid
+    (f) => f.status === "ACCEPTED" && f.call?.callStatus === "RINGING" && f.call?.callerUid === uid
   );
   clearTimeout(state.ringTimer);
   if (outgoingRinging) {
+    startFriendRingtone(false);
     const pUid = getPartnerUid(outgoingRinging);
     const pPres = state.presenceMap.get(pUid);
-    if (!isPresenceOnline(pPres)) {
+    if (pPres && !isPresenceOnline(pPres)) {
       endFriendCall(outgoingRinging);
       showToast(`${resolveDisplayName(pUid)} went offline — call ended.`);
       return;
@@ -2526,16 +2679,31 @@ function checkIncomingOrRingingCalls() {
       endFriendCall(outgoingRinging);
       showToast("No answer — call ended.");
     }, remain);
+  } else if (!incoming) {
+    stopFriendRingtone();
   }
 
   // Update inline or full-screen overlay for active/ringing friend call
   const activeF = state.friendships.find(
-    (f) => f.id === state.activeCallPairId || f.call?.callStatus === "ACTIVE" || (f.call?.callStatus === "RINGING" && f.call?.callerUid === uid)
+    (f) => f.status === "ACCEPTED" && (f.id === state.activeCallPairId || f.call?.callStatus === "ACTIVE" || (f.call?.callStatus === "RINGING" && f.call?.callerUid === uid))
   );
   updateCallUiOverlay(activeF);
 }
 
+async function toggleFriendMicMute(friendship) {
+  state.micMuted = !state.micMuted;
+  state.localStream?.getAudioTracks().forEach((t) => { t.enabled = !state.micMuted; });
+  $("fs-mute-btn").textContent = state.micMuted ? "🔇" : "🎤";
+  $("inline-mute-btn").textContent = state.micMuted ? "Unmute" : "Mute";
+  const field = friendship.call?.callerUid === state.user.uid ? "call.callerMuted" : "call.calleeMuted";
+  await updateDoc(doc(db, CONTRACT.collections.friendships, friendship.id), {
+    [field]: state.micMuted,
+    updatedAt: serverTimestamp(),
+  }).catch(() => {});
+}
+
 function updateCallUiOverlay(friendship) {
+  if (state.activeMode === "private") return;
   const inline = $("call-stage-inline");
   const fs = $("call-fullscreen");
   if (!friendship || !friendship.call || friendship.call.callStatus === "IDLE") {
@@ -2545,10 +2713,15 @@ function updateCallUiOverlay(friendship) {
     return;
   }
 
-  const isVideo = friendship.call.callType === "VIDEO";
+  const isVideo = friendship.call.callType === "VIDEO" || friendship.call.cameraOn === true;
   const isAnswered = friendship.call.callStatus === "ACTIVE";
   const pUid = getPartnerUid(friendship);
   const pName = resolveDisplayName(pUid, getFriendshipNameFallback(friendship));
+
+  $("inline-mute-btn").textContent = state.micMuted ? "Unmute" : "Mute";
+  $("inline-mute-btn").onclick = () => toggleFriendMicMute(friendship);
+  $("fs-mute-btn").textContent = state.micMuted ? "🔇" : "🎤";
+  $("fs-mute-btn").onclick = () => toggleFriendMicMute(friendship);
 
   // Once answered, open Full-Screen Video Call overlay automatically
   if (isVideo && isAnswered && !state.callMinimized) {
@@ -2575,32 +2748,74 @@ function updateCallUiOverlay(friendship) {
   }
 }
 
+function parseFriendSignalPayload(rawPayload) {
+  if (typeof rawPayload !== "string") return {};
+  const trimmed = rawPayload.trim();
+  if (trimmed.startsWith("{")) {
+    try { return JSON.parse(trimmed); } catch {}
+  }
+  return { rawSdp: trimmed };
+}
+
+async function processFriendCallSignals(snap, pairId) {
+  const pc = state.pc;
+  if (!pc || state.activeCallPairId !== pairId) return;
+  const f = state.friendships.find((x) => x.id === pairId);
+  const currentSession = state.friendCallEpoch || f?.call?.startedEpochMillis || 0;
+  for (const d of snap.docs) {
+    if (state.processedSignalIds.has(d.id)) continue;
+    const sig = d.data();
+    if (sig.senderUid === state.user.uid) {
+      state.processedSignalIds.add(d.id);
+      continue;
+    }
+    const payload = parseFriendSignalPayload(sig.payload);
+    if (payload.session && currentSession && Number(payload.session) !== Number(currentSession)) continue;
+    state.processedSignalIds.add(d.id);
+    try {
+      if (sig.signalType === "OFFER") {
+        const sdp = payload.sdp || payload.rawSdp || "";
+        if (!sdp) continue;
+        await pc.setRemoteDescription({ type: "offer", sdp });
+        for (const candidate of state.pendingFriendIce.splice(0)) {
+          await pc.addIceCandidate(candidate).catch(() => {});
+        }
+        const ans = await pc.createAnswer();
+        await pc.setLocalDescription(ans);
+        await sendCallSignal(pairId, "ANSWER", JSON.stringify({ session: currentSession, sdp: ans.sdp }));
+      } else if (sig.signalType === "ANSWER") {
+        const sdp = payload.sdp || payload.rawSdp || "";
+        if (!sdp) continue;
+        await pc.setRemoteDescription({ type: "answer", sdp });
+        for (const candidate of state.pendingFriendIce.splice(0)) {
+          await pc.addIceCandidate(candidate).catch(() => {});
+        }
+      } else if (sig.signalType === "ICE" && payload.candidate) {
+        const candidate = {
+          candidate: payload.candidate,
+          sdpMid: payload.sdpMid || null,
+          sdpMLineIndex: payload.sdpMLineIndex ?? 0,
+        };
+        if (pc.remoteDescription) {
+          await pc.addIceCandidate(candidate).catch(() => {});
+        } else {
+          state.pendingFriendIce.push(candidate);
+        }
+      } else if (sig.signalType === "HANGUP") {
+        teardownWebRtc();
+      }
+    } catch (err) {
+      console.warn("Friend call signal error:", err);
+    }
+  }
+}
+
 function attachCallSignalListener(pairId) {
   state.convUnsubs.push(
     onSnapshot(
       query(collection(db, CONTRACT.collections.friendships, pairId, CONTRACT.subcollections.callSignals), where("memberUids", "array-contains", state.user.uid)),
-      async (snap) => {
-        if (!state.pc) return;
-        for (const d of snap.docs) {
-          if (state.processedSignalIds.has(d.id)) continue;
-          const sig = d.data();
-          if (sig.senderUid === state.user.uid) continue;
-          state.processedSignalIds.add(d.id);
-          try {
-            if (sig.signalType === "OFFER") {
-              await state.pc.setRemoteDescription(new RTCSessionDescription({ type: "offer", sdp: sig.payload }));
-              const ans = await state.pc.createAnswer();
-              await state.pc.setLocalDescription(ans);
-              await sendCallSignal(pairId, "ANSWER", ans.sdp);
-            } else if (sig.signalType === "ANSWER") {
-              await state.pc.setRemoteDescription(new RTCSessionDescription({ type: "answer", sdp: sig.payload }));
-            } else if (sig.signalType === "ICE") {
-              await state.pc.addIceCandidate(new RTCIceCandidate(JSON.parse(sig.payload)));
-            }
-          } catch {
-            // ignore out-of-order signal
-          }
-        }
+      (snap) => {
+        processFriendCallSignals(snap, pairId).catch(() => {});
       }
     )
   );
@@ -2619,11 +2834,13 @@ async function sendCallSignal(pairId, signalType, payload) {
   });
 }
 
-async function beginWebRtc(friendship, callType, isCaller) {
+async function beginWebRtc(friendship, callType, isCaller, sessionEpoch = Date.now()) {
   teardownWebRtc();
   setCallSpeaker(false);
   state.activeCallPairId = friendship.id;
+  state.friendCallEpoch = sessionEpoch;
   state.processedSignalIds.clear();
+  state.pendingFriendIce = [];
   const rtcCfg = await getRtcIceConfig();
   const pc = new RTCPeerConnection(rtcCfg);
   state.pc = pc;
@@ -2637,21 +2854,53 @@ async function beginWebRtc(friendship, callType, isCaller) {
   stream.getTracks().forEach((tr) => pc.addTrack(tr, stream));
 
   pc.ontrack = (evt) => {
+    const remoteStream = evt.streams?.[0] || new MediaStream([evt.track]);
+    const remoteAudio = $("remote-audio");
     const remoteVid = $("remote-video");
-    if (evt.streams?.[0]) remoteVid.srcObject = evt.streams[0];
+    if (remoteAudio && remoteAudio.srcObject !== remoteStream) {
+      remoteAudio.srcObject = remoteStream;
+      remoteAudio.play?.().catch(() => {});
+    }
+    if (remoteVid && remoteVid.srcObject !== remoteStream) {
+      remoteVid.srcObject = remoteStream;
+      remoteVid.play?.().catch(() => {});
+    }
   };
   pc.onicecandidate = (evt) => {
-    if (evt.candidate) sendCallSignal(friendship.id, "ICE", JSON.stringify(evt.candidate)).catch(() => {});
+    if (evt.candidate) {
+      sendCallSignal(
+        friendship.id,
+        "ICE",
+        JSON.stringify({
+          session: sessionEpoch,
+          sdpMid: evt.candidate.sdpMid,
+          sdpMLineIndex: evt.candidate.sdpMLineIndex,
+          candidate: evt.candidate.candidate,
+        })
+      ).catch(() => {});
+    }
   };
 
   if (isCaller) {
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
-    await sendCallSignal(friendship.id, "OFFER", offer.sdp);
+    await sendCallSignal(friendship.id, "OFFER", JSON.stringify({ session: sessionEpoch, sdp: offer.sdp }));
+  } else {
+    const existing = await getDocs(
+      query(
+        collection(db, CONTRACT.collections.friendships, friendship.id, CONTRACT.subcollections.callSignals),
+        where("memberUids", "array-contains", state.user.uid)
+      )
+    );
+    await processFriendCallSignals(existing, friendship.id);
   }
 }
 
 async function endFriendCall(friendship) {
+  try {
+    await sendCallSignal(friendship.id, "HANGUP", JSON.stringify({ session: friendship.call?.startedEpochMillis || state.friendCallEpoch || 0 }));
+  } catch {}
+  stopFriendRingtone();
   teardownWebRtc();
   try {
     await updateDoc(doc(db, CONTRACT.collections.friendships, friendship.id), {
@@ -2684,16 +2933,28 @@ function setCallSpeaker(enabled) {
 }
 
 function teardownWebRtc() {
+  stopFriendRingtone();
   if (window.GChatAndroid?.resetCallAudioRoute && window.__GCHAT_NATIVE_BRIDGE_NONCE) {
     window.GChatAndroid.resetCallAudioRoute(window.__GCHAT_NATIVE_BRIDGE_NONCE);
   }
   state.speakerOn = false;
+  state.micMuted = false;
+  state.camOff = false;
+  state.pendingFriendIce = [];
+  state.friendCallEpoch = 0;
   $("fs-speaker-btn").textContent = "🔈";
   $("inline-speaker-btn").textContent = "Speaker";
+  $("fs-mute-btn").textContent = "🎤";
+  $("fs-mute-btn").onclick = null;
+  $("inline-mute-btn").textContent = "Mute";
+  $("inline-mute-btn").onclick = null;
+  $("fs-cam-btn").textContent = "📹";
   if (state.pc) { try { state.pc.close(); } catch {} state.pc = null; }
   if (state.localStream) { state.localStream.getTracks().forEach((t) => t.stop()); state.localStream = null; }
   $("local-video").srcObject = null;
   $("remote-video").srcObject = null;
+  const ra = $("remote-audio");
+  if (ra) ra.srcObject = null;
   state.activeCallPairId = null;
   clearTimeout(state.ringTimer);
 }
@@ -2706,29 +2967,52 @@ $("fs-speaker-btn").addEventListener("click", () => setCallSpeaker(!state.speake
 $("inline-speaker-btn").addEventListener("click", () => setCallSpeaker(!state.speakerOn));
 
 $("fs-mute-btn").addEventListener("click", async () => {
-  state.micMuted = !state.micMuted;
-  state.localStream?.getAudioTracks().forEach((t) => { t.enabled = !state.micMuted; });
-  $("fs-mute-btn").textContent = state.micMuted ? "🔇" : "🎤";
-  const room=state.activeMode==="private"?state.privateRoom:null;
-  if(room?.call?.callStatus==="ACTIVE") await updateDoc(doc(db, CONTRACT.collections.rooms,room.roomCode),{[room.call.callerUid===state.user.uid?"call.callerMuted":"call.calleeMuted"]:state.micMuted,updatedAt:serverTimestamp()}).catch(()=>{});
+  if (state.activeMode === "private" && state.privateRoom?.call?.callStatus === "ACTIVE") {
+    state.micMuted = !state.micMuted;
+    state.localStream?.getAudioTracks().forEach((t) => { t.enabled = !state.micMuted; });
+    $("fs-mute-btn").textContent = state.micMuted ? "🔇" : "🎤";
+    const room = state.privateRoom;
+    await updateDoc(doc(db, CONTRACT.collections.rooms, room.roomCode), {
+      [room.call.callerUid === state.user.uid ? "call.callerMuted" : "call.calleeMuted"]: state.micMuted,
+      updatedAt: serverTimestamp(),
+    }).catch(() => {});
+  }
 });
 
 $("fs-cam-btn").addEventListener("click", async () => {
   state.camOff = !state.camOff;
   state.localStream?.getVideoTracks().forEach((t) => { t.enabled = !state.camOff; });
   $("fs-cam-btn").textContent = state.camOff ? "🚫" : "📹";
-  const room=state.activeMode==="private"?state.privateRoom:null;
-  if(room?.call?.callStatus==="ACTIVE") await updateDoc(doc(db, CONTRACT.collections.rooms,room.roomCode),{"call.cameraOn":!state.camOff,"call.callType":"VIDEO","call.videoPausedForGame":false,updatedAt:serverTimestamp()}).catch(()=>{});
+  if (state.activeMode === "private") {
+    const room = state.privateRoom;
+    if (room?.call?.callStatus === "ACTIVE") {
+      await updateDoc(doc(db, CONTRACT.collections.rooms, room.roomCode), {
+        "call.cameraOn": !state.camOff,
+        "call.callType": "VIDEO",
+        "call.videoPausedForGame": false,
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+  } else if (state.activeCallPairId) {
+    const f = state.friendships.find((x) => x.id === state.activeCallPairId);
+    if (f?.call?.callStatus && f.call.callStatus !== "IDLE") {
+      await updateDoc(doc(db, CONTRACT.collections.friendships, f.id), {
+        "call.cameraOn": !state.camOff,
+        "call.callType": !state.camOff ? "VIDEO" : f.call.callType,
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+  }
 });
 
 $("fs-flip-cam-btn").addEventListener("click", async () => {
-  if (!state.pc || !state.localStream) return;
+  const activePc = state.pc || state.privateRoomPc;
+  if (!activePc || !state.localStream) return;
   state.facingMode = state.facingMode === "user" ? "environment" : "user";
   try {
     const nextStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: state.facingMode }, audio: false });
     const newTrack = nextStream.getVideoTracks()[0];
-    const activePc = state.pc || state.privateRoomPc;
-   const sender = activePc?.getSenders().find((s) => s.track?.kind === "video");
+    const sender = activePc?.getSenders().find((s) => s.track?.kind === "video");
     if (sender && newTrack) await sender.replaceTrack(newTrack);
     state.localStream.getVideoTracks().forEach((t) => t.stop());
     state.localStream.addTrack(newTrack);

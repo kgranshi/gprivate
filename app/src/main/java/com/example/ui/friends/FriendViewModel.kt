@@ -14,6 +14,7 @@ import com.example.data.FriendMessage
 import com.example.data.FriendRepository
 import com.example.data.Friendship
 import com.example.data.LocalPrivacyStore
+import com.example.data.PresencePolicy
 import com.example.data.ResolvedAppUpdate
 import com.example.data.SignalType
 import com.example.data.SupportAdminConfig
@@ -69,7 +70,12 @@ class FriendViewModel(
 ) : ViewModel() {
 
     private val _myFriendCode = MutableStateFlow(FriendRepository.friendCodeForUid(currentUserId))
-    private val _foregroundOnline = MutableStateFlow(true)
+    private val _sessionOnline = MutableStateFlow(true)
+    private val _isInForeground = MutableStateFlow(true)
+    @Volatile
+    private var lastActivityMs: Long = System.currentTimeMillis()
+    @Volatile
+    private var offlineMarkedDueToInactivity: Boolean = false
     private val _selectedPairId = MutableStateFlow<String?>(null)
     private val _lastKnownFriendUids = MutableStateFlow<List<String>>(emptyList())
     private val _pendingInviteRoomId = MutableStateFlow<String?>(null)
@@ -194,10 +200,10 @@ class FriendViewModel(
             if (privatePresenceMode.value == "OFFLINE") {
                 false to ""
             } else {
-                true to "PRIVATE"
+                _sessionOnline.value to "PRIVATE"
             }
         } else {
-            _foregroundOnline.value to ""
+            _sessionOnline.value to ""
         }
     }
 
@@ -240,12 +246,27 @@ class FriendViewModel(
             }
         }
 
-        // Foreground online heartbeat every 35s
+        // Messenger-style heartbeat: stays online across backgrounding until sign-out or 15-min inactivity
         viewModelScope.launch {
             while (isActive) {
-                delay(35_000L)
-                if (_foregroundOnline.value) {
-                    pushPresenceSnapshot()
+                delay(PresencePolicy.HEARTBEAT_INTERVAL_MS)
+                val now = System.currentTimeMillis()
+                val hasActiveCall = (friendshipsStream.value as? UiState.Success)?.data?.any {
+                    it.status == "ACCEPTED" && it.call.callStatus != "IDLE"
+                } == true
+                if (hasActiveCall) {
+                    lastActivityMs = now
+                }
+                val idleMs = now - lastActivityMs
+                if (_sessionOnline.value) {
+                    if (idleMs <= PresencePolicy.INACTIVITY_OFFLINE_MS) {
+                        offlineMarkedDueToInactivity = false
+                        pushPresenceSnapshot()
+                    } else if (!offlineMarkedDueToInactivity) {
+                        offlineMarkedDueToInactivity = true
+                        _sessionOnline.value = false
+                        pushPresenceSnapshot()
+                    }
                 }
             }
         }
@@ -444,8 +465,7 @@ class FriendViewModel(
                                 while (isActive && System.currentTimeMillis() < deadline) {
                                     delay(2_000L)
                                     val pres = presenceStream.value[partnerUid]
-                                    val age = if (pres != null) System.currentTimeMillis() - pres.lastSeenMs else Long.MAX_VALUE
-                                    if (pres != null && (!pres.online || age > 120_000L)) {
+                                    if (pres != null && !PresencePolicy.isOnline(pres)) {
                                         val pName = resolvePartnerDisplayName(capturedFriend, pres)
                                         _actionError.value = "$pName is offline — call ended."
                                         endFriendCall(capturedFriend)
@@ -538,9 +558,41 @@ class FriendViewModel(
     val myProfile: StateFlow<UserProfile?> = myProfileStream
     val isAdmin: Boolean = AdminRepository.isPrimaryAdminEmail(currentUserEmail)
 
+    val incomingRingingCall: StateFlow<Friendship?> = friendshipsStream
+        .map { state ->
+            val list = (state as? UiState.Success)?.data.orEmpty()
+            list.firstOrNull { f ->
+                f.status == "ACCEPTED" &&
+                    f.call.callStatus == "RINGING" &&
+                    f.call.callerUid != currentUserId
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = null,
+        )
+
+    val activeCallFriendship: StateFlow<Friendship?> = friendshipsStream
+        .map { state ->
+            val list = (state as? UiState.Success)?.data.orEmpty()
+            list.firstOrNull { f ->
+                f.status == "ACCEPTED" &&
+                    f.call.callStatus != "IDLE" &&
+                    (f.call.callerUid == currentUserId || f.call.callStatus == "ACTIVE")
+            } ?: list.firstOrNull { f ->
+                f.status == "ACCEPTED" && f.call.callStatus == "RINGING" && f.call.callerUid != currentUserId
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = null,
+        )
+
     val uiState: StateFlow<UiState<FriendHubUiData>> = combine(
         _myFriendCode,
-        _foregroundOnline,
+        _sessionOnline,
         friendshipsStream,
         presenceStream,
         _selectedPairId,
@@ -584,10 +636,49 @@ class FriendViewModel(
         initialValue = UiState.Loading,
     )
 
-    fun setForegroundOnline(online: Boolean) {
-        _foregroundOnline.value = online
+    fun recordUserActivity() {
+        lastActivityMs = System.currentTimeMillis()
+        if (!_sessionOnline.value || offlineMarkedDueToInactivity) {
+            offlineMarkedDueToInactivity = false
+            _sessionOnline.value = true
+            viewModelScope.launch {
+                pushPresenceSnapshot()
+            }
+        }
+    }
+
+    fun onAppForegrounded() {
+        _isInForeground.value = true
+        lastActivityMs = System.currentTimeMillis()
+        offlineMarkedDueToInactivity = false
+        _sessionOnline.value = true
         viewModelScope.launch {
             pushPresenceSnapshot()
+        }
+    }
+
+    fun onAppBackgrounded() {
+        _isInForeground.value = false
+        // Keep session online like Messenger; update lastSeenMs right at background transition.
+        if (_sessionOnline.value) {
+            viewModelScope.launch {
+                pushPresenceSnapshot()
+            }
+        }
+    }
+
+    fun setSignedOutOrBanned(onSynced: (() -> Unit)? = null) {
+        _isInForeground.value = false
+        _sessionOnline.value = false
+        ringingWatchJob?.cancel()
+        ringingWatchJob = null
+        ringingWatchedKey = ""
+        webRtcEngine.endSession()
+        viewModelScope.launch {
+            kotlinx.coroutines.withTimeoutOrNull(1_500L) {
+                pushPresenceSnapshot()
+            }
+            onSynced?.invoke()
         }
     }
 
@@ -617,6 +708,7 @@ class FriendViewModel(
     }
 
     fun openFriendChat(pairId: String?) {
+        recordUserActivity()
         _selectedPairId.value = pairId
         if (pairId == null && lastTypingTarget.isNotBlank()) {
             clearTypingStatus()
@@ -883,6 +975,7 @@ class FriendViewModel(
             return
         }
         if (lastTypingTarget == targetId && (now - lastTypingSentMs) < 2500L) return
+        recordUserActivity()
         lastTypingTarget = targetId
         lastTypingSentMs = now
         viewModelScope.launch {
@@ -971,6 +1064,7 @@ class FriendViewModel(
         replyPreview: String = "",
     ) {
         if (text.isBlank()) return
+        recordUserActivity()
         clearTypingStatus()
         viewModelScope.launch {
             repository.sendFriendMessage(friendship, text, resolvedDisplayName(), replyToId, replyPreview)
@@ -993,6 +1087,7 @@ class FriendViewModel(
             _actionError.value = "G Chat support allows text messages only."
             return
         }
+        recordUserActivity()
         clearTypingStatus()
         viewModelScope.launch {
             _isBusy.value = true
@@ -1057,14 +1152,14 @@ class FriendViewModel(
 
     // --- NORMAL FRIEND VOICE & VIDEO CALLS ---
     fun startFriendCall(friendship: Friendship, callType: String) {
+        recordUserActivity()
         if (friendship.isAdminSupport && !isAdmin) {
             _actionError.value = "Users can send text messages to G Chat. Calls are Admin-initiated."
             return
         }
         val partnerUid = friendship.partnerUidFor(currentUserId)
         val partnerPresence = presenceStream.value[partnerUid]
-        val ageMs = if (partnerPresence != null) System.currentTimeMillis() - partnerPresence.lastSeenMs else Long.MAX_VALUE
-        val partnerOnlineNow = partnerPresence != null && partnerPresence.online && ageMs in 0L..120_000L
+        val partnerOnlineNow = PresencePolicy.isOnline(partnerPresence)
         if (!partnerOnlineNow) {
             val partnerName = resolvePartnerDisplayName(friendship, partnerPresence)
             _actionError.value = "$partnerName is offline right now."
@@ -1091,6 +1186,7 @@ class FriendViewModel(
     }
 
     fun acceptFriendCall(friendship: Friendship) {
+        recordUserActivity()
         val isVideo = friendship.call.callType == "VIDEO"
         val sessionEpoch = friendship.call.startedEpochMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
         val nextCall = friendship.call.copy(

@@ -157,7 +157,12 @@ class WebRtcCallEngine(
     private var onEmitSignal: (suspend (SignalType, String) -> Unit)? = null
 
     private val processedSignalIds = LinkedHashSet<String>()
+    private val queuedRawSignalIds = LinkedHashSet<String>()
+    private val bufferedRawSignals = mutableListOf<IncomingCallSignal>()
     private val pendingRemoteCandidates = mutableListOf<IceCandidate>()
+    private var cachedDynamicIceUrl: String? = null
+    private var cachedDynamicIceFetchedAtMs: Long = 0L
+    private var cachedDynamicIceServers: List<PeerConnection.IceServer> = emptyList()
     private var statsJob: Job? = null
     private var prevBytesSent: Long = 0L
     private var prevStatsTimestampMs: Long = 0L
@@ -185,6 +190,8 @@ class WebRtcCallEngine(
                 hasSetRemoteDescription = false
                 hasCreatedInitialOfferOrAnswer = false
                 processedSignalIds.clear()
+                queuedRawSignalIds.clear()
+                bufferedRawSignals.clear()
                 pendingRemoteCandidates.clear()
                 prevBytesSent = 0L
                 prevStatsTimestampMs = 0L
@@ -201,6 +208,9 @@ class WebRtcCallEngine(
                 )
 
                 val iceServers = resolveIceServers(iceConfig)
+                if (activeSessionKey != sessionKey) {
+                    return@launch
+                }
                 createPeerConnectionInternal(iceServers, enableVideo = cameraOn)
                 startStatsLoop()
 
@@ -208,9 +218,20 @@ class WebRtcCallEngine(
                     hasCreatedInitialOfferOrAnswer = true
                     createAndSendOffer()
                 }
+                drainBufferedSignals()
             } else {
+                val pc = peerConnection
+                val pcFactory = factory
+                if (pc != null && pcFactory != null && localAudioTrack == null) {
+                    if (attachLocalAudioTrackInternal(pcFactory, pc)) {
+                        if (isCallerRole || hasSetRemoteDescription) {
+                            createAndSendOffer()
+                        }
+                    }
+                }
                 applyMicMuteInternal(micMuted)
                 applyCameraEnabledInternal(cameraOn)
+                drainBufferedSignals()
             }
         }
     }
@@ -218,52 +239,70 @@ class WebRtcCallEngine(
     fun processSignals(signals: List<IncomingCallSignal>) {
         if (signals.isEmpty()) return
         scope.launch {
-            val pc = peerConnection ?: return@launch
             for (sig in signals) {
-                if (sig.id in processedSignalIds) continue
+                if (sig.id in processedSignalIds || sig.id in queuedRawSignalIds) continue
                 if (sig.senderUid == currentUserId) {
                     processedSignalIds.add(sig.id)
                     continue
                 }
-                val parsed = runCatching { JSONObject(sig.payload) }.getOrNull()
-                if (parsed == null) {
-                    processedSignalIds.add(sig.id)
-                    continue
-                }
-                val sigEpoch = parsed.optLong("session", 0L)
-                if (activeSessionEpoch > 0L && sigEpoch > 0L && sigEpoch != activeSessionEpoch) {
-                    processedSignalIds.add(sig.id)
-                    continue
-                }
+                queuedRawSignalIds.add(sig.id)
+                bufferedRawSignals.add(sig)
+            }
+            drainBufferedSignals()
+        }
+    }
 
+    private suspend fun drainBufferedSignals() {
+        val pc = peerConnection ?: return
+        if (bufferedRawSignals.isEmpty()) return
+        val batch = bufferedRawSignals.toList()
+        bufferedRawSignals.clear()
+        for (sig in batch) {
+            if (sig.id in processedSignalIds) continue
+            if (sig.senderUid == currentUserId) {
                 processedSignalIds.add(sig.id)
-                when (sig.type) {
-                    SignalType.OFFER -> {
-                        val sdp = parsed.optString("sdp")
-                        if (sdp.isNotBlank()) {
-                            val desc = SessionDescription(SessionDescription.Type.OFFER, sdp)
-                            val ok = setRemoteDescriptionAwait(pc, desc)
-                            if (ok) {
-                                hasSetRemoteDescription = true
-                                flushPendingIceCandidates(pc)
-                                createAndSendAnswer()
-                            }
+                continue
+            }
+            val parsed = runCatching { JSONObject(sig.payload) }.getOrNull()
+            val sigEpoch = parsed?.optLong("session", 0L) ?: 0L
+            if (activeSessionEpoch > 0L && sigEpoch > 0L && sigEpoch != activeSessionEpoch) {
+                processedSignalIds.add(sig.id)
+                continue
+            }
+
+            processedSignalIds.add(sig.id)
+            when (sig.type) {
+                SignalType.OFFER -> {
+                    val sdp = parsed?.optString("sdp")?.takeIf { it.isNotBlank() }
+                        ?: sig.payload.takeIf { !sig.payload.trimStart().startsWith("{") && it.isNotBlank() }
+                        ?: ""
+                    if (sdp.isNotBlank()) {
+                        val desc = SessionDescription(SessionDescription.Type.OFFER, sdp)
+                        val ok = setRemoteDescriptionAwait(pc, desc)
+                        if (ok) {
+                            hasSetRemoteDescription = true
+                            flushPendingIceCandidates(pc)
+                            createAndSendAnswer()
                         }
                     }
+                }
 
-                    SignalType.ANSWER -> {
-                        val sdp = parsed.optString("sdp")
-                        if (sdp.isNotBlank()) {
-                            val desc = SessionDescription(SessionDescription.Type.ANSWER, sdp)
-                            val ok = setRemoteDescriptionAwait(pc, desc)
-                            if (ok) {
-                                hasSetRemoteDescription = true
-                                flushPendingIceCandidates(pc)
-                            }
+                SignalType.ANSWER -> {
+                    val sdp = parsed?.optString("sdp")?.takeIf { it.isNotBlank() }
+                        ?: sig.payload.takeIf { !sig.payload.trimStart().startsWith("{") && it.isNotBlank() }
+                        ?: ""
+                    if (sdp.isNotBlank()) {
+                        val desc = SessionDescription(SessionDescription.Type.ANSWER, sdp)
+                        val ok = setRemoteDescriptionAwait(pc, desc)
+                        if (ok) {
+                            hasSetRemoteDescription = true
+                            flushPendingIceCandidates(pc)
                         }
                     }
+                }
 
-                    SignalType.ICE -> {
+                SignalType.ICE -> {
+                    if (parsed != null) {
                         val sdpMid = parsed.optString("sdpMid")
                         val sdpMLineIndex = parsed.optInt("sdpMLineIndex", 0)
                         val candidateStr = parsed.optString("candidate")
@@ -276,10 +315,10 @@ class WebRtcCallEngine(
                             }
                         }
                     }
+                }
 
-                    SignalType.HANGUP -> {
-                        _telemetry.value = _telemetry.value.copy(iceState = "ENDED")
-                    }
+                SignalType.HANGUP -> {
+                    _telemetry.value = _telemetry.value.copy(iceState = "ENDED")
                 }
             }
         }
@@ -340,6 +379,34 @@ class WebRtcCallEngine(
         val audioModule = JavaAudioDeviceModule.builder(appContext)
             .setUseHardwareAcousticEchoCanceler(true)
             .setUseHardwareNoiseSuppressor(true)
+            .setAudioRecordErrorCallback(object : JavaAudioDeviceModule.AudioRecordErrorCallback {
+                override fun onWebRtcAudioRecordInitError(errorMessage: String?) {
+                    Log.e(TAG, "AudioRecord init error: $errorMessage")
+                }
+                override fun onWebRtcAudioRecordStartError(
+                    errorCode: JavaAudioDeviceModule.AudioRecordStartErrorCode?,
+                    errorMessage: String?,
+                ) {
+                    Log.e(TAG, "AudioRecord start error ($errorCode): $errorMessage")
+                }
+                override fun onWebRtcAudioRecordError(errorMessage: String?) {
+                    Log.e(TAG, "AudioRecord error: $errorMessage")
+                }
+            })
+            .setAudioTrackErrorCallback(object : JavaAudioDeviceModule.AudioTrackErrorCallback {
+                override fun onWebRtcAudioTrackInitError(errorMessage: String?) {
+                    Log.e(TAG, "AudioTrack init error: $errorMessage")
+                }
+                override fun onWebRtcAudioTrackStartError(
+                    errorCode: JavaAudioDeviceModule.AudioTrackStartErrorCode?,
+                    errorMessage: String?,
+                ) {
+                    Log.e(TAG, "AudioTrack start error ($errorCode): $errorMessage")
+                }
+                override fun onWebRtcAudioTrackError(errorMessage: String?) {
+                    Log.e(TAG, "AudioTrack error: $errorMessage")
+                }
+            })
             .createAudioDeviceModule()
         val encoderFactory = DefaultVideoEncoderFactory(eglContext, true, true)
         val decoderFactory = DefaultVideoDecoderFactory(eglContext)
@@ -365,10 +432,26 @@ class WebRtcCallEngine(
             servers.add(builder.createIceServer())
         }
 
-        // 2. Dynamic Free Metered.ca / JSON ICE API URL configured by Admin
-        val meteredUrl = config?.meteredApiUrl?.trim().orEmpty()
+        // 2. Dynamic Cloudflare / Metered TURN endpoint (with default Cloudflare Worker fallback & 4-min cache)
+        val meteredUrl = config?.meteredApiUrl?.trim()?.takeIf { it.startsWith("https://") }
+            ?: DEFAULT_TURN_ENDPOINT
         if (meteredUrl.startsWith("https://")) {
-            fetchDynamicIceServers(meteredUrl).forEach { servers.add(it) }
+            val nowMs = System.currentTimeMillis()
+            val cacheFresh = cachedDynamicIceUrl == meteredUrl &&
+                cachedDynamicIceServers.isNotEmpty() &&
+                (nowMs - cachedDynamicIceFetchedAtMs) < ICE_CACHE_TTL_MS
+            val dynamic = if (cacheFresh) {
+                cachedDynamicIceServers
+            } else {
+                fetchDynamicIceServers(meteredUrl).also { fetched ->
+                    if (fetched.isNotEmpty()) {
+                        cachedDynamicIceUrl = meteredUrl
+                        cachedDynamicIceFetchedAtMs = nowMs
+                        cachedDynamicIceServers = fetched
+                    }
+                }
+            }
+            dynamic.forEach { servers.add(it) }
         }
 
         // 3. Free low-latency STUN servers (Cloudflare + Google)
@@ -497,8 +580,10 @@ class WebRtcCallEngine(
 
             override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) = Unit
             override fun onAddStream(stream: MediaStream?) {
+                stream?.audioTracks?.forEach { it.setEnabled(true) }
                 val vTrack = stream?.videoTracks?.firstOrNull()
                 if (vTrack != null) {
+                    vTrack.setEnabled(true)
                     _remoteVideoTrack.value = vTrack
                     _telemetry.value = _telemetry.value.copy(remoteVideoActive = true)
                 }
@@ -516,23 +601,53 @@ class WebRtcCallEngine(
 
             override fun onAddTrack(receiver: RtpReceiver?, streams: Array<out MediaStream>?) {
                 val track = receiver?.track()
-                if (track is VideoTrack) {
+                if (track is AudioTrack) {
+                    track.setEnabled(true)
+                } else if (track is VideoTrack) {
+                    track.setEnabled(true)
                     _remoteVideoTrack.value = track
-                    _telemetry.value = _telemetry.value.copy(remoteVideoActive = track.enabled())
+                    _telemetry.value = _telemetry.value.copy(remoteVideoActive = true)
                 }
             }
 
             override fun onTrack(transceiver: RtpTransceiver?) {
                 val track = transceiver?.receiver?.track()
-                if (track is VideoTrack) {
+                if (track is AudioTrack) {
+                    track.setEnabled(true)
+                } else if (track is VideoTrack) {
+                    track.setEnabled(true)
                     _remoteVideoTrack.value = track
-                    _telemetry.value = _telemetry.value.copy(remoteVideoActive = track.enabled())
+                    _telemetry.value = _telemetry.value.copy(remoteVideoActive = true)
                 }
             }
         }) ?: return
 
         peerConnection = pc
+        runCatching {
+            pc.setAudioPlayout(true)
+            pc.setAudioRecording(true)
+        }
 
+        attachLocalAudioTrackInternal(pcFactory, pc)
+
+        if (enableVideo) {
+            attachVideoTrackInternal(pcFactory, pc)
+        }
+    }
+
+    private fun attachLocalAudioTrackInternal(pcFactory: PeerConnectionFactory, pc: PeerConnection): Boolean {
+        if (localAudioTrack != null) {
+            localAudioTrack?.setEnabled(!desiredMicMuted)
+            return false
+        }
+        val hasAudioPerm = ContextCompat.checkSelfPermission(
+            appContext,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasAudioPerm) {
+            Log.w(TAG, "RECORD_AUDIO not granted yet; remote audio playback remains active")
+            return false
+        }
         val audioConstraints = MediaConstraints().apply {
             mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
             mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation2", "true"))
@@ -551,10 +666,7 @@ class WebRtcCallEngine(
         audioSource = aSrc
         localAudioTrack = aTrack
         pc.addTrack(aTrack, listOf("ARDAMS"))
-
-        if (enableVideo) {
-            attachVideoTrackInternal(pcFactory, pc)
-        }
+        return true
     }
 
     private fun attachVideoTrackInternal(pcFactory: PeerConnectionFactory, pc: PeerConnection): Boolean {
@@ -913,5 +1025,7 @@ class WebRtcCallEngine(
 
     private companion object {
         const val TAG = "WebRtcCallEngine"
+        const val DEFAULT_TURN_ENDPOINT = "https://gchat-turn.kgranshi.workers.dev/turn-credentials"
+        const val ICE_CACHE_TTL_MS = 4 * 60_000L
     }
 }

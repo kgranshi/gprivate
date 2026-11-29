@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.media.AudioManager
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -348,17 +347,6 @@ fun FriendChatScreen(
                     finishAndSendVoiceRecording()
                 }
             }
-        }
-    }
-
-    LaunchedEffect(localSpeakerOn, call.callStatus, call.callType) {
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        if (call.callStatus == "ACTIVE" || call.callStatus == "RINGING") {
-            am.mode = AudioManager.MODE_IN_COMMUNICATION
-            @Suppress("DEPRECATION")
-            am.isSpeakerphoneOn = localSpeakerOn || call.callType == "VIDEO"
-        } else {
-            am.mode = AudioManager.MODE_NORMAL
         }
     }
 

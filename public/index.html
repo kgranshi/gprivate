@@ -264,9 +264,11 @@
     </div>
   </div>
 
+  <audio id="remote-audio" autoplay playsinline style="position:fixed;width:0;height:0;opacity:0;pointer-events:none;"></audio>
+
   <!-- Full-Screen Video Call Overlay (opens once call answered) -->
   <div id="call-fullscreen" class="call-fullscreen hidden">
-    <video id="remote-video" class="call-remote-video" autoplay playsinline></video>
+    <video id="remote-video" class="call-remote-video" autoplay playsinline muted></video>
 
     <div class="call-top-bar">
       <div>

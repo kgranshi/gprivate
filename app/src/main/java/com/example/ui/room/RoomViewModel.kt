@@ -16,6 +16,7 @@ import com.example.data.DecryptedMessage
 import com.example.data.GameState
 import com.example.data.LocalPrivacyStore
 import com.example.data.MessageType
+import com.example.data.PresencePolicy
 import com.example.data.PrivateRoom
 import com.example.data.RoomMessage
 import com.example.data.RoomRepository
@@ -1044,8 +1045,7 @@ class RoomViewModel(
             return
         }
         val partnerPresence = partnerPresenceStream.value
-        val ageMs = if (partnerPresence != null) System.currentTimeMillis() - partnerPresence.lastSeenMs else Long.MAX_VALUE
-        val partnerReachable = partnerPresence != null && (partnerPresence.online || ageMs in 0L..120_000L)
+        val partnerReachable = PresencePolicy.isOnline(partnerPresence)
         if (!partnerReachable) {
             val partnerName = partnerPresence?.displayName?.takeIf { it.isNotBlank() }
                 ?: room.partnerNameFor(currentUserId)

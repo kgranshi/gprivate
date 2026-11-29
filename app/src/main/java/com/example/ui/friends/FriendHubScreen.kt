@@ -1047,23 +1047,8 @@ fun resolveFriendDisplayName(
         ?: friendship.partnerNameFor(currentUserId)
 }
 
-fun isPresenceOnline(presence: UserPresence?): Boolean {
-    if (presence == null || !presence.online) return false
-    val ageMs = System.currentTimeMillis() - presence.lastSeenMs
-    return ageMs in 0L..120_000L
-}
+fun isPresenceOnline(presence: UserPresence?): Boolean =
+    com.example.data.PresencePolicy.isOnline(presence)
 
-fun formatPresenceText(presence: UserPresence?): String {
-    if (presence == null) return "Offline"
-    if (isPresenceOnline(presence)) {
-        return if (presence.activityStatus == "PRIVATE") "Busy in Private" else "Online now"
-    }
-    val diffMin = ((System.currentTimeMillis() - presence.lastSeenMs) / 60_000L).coerceAtLeast(0L)
-    return when {
-        presence.lastSeenMs <= 0L -> "Offline"
-        diffMin < 1L -> "Last seen just now"
-        diffMin < 60L -> "Last seen ${diffMin}m ago"
-        diffMin < 1440L -> "Last seen ${diffMin / 60}h ago"
-        else -> "Offline"
-    }
-}
+fun formatPresenceText(presence: UserPresence?): String =
+    com.example.data.PresencePolicy.formatStatusText(presence)

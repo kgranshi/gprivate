@@ -3,7 +3,6 @@ package com.example.ui.room
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
-import android.media.AudioManager
 import androidx.activity.compose.BackHandler
 import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
@@ -138,29 +137,6 @@ fun RoomExperienceRoot(
     val successData = (uiState as? UiState.Success)?.data
     val activeRoomCall = successData?.room?.call
     var videoCallMinimized by remember(activeRoomCall?.startedEpochMillis) { mutableStateOf(false) }
-    LaunchedEffect(
-        localSpeakerOn,
-        activeRoomCall?.callStatus,
-        activeRoomCall?.callType,
-        activeRoomCall?.videoPausedForGame,
-    ) {
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val status = activeRoomCall?.callStatus.orEmpty()
-        if (status == "ACTIVE" || status == "RINGING") {
-            am.mode = AudioManager.MODE_IN_COMMUNICATION
-            val wantsVideoSpeaker = activeRoomCall?.callType == "VIDEO" && activeRoomCall.videoPausedForGame != true
-            @Suppress("DEPRECATION")
-            am.isSpeakerphoneOn = localSpeakerOn || wantsVideoSpeaker
-        } else {
-            am.mode = AudioManager.MODE_NORMAL
-        }
-    }
-    DisposableEffect(Unit) {
-        onDispose {
-            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            am.mode = AudioManager.MODE_NORMAL
-        }
-    }
 
     val roomPreset = RoomThemePreset.fromId(successData?.room?.themeId)
     val baseResolvedTheme = if (successData != null) {

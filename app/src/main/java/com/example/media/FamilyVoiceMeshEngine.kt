@@ -78,6 +78,8 @@ class FamilyVoiceMeshEngine(
 
     private val peerSlots = LinkedHashMap<String, PeerSlot>()
     private val processedSignalIds = LinkedHashSet<String>()
+    private val queuedSignalIds = LinkedHashSet<String>()
+    private val pendingRawSignals = mutableListOf<FamilyVoiceSignal>()
 
     fun syncSession(
         familyId: String?,
@@ -114,6 +116,8 @@ class FamilyVoiceMeshEngine(
                 activeFamilyId = familyId
                 activeMyEpoch = mySessionEpoch
                 processedSignalIds.clear()
+                queuedSignalIds.clear()
+                pendingRawSignals.clear()
             }
 
             emitSignalFn = emitSignal
@@ -126,6 +130,7 @@ class FamilyVoiceMeshEngine(
                 cachedIceServers = resolveIceServers(iceConfig)
                 cachedIceConfigKey = configKey
             }
+            if (activeFamilyId != familyId || activeMyEpoch != mySessionEpoch) return@launch
 
             val remotePeers = peers
                 .filter { it.uid.isNotBlank() && it.uid != currentUserId }
@@ -155,83 +160,99 @@ class FamilyVoiceMeshEngine(
                     createAndSendOffer(slot, familyId)
                 }
             }
+            drainPendingSignalsInternal()
         }
     }
 
     fun processSignals(signals: List<FamilyVoiceSignal>) {
         if (signals.isEmpty()) return
         scope.launch {
-            val famId = activeFamilyId ?: return@launch
-            val ordered = signals.sortedBy { it.createdAt?.toDate()?.time ?: 0L }
-            for (sig in ordered) {
-                if (sig.id in processedSignalIds) continue
+            for (sig in signals) {
+                if (sig.id in processedSignalIds || sig.id in queuedSignalIds) continue
+                queuedSignalIds.add(sig.id)
+                pendingRawSignals.add(sig)
+            }
+            drainPendingSignalsInternal()
+        }
+    }
+
+    private suspend fun drainPendingSignalsInternal() {
+        val famId = activeFamilyId ?: return
+        if (pendingRawSignals.isEmpty()) return
+        val ordered = pendingRawSignals.sortedBy { it.createdAt?.toDate()?.time ?: 0L }
+        val deferred = mutableListOf<FamilyVoiceSignal>()
+        for (sig in ordered) {
+            if (sig.id in processedSignalIds) continue
+            if (sig.familyId != famId || sig.senderUid == currentUserId || sig.targetUid != currentUserId) {
                 processedSignalIds.add(sig.id)
+                continue
+            }
+            val slot = peerSlots[sig.senderUid]
+            if (slot == null) {
+                deferred.add(sig)
+                continue
+            }
+            processedSignalIds.add(sig.id)
+            val json = runCatching { JSONObject(sig.payload) }.getOrNull() ?: continue
+            val sigTargetEpoch = json.optLong("peerEpoch", 0L)
+            if (sigTargetEpoch > 0L && sigTargetEpoch != slot.peerEpoch && json.optLong("senderEpoch", 0L) != slot.peerEpoch) {
+                val senderEpoch = json.optLong("senderEpoch", 0L)
+                if (senderEpoch > 0L && senderEpoch != slot.peerEpoch) continue
+            }
 
-                if (sig.familyId != famId) continue
-                if (sig.senderUid == currentUserId) continue
-                if (sig.targetUid != currentUserId) continue
-
-                val slot = peerSlots[sig.senderUid] ?: continue
-                val json = runCatching { JSONObject(sig.payload) }.getOrNull() ?: continue
-                val sigTargetEpoch = json.optLong("peerEpoch", 0L)
-                if (sigTargetEpoch > 0L && sigTargetEpoch != slot.peerEpoch && json.optLong("senderEpoch", 0L) != slot.peerEpoch) {
-                    // Accept if senderEpoch matches slot.peerEpoch, otherwise skip stale epoch signals
-                    val senderEpoch = json.optLong("senderEpoch", 0L)
-                    if (senderEpoch > 0L && senderEpoch != slot.peerEpoch) continue
+            when (sig.signalType) {
+                "OFFER" -> {
+                    val sdp = json.optString("sdp")
+                    if (sdp.isNotBlank()) {
+                        val ok = setRemoteDescriptionAwait(
+                            slot.pc,
+                            SessionDescription(SessionDescription.Type.OFFER, sdp),
+                        )
+                        if (ok) {
+                            slot.hasSetRemoteDescription = true
+                            flushPendingIce(slot)
+                            createAndSendAnswer(slot, famId)
+                        }
+                    }
                 }
 
-                when (sig.signalType) {
-                    "OFFER" -> {
-                        val sdp = json.optString("sdp")
-                        if (sdp.isNotBlank()) {
-                            val ok = setRemoteDescriptionAwait(
-                                slot.pc,
-                                SessionDescription(SessionDescription.Type.OFFER, sdp),
-                            )
-                            if (ok) {
-                                slot.hasSetRemoteDescription = true
-                                flushPendingIce(slot)
-                                createAndSendAnswer(slot, famId)
-                            }
+                "ANSWER" -> {
+                    val sdp = json.optString("sdp")
+                    if (sdp.isNotBlank()) {
+                        val ok = setRemoteDescriptionAwait(
+                            slot.pc,
+                            SessionDescription(SessionDescription.Type.ANSWER, sdp),
+                        )
+                        if (ok) {
+                            slot.hasSetRemoteDescription = true
+                            flushPendingIce(slot)
                         }
                     }
+                }
 
-                    "ANSWER" -> {
-                        val sdp = json.optString("sdp")
-                        if (sdp.isNotBlank()) {
-                            val ok = setRemoteDescriptionAwait(
-                                slot.pc,
-                                SessionDescription(SessionDescription.Type.ANSWER, sdp),
-                            )
-                            if (ok) {
-                                slot.hasSetRemoteDescription = true
-                                flushPendingIce(slot)
-                            }
+                "ICE" -> {
+                    val cand = json.optString("candidate")
+                    if (cand.isNotBlank()) {
+                        val ice = IceCandidate(
+                            json.optString("sdpMid"),
+                            json.optInt("sdpMLineIndex", 0),
+                            cand,
+                        )
+                        if (slot.hasSetRemoteDescription) {
+                            slot.pc.addIceCandidate(ice)
+                        } else {
+                            slot.pendingRemoteIce.add(ice)
                         }
                     }
+                }
 
-                    "ICE" -> {
-                        val cand = json.optString("candidate")
-                        if (cand.isNotBlank()) {
-                            val ice = IceCandidate(
-                                json.optString("sdpMid"),
-                                json.optInt("sdpMLineIndex", 0),
-                                cand,
-                            )
-                            if (slot.hasSetRemoteDescription) {
-                                slot.pc.addIceCandidate(ice)
-                            } else {
-                                slot.pendingRemoteIce.add(ice)
-                            }
-                        }
-                    }
-
-                    "HANGUP" -> {
-                        removePeerSlotInternal(sig.senderUid)
-                    }
+                "HANGUP" -> {
+                    removePeerSlotInternal(sig.senderUid)
                 }
             }
         }
+        pendingRawSignals.clear()
+        pendingRawSignals.addAll(deferred)
     }
 
     fun endAll() {
@@ -337,14 +358,26 @@ class FamilyVoiceMeshEngine(
                 }
             }
             override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) = Unit
-            override fun onAddStream(stream: MediaStream?) = Unit
+            override fun onAddStream(stream: MediaStream?) {
+                stream?.audioTracks?.forEach { it.setEnabled(true) }
+            }
             override fun onRemoveStream(stream: MediaStream?) = Unit
             override fun onDataChannel(channel: DataChannel?) = Unit
             override fun onRenegotiationNeeded() = Unit
-            override fun onAddTrack(receiver: RtpReceiver?, streams: Array<out MediaStream>?) = Unit
-            override fun onTrack(transceiver: RtpTransceiver?) = Unit
+            override fun onAddTrack(receiver: RtpReceiver?, streams: Array<out MediaStream>?) {
+                val t = receiver?.track()
+                if (t is AudioTrack) t.setEnabled(true)
+            }
+            override fun onTrack(transceiver: RtpTransceiver?) {
+                val t = transceiver?.receiver?.track()
+                if (t is AudioTrack) t.setEnabled(true)
+            }
         }) ?: return null
 
+        runCatching {
+            pc.setAudioPlayout(true)
+            pc.setAudioRecording(true)
+        }
         pc.addTrack(track, listOf("ARDAMS"))
         return PeerSlot(peerUid = peerUid, peerEpoch = peerEpoch, pc = pc)
     }
@@ -414,7 +447,8 @@ class FamilyVoiceMeshEngine(
             if (config.turnCredential.isNotBlank()) builder.setPassword(config.turnCredential)
             servers.add(builder.createIceServer())
         }
-        val meteredUrl = config?.meteredApiUrl?.trim().orEmpty()
+        val meteredUrl = config?.meteredApiUrl?.trim()?.takeIf { it.startsWith("https://") }
+            ?: DEFAULT_TURN_ENDPOINT
         if (meteredUrl.startsWith("https://")) {
             fetchDynamicIceServers(meteredUrl).forEach { servers.add(it) }
         }
@@ -540,5 +574,6 @@ class FamilyVoiceMeshEngine(
 
     private companion object {
         const val TAG = "FamilyVoiceMeshEngine"
+        const val DEFAULT_TURN_ENDPOINT = "https://gchat-turn.kgranshi.workers.dev/turn-credentials"
     }
 }
