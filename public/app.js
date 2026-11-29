@@ -2638,6 +2638,26 @@ $("open-admin-btn").addEventListener("click", () => {
       bulkBtn,
     ]));
 
+    // 3. Admin-curated games shared with Android and Web
+    const gameTitleInput=el("input",{class:"input",placeholder:"Game title"});
+    const gameDescInput=el("input",{class:"input",placeholder:"Short description"});
+    const gameTypeSelect=el("select",{class:"input"});
+    [["TRUTH_OR_DARE","Truth or Dare"],["COUPLE_QUIZ","Couple Quiz"],["WORD_SCRAMBLE","Word Scramble"],["HTML_WEB_GAME","HTML5 Web Game"]].forEach(([v,t])=>gameTypeSelect.appendChild(el("option",{value:v,text:t})));
+    const gameAudience=el("select",{class:"input"},[el("option",{value:"BOTH",text:"All users"}),el("option",{value:"PRIVATE_ADULT",text:"Private adult rooms only"})]);
+    const gamePrompts=el("textarea",{class:"textarea",placeholder:"One prompt per line.\nTruth/Dare: TRUTH||Prompt\nQuiz: Question||A||B||C||Correct index (0-2)\nWord: ANSWER||Hint\nHTML5: first line must be an https:// URL"});
+    const saveGameBtn=el("button",{class:"btn btn-primary btn-sm",text:"Publish Custom Game",onclick:async()=>{
+      const title=gameTitleInput.value.trim();const prompts=gamePrompts.value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+      if(!title||!prompts.length)return showToast("Enter a game title and at least one prompt or URL.");
+      if(gameTypeSelect.value==="HTML_WEB_GAME"&&!prompts[0].startsWith("https://"))return showToast("HTML5 game URL must start with https://");
+      const gameId=generateId("game",8);
+      await setDoc(doc(db,"catalog_games",gameId),{gameId,title:title.slice(0,80),description:gameDescInput.value.trim().slice(0,240),templateType:gameTypeSelect.value,prompts,audienceScope:gameAudience.value,active:true,addedByUid:state.user.uid,createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
+      gameTitleInput.value="";gameDescInput.value="";gamePrompts.value="";showToast("Custom game published to the catalog.");
+    }});
+    card.appendChild(el("div",{class:"card"},[
+      el("strong",{text:"Create Android + Web Custom Game"}),
+      gameTitleInput,gameDescInput,gameTypeSelect,gameAudience,gamePrompts,saveGameBtn
+    ]));
+
     // 3. App Update & TURN URL Quick Config
     const apkUrlInput = el("input", {
       class: "input",
