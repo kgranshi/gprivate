@@ -22,7 +22,7 @@ android {
     targetSdk = 36
     versionCode = 2
     versionName = "1.1"
-    buildConfigField("String", "GCHAT_WEB_APP_URL", "\\\"$gchatWebAppUrl\\\"")
+    buildConfigField("String", "GCHAT_WEB_APP_URL", "\"$gchatWebAppUrl\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
