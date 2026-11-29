@@ -272,6 +272,7 @@ const state = {
   privateRoomPc: null,
   privateRoomSignalUnsub: null,
   processedPrivateSignals: new Set(),
+  pendingPrivateIce: [],
   privateRoomCallMinimized: false,
   pc: null,
   localStream: null,
@@ -1651,7 +1652,7 @@ function buildWebGameContext(game) {
 function pushWebGameContext() {
   const frame = $("web-game-frame");
   const game = currentPrivateGame();
-  if (!frame?.contentWindow || game.gameStatus !== "ACTIVE") return;
+  if (!frame?.contentWindow || !["ACTIVE","FINISHED"].includes(game.gameStatus)) return;
   const context = buildWebGameContext(game);
   const board = typeof game.board === "string" ? game.board : JSON.stringify(game.board || {});
   frame.contentWindow.postMessage({ type: "GCHAT_ROOM_GAME_STATE", board, context }, location.origin);
@@ -1662,7 +1663,7 @@ function syncWebGameFrame() {
   const stage = $("web-game-stage");
   if (!stage) return;
   const supported = ["LUDO", "CHESS", "CARROM", "POOL", "BAGH_CHAL"];
-  if (game.gameStatus === "ACTIVE" && supported.includes(game.gameType)) {
+  if (["ACTIVE","FINISHED"].includes(game.gameStatus) && supported.includes(game.gameType)) {
     stage.classList.remove("hidden");
     const frame = $("web-game-frame");
     const src = "./games/" + game.gameType.toLowerCase() + ".html";
@@ -1762,13 +1763,14 @@ async function startPrivateRoomCall(callType) {
   const room = state.privateRoom;
   if (!room || !room.memberUids?.includes(state.user.uid)) return;
   if (room.call?.callStatus !== "IDLE") return showToast("A room call is already in progress.");
+  const pauseVideo = callType === "VIDEO" && room.game?.gameStatus === "ACTIVE";
   const session = Date.now();
   const callerName = state.myProfile?.displayName || state.user.displayName || "Member";
   await updateDoc(doc(db, "rooms", room.roomCode), {
-    call: { callStatus:"RINGING", callType, callerUid:state.user.uid, callerName, callerMuted:false, calleeMuted:false, cameraOn:callType==="VIDEO", videoPausedForGame:false, wasVideoBeforeGame:false, startedEpochMillis:session },
+    call: { callStatus:"RINGING", callType, callerUid:state.user.uid, callerName, callerMuted:false, calleeMuted:false, cameraOn:callType==="VIDEO" && !pauseVideo, videoPausedForGame:pauseVideo, wasVideoBeforeGame:pauseVideo, startedEpochMillis:session },
     updatedAt:serverTimestamp()
   });
-  await beginPrivateRoomRtc(room, callType, true, session);
+  await beginPrivateRoomRtc(room, pauseVideo ? "VOICE" : callType, true, session);
   renderPrivateRoomCallUi();
 }
 
@@ -1781,13 +1783,14 @@ async function acceptPrivateRoomCall() {
     "call.callStatus":"ACTIVE", "call.cameraOn":call.callType==="VIDEO" && !pauseVideo,
     "call.videoPausedForGame":pauseVideo, updatedAt:serverTimestamp()
   });
-  await beginPrivateRoomRtc(room, call.callType, false, call.startedEpochMillis);
+  await beginPrivateRoomRtc(room, pauseVideo ? "VOICE" : call.callType, false, call.startedEpochMillis);
   renderPrivateRoomCallUi();
 }
 
 async function beginPrivateRoomRtc(room, callType, isCaller, session) {
   teardownPrivateRoomRtc();
   state.processedPrivateSignals.clear();
+  state.pendingPrivateIce = [];
   const pc = new RTCPeerConnection(await getRtcIceConfig());
   state.privateRoomPc = pc;
   const stream = await navigator.mediaDevices.getUserMedia({audio:true,video:callType==="VIDEO" ? {facingMode:state.facingMode}:false});
@@ -1820,12 +1823,15 @@ async function processPrivateRoomSignals(snap, roomId) {
     try {
       if(sig.signalType==="OFFER") {
         await pc.setRemoteDescription({type:"offer",sdp:payload.sdp});
+        for(const candidate of state.pendingPrivateIce.splice(0)) await pc.addIceCandidate(candidate);
         const answer=await pc.createAnswer();await pc.setLocalDescription(answer);
         await sendPrivateRoomSignal("ANSWER",{session:currentSession,sdp:answer.sdp});
       } else if(sig.signalType==="ANSWER") {
         await pc.setRemoteDescription({type:"answer",sdp:payload.sdp});
+        for(const candidate of state.pendingPrivateIce.splice(0)) await pc.addIceCandidate(candidate);
       } else if(sig.signalType==="ICE" && payload.candidate) {
-        await pc.addIceCandidate({candidate:payload.candidate,sdpMid:payload.sdpMid||null,sdpMLineIndex:payload.sdpMLineIndex??0});
+        const candidate={candidate:payload.candidate,sdpMid:payload.sdpMid||null,sdpMLineIndex:payload.sdpMLineIndex??0};
+        if(pc.remoteDescription) await pc.addIceCandidate(candidate); else state.pendingPrivateIce.push(candidate);
       } else if(sig.signalType==="HANGUP") {
         teardownPrivateRoomRtc();
       }
