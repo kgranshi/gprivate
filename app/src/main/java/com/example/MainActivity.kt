@@ -417,6 +417,11 @@ private fun AppContent() {
             onNativeSignOut = {
                 performSafeSignOut(credentialManager, scope) { nativeGoogleIdToken = null }
             },
+            onSaveLocalVaultCredentials = { username, salt, hash ->
+                scope.launch {
+                    privacyStore.saveLocalVaultCredentials(username, salt, hash)
+                }
+            },
         )
     }
 }
@@ -424,6 +429,7 @@ private fun AppContent() {
 private class GChatAndroidBridge(
     private val signInAction: () -> Unit,
     private val signOutAction: () -> Unit,
+    private val saveVaultAction: (String, String, String) -> Unit,
 ) {
     @JavascriptInterface
     fun requestGoogleSignIn() {
@@ -434,6 +440,11 @@ private class GChatAndroidBridge(
     fun signOutNative() {
         Handler(Looper.getMainLooper()).post { signOutAction() }
     }
+
+    @JavascriptInterface
+    fun saveLocalVaultCredentials(username: String, saltHex: String, hashHex: String) {
+        Handler(Looper.getMainLooper()).post { saveVaultAction(username, saltHex, hashHex) }
+    }
 }
 
 @Composable
@@ -441,6 +452,7 @@ private fun GChatWebShell(
     googleIdToken: String?,
     onNativeGoogleSignIn: () -> Unit,
     onNativeSignOut: () -> Unit,
+    onSaveLocalVaultCredentials: (String, String, String) -> Unit,
 ) {
     val context = LocalContext.current
     val activity = context.findFragmentActivity()
@@ -450,6 +462,7 @@ private fun GChatWebShell(
         GChatAndroidBridge(
             signInAction = onNativeGoogleSignIn,
             signOutAction = onNativeSignOut,
+            saveVaultAction = onSaveLocalVaultCredentials,
         )
     }
     LaunchedEffect(googleIdToken, pageReady, webViewRef) {
