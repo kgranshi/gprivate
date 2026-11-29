@@ -1629,7 +1629,7 @@ async function proposeWebGame(type) {
     gameType: type, gameStatus: "CHALLENGE",
     proposedByUid: state.user.uid,
     proposedByName: state.myProfile?.displayName || state.user.displayName || "Player",
-    turnUid: state.user.uid, board: type === "BAGH_CHAL" ? JSON.stringify({ goatsPlaced: 0, goatsCaptured: 0, tigers: [0,4,20,24], goats: [], turn: "TIGER" }) : "{}", winnerUid: "",
+    turnUid: state.user.uid, board: ({ TIC_TAC_TOE:".........", CONNECT_FOUR:".".repeat(42), RPS_DUEL:"1|0|0|-|-", BAGH_CHAL:JSON.stringify({goatsPlaced:0,goatsCaptured:0,tigers:[0,4,20,24],goats:[],turn:"TIGER"}) })[type] || "{}", winnerUid: "",
     playerOneScore: 0, playerTwoScore: 0
   };
   await updateDoc(doc(db, "rooms", state.activeId), { game, updatedAt: serverTimestamp() });
@@ -1695,7 +1695,7 @@ function syncWebGameFrame() {
   const game = currentPrivateGame();
   const stage = $("web-game-stage");
   if (!stage) return;
-  const supported = ["LUDO", "CHESS", "CARROM", "POOL", "BAGH_CHAL"];
+  const supported = ["LUDO", "CHESS", "CARROM", "POOL", "BAGH_CHAL", "TIC_TAC_TOE", "CONNECT_FOUR", "RPS_DUEL"];
   if (["ACTIVE","FINISHED"].includes(game.gameStatus) && supported.includes(game.gameType)) {
     stage.classList.remove("hidden");
     const frame = $("web-game-frame");
@@ -1715,6 +1715,31 @@ function syncWebGameFrame() {
 
 window.GPrivateRoomBridge = {
   getContext() { return JSON.stringify(buildWebGameContext(currentPrivateGame())); },
+    async submitRpsChoice(choice) {
+    if (!["R","P","S"].includes(choice) || !state.activeId) return;
+    const ref=doc(db,"rooms",state.activeId);
+    await runTransaction(db,async tx=>{
+      const snap=await tx.get(ref);if(!snap.exists())return;
+      const room=snap.data(),g=room.game||{};
+      if(g.gameType!=="RPS_DUEL"||g.gameStatus!=="ACTIVE")return;
+      const parts=String(g.board||"1|0|0|-|-").split("|");while(parts.length<5)parts.push("-");
+      let round=Number(parts[0])||1,s1=Number(parts[1])||0,s2=Number(parts[2])||0,c1=parts[3],c2=parts[4];
+      const isOne=state.user.uid===room.memberOneUid;
+      if((isOne&&c1!=="-")||(!isOne&&c2!=="-"))return;
+      if(isOne)c1=choice;else c2=choice;
+      if(!room.memberTwoUid)c2=["R","P","S"][Math.floor(Math.random()*3)];
+      let status="ACTIVE",winner="";
+      if(c1!=="-"&&c2!=="-"){
+        if(c1!==c2){if((c1==="R"&&c2==="S")||(c1==="P"&&c2==="R")||(c1==="S"&&c2==="P"))s1++;else s2++;}
+        if(s1>=3||s2>=3||round>=5){status="FINISHED";winner=s1>s2?room.memberOneUid:s2>s1?(room.memberTwoUid||state.user.uid):"DRAW";}
+        else{round++;c1="-";c2="-";}
+      }
+      const next={...g,board:`${round}|${s1}|${s2}|${c1}|${c2}`,gameStatus:status,winnerUid:winner,turnUid:status==="FINISHED"?"":(g.proposedByUid||state.user.uid),playerOneScore:(g.playerOneScore||0)+(winner===room.memberOneUid?1:0),playerTwoScore:(g.playerTwoScore||0)+(winner===room.memberTwoUid&&winner?1:0)};
+      const updates={game:next,updatedAt:serverTimestamp()};
+      if(status==="FINISHED"&&room.call?.callStatus==="ACTIVE"&&room.call.videoPausedForGame&&room.call.wasVideoBeforeGame)updates.call={...room.call,cameraOn:true,videoPausedForGame:false,wasVideoBeforeGame:false};
+      tx.update(ref,updates);
+    });
+  },
   async sendState(stateJson, nextTurnToken) {
     const game = currentPrivateGame();
     const room = state.privateRoom;
@@ -1762,7 +1787,7 @@ function renderGamesList() {
     ["CHESS", "Chess"],
     ["CARROM", "Carrom Board"],
     ["POOL", "8-Ball Pool"],
-    ["BAGH_CHAL", "Bagh-Chal (Tiger & Goats)"]
+    ["BAGH_CHAL", "Bagh-Chal (Tiger & Goats)"],\n    ["TIC_TAC_TOE", "Tic-Tac-Toe"],\n    ["CONNECT_FOUR", "Connect Four"],\n    ["RPS_DUEL", "Rock Paper Scissors"]
   ];
   if (game.gameStatus === "CHALLENGE") {
     box.appendChild(el("div", { class: "card" }, [
