@@ -1472,17 +1472,37 @@ function renderGamesList() {
 
 // -------------------- WebRTC Calling (Offline Block + 28s Auto-Cut + Full-Screen Answered Video) --------------------
 async function getRtcIceConfig() {
-  const iceServers = [{ urls: "stun:stun.l.google.com:19302" }, { urls: "stun:stun1.l.google.com:19302" }];
+  const iceServers = [
+    { urls: "stun:stun.cloudflare.com:3478" },
+    { urls: "stun:stun.l.google.com:19302" },
+    { urls: "stun:stun1.l.google.com:19302" },
+  ];
   const ic = state.iceConfig;
+  // Fetch fresh short-lived Cloudflare TURN credentials for every new call.
   if (ic?.meteredApiUrl && ic.meteredApiUrl.startsWith("https://")) {
     try {
-      const resp = await fetch(ic.meteredApiUrl);
+      const resp = await fetch(ic.meteredApiUrl, {
+        method: "GET",
+        cache: "no-store",
+        headers: { Accept: "application/json" },
+      });
       if (resp.ok) {
         const data = await resp.json();
-        if (Array.isArray(data)) return { iceServers: [...iceServers, ...data] };
+        const dynamicServers = Array.isArray(data) ? data : data?.iceServers;
+        if (Array.isArray(dynamicServers)) {
+          for (const server of dynamicServers) {
+            if (!server?.urls) continue;
+            const hasUrls = Array.isArray(server.urls)
+              ? server.urls.length > 0
+              : typeof server.urls === "string" && server.urls.trim().length > 0;
+            if (hasUrls) iceServers.push(server);
+          }
+        }
+      } else {
+        console.warn("TURN credential endpoint returned HTTP", resp.status);
       }
-    } catch {
-      // fallback to static config
+    } catch (error) {
+      console.warn("Could not fetch fresh TURN credentials; using configured fallback ICE servers.", error);
     }
   }
   if (ic?.turnUrls?.length && ic.turnUsername && ic.turnCredential) {
@@ -1917,7 +1937,7 @@ $("open-admin-btn").addEventListener("click", () => {
     const meteredInput = el("input", {
       class: "input",
       value: state.iceConfig?.meteredApiUrl || "",
-      placeholder: "https://your-app.metered.live/api/v1/turn/credentials?apiKey=...",
+      placeholder: "https://gchat-turn.kgranshi.workers.dev/turn-credentials",
     });
     const saveInfraBtn = el("button", {
       class: "btn btn-emerald btn-sm",
