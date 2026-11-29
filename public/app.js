@@ -1147,6 +1147,7 @@ function renderActiveHeader() {
 
 function openFriendChat(pairId) {
   cleanupConvListeners();
+  clearReplyTarget();
   state.activeMode = "friend";
   state.activeId = pairId;
   state.messages = [];
@@ -1197,6 +1198,7 @@ $("create-family-btn").addEventListener("click", async () => {
 
 function openFamilyRoom(familyId) {
   cleanupConvListeners();
+  clearReplyTarget();
   state.activeMode = "family";
   state.activeId = familyId;
   state.messages = [];
@@ -1357,6 +1359,7 @@ async function startOrJoinPrivateRoom(friendship) {
 
 async function openPrivateRoom(roomId, secret) {
   cleanupConvListeners();
+  clearReplyTarget();
   if (state.privateRoomSignalUnsub) { state.privateRoomSignalUnsub(); state.privateRoomSignalUnsub = null; }
   clearPrivateMediaUrls();
   state.activeMode = "private";
