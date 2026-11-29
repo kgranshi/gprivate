@@ -177,6 +177,11 @@ jobs:
             fi
             PROJECT_ID=$(jq -r '.project_info.project_id // empty' app/google-services.json)
           fi
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s\\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+          elif [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '[:space:]' | base64 -d > app/google-services.json
+          fi
           if [ -z "$PROJECT_ID" ]; then
             echo "::error::FIREBASE_SERVICE_ACCOUNT does not contain project_id."
             exit 1
