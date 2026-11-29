@@ -31,6 +31,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.biometric.BiometricManager
@@ -117,6 +118,7 @@ import com.example.media.WebRtcCallEngine
 import com.example.ui.admin.AdminPanelScreen
 import com.example.ui.admin.AdminViewModel
 import com.example.ui.auth.AuthScreen
+import com.example.ui.auth.onGoogleSignInClicked
 import com.example.ui.auth.OnboardingScreen
 import com.example.ui.auth.performSafeSignOut
 import com.example.ui.friends.FamilyViewModel
@@ -355,16 +357,27 @@ private fun AppContent() {
     val user = currentUser
     if (user == null) {
         forceSecurePrivateMode = false
-        AuthScreen(
-            localUsername = localUsername,
-            localPasswordSalt = localPasswordSalt,
-            localPasswordHash = localPasswordHash,
-            onAuthSuccess = { googleIdToken ->
-                initialWebTokenRequestAttempted = true
-                nativeGoogleIdToken = googleIdToken
-                markUnlocked()
-                currentUser = Firebase.auth.currentUser
-            }
+        GChatWebShell(
+            googleIdToken = nativeGoogleIdToken,
+            onNativeGoogleSignIn = {
+                onGoogleSignInClicked(
+                    context = context,
+                    credentialManager = credentialManager,
+                    onAuthSuccess = { googleIdToken ->
+                        initialWebTokenRequestAttempted = true
+                        nativeGoogleIdToken = googleIdToken
+                        markUnlocked()
+                        currentUser = Firebase.auth.currentUser
+                    },
+                    onAuthError = { message ->
+                        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                    },
+                    scope = scope,
+                )
+            },
+            onNativeSignOut = {
+                performSafeSignOut(credentialManager, scope) { nativeGoogleIdToken = null }
+            },
         )
     } else if (autoLockTimeoutPref == null) {
         Box(
@@ -620,242 +633,29 @@ private fun AppContent() {
                             ) {
                                 CircularProgressIndicator(color = resolvedGlobalTheme.primary)
                             }
-                        } else if (!friendViewModel.isAdmin && (myProfile == null || !myProfile!!.onboardingCompleted)) {
-                            OnboardingScreen(
-                                suggestedDisplayName = myProfile?.displayName?.takeIf { it.isNotBlank() } ?: displayName,
-                                userEmail = email,
-                                isBusy = isBusy,
-                                actionError = actionError,
-                                onClearError = friendViewModel::clearError,
-                                onCheckUsername = friendViewModel::checkUsernameAvailability,
-                                onCompleteOnboarding = { chosenName, chosenUser, is18Plus, rawPass ->
-                                    friendViewModel.completeOnboarding(chosenName, chosenUser, is18Plus, rawPass)
-                                },
-                                onSignOut = doSignOut,
-                            )
-                        } else if (!nativeGoogleIdToken.isNullOrBlank()) {
+                        } else {
                             GChatWebShell(
-                                googleIdToken = nativeGoogleIdToken!!,
+                                googleIdToken = nativeGoogleIdToken,
+                                onNativeGoogleSignIn = {
+                                    onGoogleSignInClicked(
+                                        context = context,
+                                        credentialManager = credentialManager,
+                                        onAuthSuccess = { googleIdToken ->
+                                            initialWebTokenRequestAttempted = true
+                                            nativeGoogleIdToken = googleIdToken
+                                            markUnlocked()
+                                            currentUser = Firebase.auth.currentUser
+                                        },
+                                        onAuthError = { message ->
+                                            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                                        },
+                                        scope = scope,
+                                    )
+                                },
                                 onNativeSignOut = {
                                     performSafeSignOut(credentialManager, scope) { nativeGoogleIdToken = null }
                                 },
                             )
-                        } else if (showAdminPanel && friendViewModel.isAdmin) {
-                            val adminViewModel: AdminViewModel = viewModel(
-                                key = "admin_$uid",
-                                factory = viewModelFactory {
-                                    initializer {
-                                        val app = checkNotNull(this[APPLICATION_KEY]) {
-                                            "APPLICATION_KEY missing from CreationExtras"
-                                        }
-                                        val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
-                                        AdminViewModel(
-                                            repository = AdminRepository(db),
-                                            previewEngine = AmbientMusicEngine(),
-                                            currentUserId = uid,
-                                        )
-                                    }
-                                }
-                            )
-                            AdminPanelScreen(
-                                viewModel = adminViewModel,
-                                currentUserId = uid,
-                                onCloseAdminPanel = { showAdminPanel = false },
-                            )
-                        } else {
-                            val statusBanner by friendViewModel.statusBanner.collectAsStateWithLifecycle()
-                            val localSpeakerOn by friendViewModel.localSpeakerOn.collectAsStateWithLifecycle()
-                            val localVideoTrack by friendViewModel.localVideoTrack.collectAsStateWithLifecycle()
-                            val remoteVideoTrack by friendViewModel.remoteVideoTrack.collectAsStateWithLifecycle()
-                            val callTelemetry by friendViewModel.callTelemetry.collectAsStateWithLifecycle()
-                            val friendScreenShieldEnabled by friendViewModel.screenShieldEnabled.collectAsStateWithLifecycle()
-                            val mediaBytesCache by friendViewModel.mediaBytesCache.collectAsStateWithLifecycle()
-                            val loadingMediaIds by friendViewModel.loadingMediaIds.collectAsStateWithLifecycle()
-                            val typingIndicatorEnabled by friendViewModel.typingIndicatorEnabled.collectAsStateWithLifecycle()
-                            val moodSharingEnabled by friendViewModel.moodSharingEnabled.collectAsStateWithLifecycle()
-                            val myMoodStatus by friendViewModel.myMoodStatus.collectAsStateWithLifecycle()
-
-                            val familyUiData by familyViewModel.uiData.collectAsStateWithLifecycle()
-                            val familyIsBusy by familyViewModel.isBusy.collectAsStateWithLifecycle()
-                            val familyActionError by familyViewModel.actionError.collectAsStateWithLifecycle()
-                            val familyStatusBanner by familyViewModel.statusBanner.collectAsStateWithLifecycle()
-                            val familyMediaBytesCache by familyViewModel.mediaBytesCache.collectAsStateWithLifecycle()
-                            val familyLoadingMediaIds by familyViewModel.loadingMediaIds.collectAsStateWithLifecycle()
-                            val familyVoiceJoined by familyViewModel.voiceJoined.collectAsStateWithLifecycle()
-                            val familyVoiceMicMuted by familyViewModel.voiceMicMuted.collectAsStateWithLifecycle()
-                            val familyLocalSpeakerOn by familyViewModel.localSpeakerOn.collectAsStateWithLifecycle()
-
-                            val selectedFriendship = (friendUiState as? UiState.Success)?.data?.selectedFriendship
-                            if (selectedFriendship != null) {
-                                val data = (friendUiState as UiState.Success).data
-                                val partnerUid = selectedFriendship.partnerUidFor(uid)
-                                FriendChatScreen(
-                                    friendship = selectedFriendship,
-                                    partnerPresence = data.presenceByUid[partnerUid],
-                                    messages = data.chatMessages,
-                                    mediaBytesCache = mediaBytesCache,
-                                    loadingMediaIds = loadingMediaIds,
-                                    currentUserId = uid,
-                                    isCurrentUserAdmin = friendViewModel.isAdmin,
-                                    ageVerified18Plus = ageVerified18Plus,
-                                    localSpeakerOn = localSpeakerOn,
-                                    localVideoTrack = localVideoTrack,
-                                    remoteVideoTrack = remoteVideoTrack,
-                                    eglContext = friendViewModel.eglContext,
-                                    telemetry = callTelemetry,
-                                    isBusy = isBusy,
-                                    actionError = actionError,
-                                    statusBanner = statusBanner,
-                                    onClearError = friendViewModel::clearError,
-                                    onClearBanner = friendViewModel::clearBanner,
-                                    onBack = { friendViewModel.openFriendChat(null) },
-                                    onTypingChanged = { hasText ->
-                                        friendViewModel.onTypingPulse(selectedFriendship.id, hasText)
-                                    },
-                                    onSendMessage = { txt, replyId, replyPrev ->
-                                        friendViewModel.sendFriendMessage(selectedFriendship, txt, replyId, replyPrev)
-                                    },
-                                    onSendImage = { bytes, replyId, replyPrev ->
-                                        friendViewModel.sendFriendMediaMessage(
-                                            friendship = selectedFriendship,
-                                            messageType = "IMAGE",
-                                            bytes = bytes,
-                                            mimeType = "image/jpeg",
-                                            durationSec = 0,
-                                            replyToId = replyId,
-                                            replyPreview = replyPrev,
-                                        )
-                                    },
-                                    onSendVoice = { bytes, dur, replyId, replyPrev ->
-                                        friendViewModel.sendFriendMediaMessage(
-                                            friendship = selectedFriendship,
-                                            messageType = "VOICE",
-                                            bytes = bytes,
-                                            mimeType = "audio/mp4",
-                                            durationSec = dur,
-                                            replyToId = replyId,
-                                            replyPreview = replyPrev,
-                                        )
-                                    },
-                                    onSendVideo = { bytes, mime, dur, replyId, replyPrev ->
-                                        friendViewModel.sendFriendMediaMessage(
-                                            friendship = selectedFriendship,
-                                            messageType = "VIDEO",
-                                            bytes = bytes,
-                                            mimeType = mime,
-                                            durationSec = dur,
-                                            replyToId = replyId,
-                                            replyPreview = replyPrev,
-                                        )
-                                    },
-                                    onLoadMedia = { msg, cb ->
-                                        friendViewModel.loadFriendMedia(selectedFriendship.id, msg, cb)
-                                    },
-                                    onToggleReaction = { msg, emoji ->
-                                        friendViewModel.toggleFriendReaction(selectedFriendship.id, msg, emoji)
-                                    },
-                                    onDeleteSelectedMessages = { msgs ->
-                                        friendViewModel.deleteOwnFriendMessages(selectedFriendship.id, msgs)
-                                    },
-                                    onPostLocalBanner = friendViewModel::postStatusBanner,
-                                    onStartVoiceCall = { friendViewModel.startFriendCall(selectedFriendship, "VOICE") },
-                                    onStartVideoCall = { friendViewModel.startFriendCall(selectedFriendship, "VIDEO") },
-                                    onAcceptCall = { friendViewModel.acceptFriendCall(selectedFriendship) },
-                                    onEndCall = { friendViewModel.endFriendCall(selectedFriendship) },
-                                    onToggleMute = { friendViewModel.toggleFriendCallMute(selectedFriendship) },
-                                    onToggleCamera = { friendViewModel.toggleFriendCallCamera(selectedFriendship) },
-                                    onToggleSpeaker = friendViewModel::toggleLocalSpeaker,
-                                    onFlipCamera = friendViewModel::switchCallCamera,
-                                    onSelectQualityMode = friendViewModel::setCallQualityMode,
-                                    onInvitePrivateRoom = { friendViewModel.inviteToPrivateRoom(selectedFriendship) },
-                                    onAcceptPrivateRoomInvite = { friendViewModel.acceptPrivateRoomInvite(selectedFriendship) },
-                                    onDeclinePrivateRoomInvite = { friendViewModel.declineOrCancelPrivateInvite(selectedFriendship) },
-                                    onEnterPrivateRoom = { friendViewModel.enterActivePrivateRoom(selectedFriendship) },
-                                )
-                            } else {
-                                FriendHubScreen(
-                                    uiState = friendUiState,
-                                    familyUiData = familyUiData,
-                                    familyIsBusy = familyIsBusy,
-                                    familyActionError = familyActionError,
-                                    familyStatusBanner = familyStatusBanner,
-                                    familyMediaBytesCache = familyMediaBytesCache,
-                                    familyLoadingMediaIds = familyLoadingMediaIds,
-                                    familyVoiceJoined = familyVoiceJoined,
-                                    familyVoiceMicMuted = familyVoiceMicMuted,
-                                    familyLocalSpeakerOn = familyLocalSpeakerOn,
-                                    currentUserId = uid,
-                                    currentUserName = if (friendViewModel.isAdmin) "G Chat" else (myProfile?.displayName?.takeIf { it.isNotBlank() } ?: displayName),
-                                    screenShieldEnabled = friendScreenShieldEnabled,
-                                    autoLockTimeoutMinutes = autoLockTimeoutMinutes,
-                                    privatePresenceMode = privatePresenceMode,
-                                    selectedAppThemeId = selectedAppThemeId,
-                                    catalogThemes = safeGlobalCatalogThemes,
-                                    typingIndicatorEnabled = typingIndicatorEnabled,
-                                    moodSharingEnabled = moodSharingEnabled,
-                                    myMoodStatus = myMoodStatus,
-                                    availableAppUpdate = availableAppUpdate,
-                                    checkingAppUpdate = checkingAppUpdate,
-                                    updateCheckMessage = updateCheckMessage,
-                                    isBusy = isBusy,
-                                    actionError = actionError,
-                                    statusBanner = statusBanner,
-                                    onClearError = friendViewModel::clearError,
-                                    onClearBanner = friendViewModel::clearBanner,
-                                    onPostLocalBanner = friendViewModel::postStatusBanner,
-                                    onCheckForUpdates = friendViewModel::checkForAppUpdate,
-                                    onSaveProfile = { nextName, nextAvatar, nextPresence, nextPass ->
-                                        friendViewModel.updateProfileSettings(
-                                            newDisplayName = nextName,
-                                            newAvatarBase64 = nextAvatar,
-                                            newPrivatePresenceMode = nextPresence,
-                                            newRawPassword = nextPass,
-                                        )
-                                    },
-                                    onToggleScreenShield = friendViewModel::setScreenShieldEnabled,
-                                    onSelectAutoLockTimeout = friendViewModel::setAutoLockTimeoutMinutes,
-                                    onLockAppNow = { isAppUnlocked = false },
-                                    onToggleTypingIndicator = friendViewModel::setTypingIndicatorEnabled,
-                                    onToggleMoodSharing = friendViewModel::setMoodSharingEnabled,
-                                    onUpdateMyMood = friendViewModel::setMyMoodStatus,
-                                    onSelectAppTheme = friendViewModel::setSelectedAppThemeId,
-                                    onSendFriendRequest = friendViewModel::sendFriendRequest,
-                                    onAcceptFriendRequest = friendViewModel::acceptFriendRequest,
-                                    onDeclineOrRemoveFriend = friendViewModel::declineOrRemoveFriend,
-                                    onReportUser = friendViewModel::submitUserReport,
-                                    onOpenFriendChat = { friend -> friendViewModel.openFriendChat(friend.id) },
-                                    onAcceptPrivateRoomInvite = friendViewModel::acceptPrivateRoomInvite,
-                                    onDeclinePrivateRoomInvite = friendViewModel::declineOrCancelPrivateInvite,
-                                    onToggleOrJoinFamilyVoice = familyViewModel::toggleOrJoinFamilyVoice,
-                                    onLeaveFamilyVoice = familyViewModel::leaveFamilyVoice,
-                                    onToggleFamilySpeaker = familyViewModel::toggleLocalSpeaker,
-                                    onClearFamilyError = familyViewModel::clearError,
-                                    onClearFamilyBanner = familyViewModel::clearBanner,
-                                    onOpenFamilyRoom = familyViewModel::openFamilyRoom,
-                                    onCreateFamilyRoom = familyViewModel::createFamilyRoom,
-                                    onAddFamilyMember = familyViewModel::addMemberToRoom,
-                                    onLeaveFamilyRoom = familyViewModel::leaveFamilyRoom,
-                                    onSendFamilyMessage = familyViewModel::sendFamilyMessage,
-                                    onSendFamilyMedia = familyViewModel::sendFamilyMediaMessage,
-                                    onLoadFamilyMedia = familyViewModel::loadFamilyMedia,
-                                    onToggleFamilyReaction = familyViewModel::toggleReaction,
-                                    onDeleteFamilyMessages = familyViewModel::deleteOwnMessages,
-                                    onPlayFamilyCatalogTrack = familyViewModel::selectAndPlayTrack,
-                                    onPlayFamilyBuiltInTrack = familyViewModel::selectAndPlayBuiltInTrack,
-                                    onToggleFamilyMusicPlayPause = familyViewModel::togglePlayPause,
-                                    onStartFamilyBuiltInGame = familyViewModel::startBuiltInGame,
-                                    onStartFamilyCatalogGame = familyViewModel::startCatalogGame,
-                                    onCloseFamilyGame = familyViewModel::closeGame,
-                                    onFamilyHtmlGameState = familyViewModel::updateFamilyHtmlGameState,
-                                    onFamilyHtmlGameWin = familyViewModel::reportFamilyHtmlGameResult,
-                                    onSubmitFamilyQuizOption = familyViewModel::submitFamilyQuizOption,
-                                    onSubmitFamilyScrambleGuess = familyViewModel::submitFamilyScrambleGuess,
-                                    onUpdateFamilyTheme = familyViewModel::updateFamilyTheme,
-                                    onOpenAdminPanel = { showAdminPanel = true },
-                                    onOpenSupportChat = friendViewModel::openSupportChat,
-                                    onSignOut = doSignOut,
-                                )
-                            }
                         }
 
                         val pendingUpdate = availableAppUpdate
@@ -940,8 +740,14 @@ private fun AppContent() {
 
 
 private class GChatAndroidBridge(
+    private val signInAction: () -> Unit,
     private val signOutAction: () -> Unit,
 ) {
+    @JavascriptInterface
+    fun requestGoogleSignIn() {
+        Handler(Looper.getMainLooper()).post { signInAction() }
+    }
+
     @JavascriptInterface
     fun signOutNative() {
         Handler(Looper.getMainLooper()).post { signOutAction() }
@@ -950,20 +756,44 @@ private class GChatAndroidBridge(
 
 @Composable
 private fun GChatWebShell(
-    googleIdToken: String,
+    googleIdToken: String?,
+    onNativeGoogleSignIn: () -> Unit,
     onNativeSignOut: () -> Unit,
 ) {
     val context = LocalContext.current
     val activity = context.findFragmentActivity()
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var pageReady by remember { mutableStateOf(false) }
     val bridge = remember {
         GChatAndroidBridge(
+            signInAction = onNativeGoogleSignIn,
             signOutAction = onNativeSignOut,
         )
+    }
+    LaunchedEffect(googleIdToken, pageReady, webViewRef) {
+        val token = googleIdToken?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        val webView = webViewRef ?: return@LaunchedEffect
+        if (!pageReady) return@LaunchedEffect
+        val tokenLiteral = JSONObject.quote(token)
+        webView.evaluateJavascript(
+            "window.GChatNativeAuth && window.GChatNativeAuth.signInWithGoogleIdToken($tokenLiteral).catch(function(e){console.error('Native Google sign-in handoff failed.',e);});",
+            null,
+        )
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            webViewRef?.apply {
+                stopLoading()
+                removeJavascriptInterface("GChatAndroid")
+                destroy()
+            }
+        }
     }
     AndroidView(
         modifier = Modifier.fillMaxSize(),
         factory = { ctx ->
             WebView(ctx).apply {
+                webViewRef = this
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
                 settings.databaseEnabled = true
@@ -989,14 +819,7 @@ private fun GChatWebShell(
 
                     override fun onPageFinished(view: WebView, pageUrl: String) {
                         super.onPageFinished(view, pageUrl)
-                        if (!nativeTokenInjected && Uri.parse(pageUrl).host in trustedHosts) {
-                            nativeTokenInjected = true
-                            val tokenLiteral = JSONObject.quote(googleIdToken)
-                            view.evaluateJavascript(
-                                "window.GChatNativeAuth && window.GChatNativeAuth.signInWithGoogleIdToken($tokenLiteral).catch(function(e){console.error('Native Google sign-in handoff failed.',e);});",
-                                null,
-                            )
-                        }
+                        if (Uri.parse(pageUrl).host in trustedHosts) pageReady = true
                     }
                 }
                 webChromeClient = object : WebChromeClient() {

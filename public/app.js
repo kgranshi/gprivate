@@ -411,6 +411,11 @@ $("open-web-config-btn").addEventListener("click", () => {
 
 // -------------------- Google Sign-In --------------------
 $("google-signin-btn").addEventListener("click", async () => {
+  if (window.GChatAndroid?.requestGoogleSignIn) {
+    $("login-error").classList.add("hidden");
+    window.GChatAndroid.requestGoogleSignIn();
+    return;
+  }
   if (!auth) return;
   $("login-error").classList.add("hidden");
   const provider = new GoogleAuthProvider();
