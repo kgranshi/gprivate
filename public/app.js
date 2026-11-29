@@ -2246,7 +2246,8 @@ function armPrivateRoomRingTimeout(room,call){
   state.privateNotifiedSession=key;try{const n=new Notification("G Chat — Incoming call",{body:(call.callerName||"Partner")+" is calling your Private Room"});n.onclick=()=>window.focus();}catch{}
  }
 }
-\nfunction renderPrivateRoomCallUi() {
+
+function renderPrivateRoomCallUi() {
   const room=state.privateRoom, call=room?.call;
   if(!room || !call || call.callStatus==="IDLE") {
     stopPrivateRoomRingtone();if(state.privateRingTimeout)clearTimeout(state.privateRingTimeout);state.privateRingTimeout=null;state.privateRingSession="";
