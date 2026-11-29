@@ -8,10 +8,6 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
-val gchatWebAppUrl = providers.gradleProperty("GCHAT_WEB_APP_URL")
-  .orElse("https://gchat-eli.pages.dev/")
-  .get()
-
 android {
   namespace = "com.example"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
@@ -22,7 +18,6 @@ android {
     targetSdk = 36
     versionCode = 2
     versionName = "1.1"
-    buildConfigField("String", "GCHAT_WEB_APP_URL", "\"$gchatWebAppUrl\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

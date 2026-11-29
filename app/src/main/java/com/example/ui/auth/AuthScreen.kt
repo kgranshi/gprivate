@@ -112,50 +112,15 @@ private fun resolveWebClientId(context: Context): String? {
     }
 }
 
-
-/** Obtain a short-lived Google ID token for the shared WebView Firebase Auth session. */
-fun requestGoogleIdTokenForWeb(
-    context: Context,
-    credentialManager: CredentialManager,
-    scope: CoroutineScope,
-    onResult: (String?) -> Unit,
-) {
-    val clientId = resolveWebClientId(context)
-    if (clientId.isNullOrBlank()) {
-        onResult(null)
-        return
-    }
-    val option = GetGoogleIdOption.Builder()
-        .setFilterByAuthorizedAccounts(true)
-        .setServerClientId(clientId)
-        .setAutoSelectEnabled(true)
-        .build()
-    val request = GetCredentialRequest.Builder().addCredentialOption(option).build()
-    scope.launch {
-        val token = try {
-            val credential = credentialManager.getCredential(context, request).credential
-            if (credential is CustomCredential && credential.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                GoogleIdTokenCredential.createFrom(credential.data).idToken
-            } else null
-        } catch (e: Exception) {
-            Log.w("Auth", "Unable to refresh Google ID token for WebView: ${e.message}")
-            null
-        }
-        onResult(token)
-    }
-}
-
 fun attemptAutoSignIn(
     context: Context,
     credentialManager: CredentialManager,
-    onAuthSuccess: (String) -> Unit,
+    onAuthSuccess: () -> Unit,
     onUnauthenticated: () -> Unit,
     scope: CoroutineScope,
 ) {
     if (Firebase.auth.currentUser != null) {
-        requestGoogleIdTokenForWeb(context, credentialManager, scope) { token ->
-            if (token != null) onAuthSuccess(token) else onUnauthenticated()
-        }
+        onAuthSuccess()
         return
     }
     val clientId = resolveWebClientId(context)
@@ -178,7 +143,7 @@ fun attemptAutoSignIn(
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                 Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
-                onAuthSuccess(token)
+                onAuthSuccess()
             } else {
                 onUnauthenticated()
             }
@@ -191,7 +156,7 @@ fun attemptAutoSignIn(
 fun onGoogleSignInClicked(
     context: Context,
     credentialManager: CredentialManager,
-    onAuthSuccess: (String) -> Unit,
+    onAuthSuccess: () -> Unit,
     onAuthError: (String) -> Unit,
     scope: CoroutineScope,
     onAuthCancelled: () -> Unit = {},
@@ -214,7 +179,7 @@ fun onGoogleSignInClicked(
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
                 Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
-                onAuthSuccess(token)
+                onAuthSuccess()
             } else {
                 onAuthError("Unexpected credential type returned.")
             }
@@ -264,7 +229,7 @@ fun AuthScreen(
     localUsername: String = "",
     localPasswordSalt: String = "",
     localPasswordHash: String = "",
-    onAuthSuccess: (String) -> Unit,
+    onAuthSuccess: () -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -283,9 +248,9 @@ fun AuthScreen(
         attemptAutoSignIn(
             context = context,
             credentialManager = credentialManager,
-            onAuthSuccess = { token ->
+            onAuthSuccess = {
                 isAutoChecking = false
-                onAuthSuccess(token)
+                onAuthSuccess()
             },
             onUnauthenticated = {
                 isAutoChecking = false
@@ -300,9 +265,9 @@ fun AuthScreen(
         onGoogleSignInClicked(
             context = context,
             credentialManager = credentialManager,
-            onAuthSuccess = { token ->
+            onAuthSuccess = {
                 isSigningIn = false
-                onAuthSuccess(token)
+                onAuthSuccess()
             },
             onAuthError = { msg ->
                 isSigningIn = false
@@ -337,9 +302,9 @@ fun AuthScreen(
         attemptAutoSignIn(
             context = context,
             credentialManager = credentialManager,
-            onAuthSuccess = { token ->
+            onAuthSuccess = {
                 isSigningIn = false
-                onAuthSuccess(token)
+                onAuthSuccess()
             },
             onUnauthenticated = {
                 triggerGoogleSignIn()
