@@ -1516,7 +1516,7 @@ function buildWebGameContext(game) {
   return {
     roomCode: room.roomCode || room.id || state.activeId,
     gameType: game.gameType || "NONE", gameId: game.gameType === "HTML_WEB_GAME" ? String(board).split("|")[0] : String(game.gameType || "").toLowerCase(),
-    gameStatus: game.gameStatus || "IDLE", myUid: uid, myName: me,
+    gameStatus: game.gameStatus || "IDLE", proposedByUid: game.proposedByUid || "", myUid: uid, myName: me,
     partnerUid, partnerName: partner, isPlayerOne: isOne, isSolo: !partnerUid,
     isMyTurn: game.turnUid === uid, turnUid: game.turnUid || "",
     winnerUid: game.winnerUid || "", playerOneUid: oneUid, playerOneName: isOne ? me : partner,
