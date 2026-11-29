@@ -1449,10 +1449,11 @@ async function sendPrivateMediaBytes(type,bytes,mimeType,durationSec=0) {
   if(!bytes?.length||bytes.length>5*1024*1024)throw new Error("Media must be under 5 MB.");
   if(durationSec>15)throw new Error("Voice and video clips must be 15 seconds or shorter.");
   const name=state.isAdmin?"G Chat":state.myProfile?.displayName||"Member",epoch=room.epoch||1;
+  const reply=state.replyTo;const encReply=reply?.preview?await encryptRoomText(reply.preview,key,room.roomCode,epoch):null;
   if(type==="IMAGE") {
     const enc=await encryptRoomBytes(bytes,key,room.roomCode,epoch);
-    await addDoc(collection(db,"rooms",room.roomCode,"messages"),{roomId:room.roomCode,senderUid:state.user.uid,senderName:name,memberUids:room.memberUids,epoch,messageType:"IMAGE",ciphertext:enc.ciphertext,iv:enc.iv,replyToId:"",replyCiphertext:"",replyIv:"",reactions:{},mediaId:"",chunkCount:0,mimeType:"image/jpeg",durationSec:0,sizeBytes:bytes.length,createdAt:serverTimestamp()});
-    return;
+    await addDoc(collection(db,"rooms",room.roomCode,"messages"),{roomId:room.roomCode,senderUid:state.user.uid,senderName:name,memberUids:room.memberUids,epoch,messageType:"IMAGE",ciphertext:enc.ciphertext,iv:enc.iv,replyToId:reply?.id||"",replyCiphertext:encReply?.ciphertext||"",replyIv:encReply?.iv||"",reactions:{},mediaId:"",chunkCount:0,mimeType:"image/jpeg",durationSec:0,sizeBytes:bytes.length,createdAt:serverTimestamp()});
+    clearReplyTarget();return;
   }
   const mediaId=`rm_${Date.now()}_${Math.floor(1000+Math.random()*9000)}`,chunkSize=420000,count=Math.ceil(bytes.length/chunkSize);
   for(let i=0;i<count;i++){
@@ -1461,7 +1462,6 @@ async function sendPrivateMediaBytes(type,bytes,mimeType,durationSec=0) {
   }
   const label=type==="VOICE"?`Private Voice (${durationSec}s)`:`Private Video (${durationSec}s)`;
   const encLabel=await encryptRoomText(label,key,room.roomCode,epoch);
-  const reply=state.replyTo;const encReply=reply?.preview?await encryptRoomText(reply.preview,key,room.roomCode,epoch):null;
   await addDoc(collection(db,"rooms",room.roomCode,"messages"),{roomId:room.roomCode,senderUid:state.user.uid,senderName:name,memberUids:room.memberUids,epoch,messageType:type,ciphertext:encLabel.ciphertext,iv:encLabel.iv,replyToId:reply?.id||"",replyCiphertext:encReply?.ciphertext||"",replyIv:encReply?.iv||"",reactions:{},mediaId,chunkCount:count,mimeType:mimeType.slice(0,64),durationSec:Math.min(15,Math.max(0,durationSec)),sizeBytes:bytes.length,createdAt:serverTimestamp()});
   clearReplyTarget();
 }
