@@ -11,6 +11,9 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.webkit.WebSettings
+import android.webkit.ValueCallback
+import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
 import android.os.Handler
 import android.os.Looper
 import androidx.compose.ui.viewinterop.AndroidView
@@ -135,6 +138,8 @@ import kotlinx.coroutines.launch
 
 class MainActivity : FragmentActivity() {
     private var pendingWebPermissionRequest: PermissionRequest? = null
+    private var pendingWebFileChooser: ValueCallback<Array<Uri>>? = null
+    private lateinit var webFileChooserLauncher: ActivityResultLauncher<Intent>
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
@@ -153,12 +158,30 @@ class MainActivity : FragmentActivity() {
         ActivityCompat.requestPermissions(this, permissions, WEB_MEDIA_PERMISSION_REQUEST)
     }
 
+    fun openWebFileChooser(callback: ValueCallback<Array<Uri>>, intent: Intent): Boolean {
+        pendingWebFileChooser?.onReceiveValue(null)
+        pendingWebFileChooser = callback
+        return try {
+            webFileChooserLauncher.launch(intent)
+            true
+        } catch (_: Exception) {
+            pendingWebFileChooser = null
+            callback.onReceiveValue(null)
+            false
+        }
+    }
+
     companion object {
         private const val WEB_MEDIA_PERMISSION_REQUEST = 7312
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        webFileChooserLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val callback = pendingWebFileChooser
+            pendingWebFileChooser = null
+            callback?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data))
+        }
         enableEdgeToEdge()
         setContent {
             GPrivateRoomTheme {
@@ -947,10 +970,10 @@ private fun GChatWebShell(
                 settings.mediaPlaybackRequiresUserGesture = false
                 settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 settings.allowFileAccess = false
-                settings.allowContentAccess = false
+                settings.allowContentAccess = true
                 settings.javaScriptCanOpenWindowsAutomatically = false
                 settings.setSupportMultipleWindows(false)
-                settings.safeBrowsingEnabled = true
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) settings.safeBrowsingEnabled = true
                 addJavascriptInterface(bridge, "GChatAndroid")
                 webViewClient = object : WebViewClient() {
                     private val trustedHosts = setOf(
@@ -964,6 +987,16 @@ private fun GChatWebShell(
                     }
                 }
                 webChromeClient = object : WebChromeClient() {
+                    override fun onShowFileChooser(
+                        webView: WebView,
+                        filePathCallback: ValueCallback<Array<Uri>>,
+                        fileChooserParams: FileChooserParams,
+                    ): Boolean {
+                        val chooserIntent = runCatching { fileChooserParams.createIntent() }.getOrNull()
+                            ?: return false
+                        return (activity as? MainActivity)?.openWebFileChooser(filePathCallback, chooserIntent) ?: false
+                    }
+
                     override fun onPermissionRequest(request: PermissionRequest) {
                         val host = runCatching { Uri.parse(url).host }.getOrNull()
                         if (host !in setOf("web-apk-parity.gchat-eli.pages.dev", "gchat-eli.pages.dev")) {
