@@ -342,6 +342,7 @@ const state = {
   localStream: null,
   facingMode: "user",
   micMuted: false,
+  speakerOn: false,
   camOff: false,
   activeCallPairId: null,
   processedSignalIds: new Set(),
@@ -2640,7 +2641,22 @@ async function endFriendCall(friendship) {
   }
 }
 
+function setCallSpeaker(enabled) {
+  state.speakerOn = !!enabled;
+  if (window.GChatAndroid?.setSpeakerphoneEnabled && window.__GCHAT_NATIVE_BRIDGE_NONCE) {
+    window.GChatAndroid.setSpeakerphoneEnabled(window.__GCHAT_NATIVE_BRIDGE_NONCE, state.speakerOn);
+  }
+  $("fs-speaker-btn").textContent = state.speakerOn ? "🔊" : "🔈";
+  $("inline-speaker-btn").textContent = state.speakerOn ? "Speaker On" : "Speaker";
+}
+
 function teardownWebRtc() {
+  if (window.GChatAndroid?.resetCallAudioRoute && window.__GCHAT_NATIVE_BRIDGE_NONCE) {
+    window.GChatAndroid.resetCallAudioRoute(window.__GCHAT_NATIVE_BRIDGE_NONCE);
+  }
+  state.speakerOn = false;
+  $("fs-speaker-btn").textContent = "🔈";
+  $("inline-speaker-btn").textContent = "Speaker";
   if (state.pc) { try { state.pc.close(); } catch {} state.pc = null; }
   if (state.localStream) { state.localStream.getTracks().forEach((t) => t.stop()); state.localStream = null; }
   $("local-video").srcObject = null;
@@ -2648,6 +2664,13 @@ function teardownWebRtc() {
   state.activeCallPairId = null;
   clearTimeout(state.ringTimer);
 }
+
+if (window.GChatAndroid?.setSpeakerphoneEnabled) {
+  $("fs-speaker-btn").classList.remove("hidden");
+  $("inline-speaker-btn").classList.remove("hidden");
+}
+$("fs-speaker-btn").addEventListener("click", () => setCallSpeaker(!state.speakerOn));
+$("inline-speaker-btn").addEventListener("click", () => setCallSpeaker(!state.speakerOn));
 
 $("fs-mute-btn").addEventListener("click", async () => {
   state.micMuted = !state.micMuted;
