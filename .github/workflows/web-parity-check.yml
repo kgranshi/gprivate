@@ -19,6 +19,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Install Firestore rules test dependencies
+        run: npm install --no-save firebase-tools firebase @firebase/rules-unit-testing
+      - name: Test Firestore rules in the emulator
+        run: npx firebase emulators:exec --only firestore --project demo-no-project "node --test firestore.test.js"
       - name: Check Web JavaScript syntax
         run: node --check public/app.js
       - name: Verify generated shared contracts and design tokens
