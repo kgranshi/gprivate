@@ -284,7 +284,7 @@ window.GChatNativeAuth = Object.freeze({
 
 async function signOutEverywhere() {
   if (auth) await signOut(auth);
-  if (window.GChatAndroid?.signOutNative) window.GChatAndroid.signOutNative();
+  if (window.GChatAndroid?.signOutNative) window.GChatAndroid.signOutNative(window.__GCHAT_NATIVE_BRIDGE_NONCE);
 }
 
  // -------------------- App State --------------------
@@ -435,7 +435,7 @@ $("open-web-config-btn").addEventListener("click", () => {
 $("google-signin-btn").addEventListener("click", async () => {
   if (window.GChatAndroid?.requestGoogleSignIn) {
     $("login-error").classList.add("hidden");
-    window.GChatAndroid.requestGoogleSignIn();
+    window.GChatAndroid.requestGoogleSignIn(window.__GCHAT_NATIVE_BRIDGE_NONCE);
     return;
   }
   if (!auth) return;
@@ -515,7 +515,7 @@ async function bootstrapDirectory(user) {
     : (existing?.displayName && existing.displayName.trim()) || user.displayName || "Member";
 
   if (existing?.passwordSalt && existing?.passwordHash && window.GChatAndroid?.saveLocalVaultCredentials) {
-    window.GChatAndroid.saveLocalVaultCredentials(existing.username || "", existing.passwordSalt, existing.passwordHash);
+    window.GChatAndroid.saveLocalVaultCredentials(window.__GCHAT_NATIVE_BRIDGE_NONCE, existing.username || "", existing.passwordSalt, existing.passwordHash);
   }
 
   const batch = writeBatch(db);
@@ -653,7 +653,7 @@ $("ob-submit-btn").addEventListener("click", async () => {
       });
     });
     if (window.GChatAndroid?.saveLocalVaultCredentials) {
-      window.GChatAndroid.saveLocalVaultCredentials(cleanUsername, passwordSalt, passwordHash);
+      window.GChatAndroid.saveLocalVaultCredentials(window.__GCHAT_NATIVE_BRIDGE_NONCE, cleanUsername, passwordSalt, passwordHash);
     }
     showToast("Welcome to G Chat!");
   } catch (e) {
