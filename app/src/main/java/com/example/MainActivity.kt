@@ -528,7 +528,11 @@ private fun GChatWebShell(
 
                     override fun onPageFinished(view: WebView, pageUrl: String) {
                         super.onPageFinished(view, pageUrl)
-                        if (Uri.parse(pageUrl).host in trustedHosts) pageReady = true
+                        if (Uri.parse(pageUrl).host in trustedHosts) {
+                            val nonceLiteral = JSONObject.quote(bridgeNonce)
+                            view.evaluateJavascript("window.__GCHAT_NATIVE_BRIDGE_NONCE=$nonceLiteral;", null)
+                            pageReady = true
+                        }
                     }
                 }
                 webChromeClient = object : WebChromeClient() {
