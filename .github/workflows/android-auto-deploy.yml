@@ -173,21 +173,13 @@ jobs:
           printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$SA_FILE"
           PROJECT_ID=$(jq -r '.project_id // empty' "$SA_FILE")
           if [ -z "$PROJECT_ID" ]; then
-            if [ -n "$GOOGLE_SERVICES_JSON" ]; then
-              printf '%s\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
-            elif [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
-              printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '[:space:]' | base64 -d > app/google-services.json
-            fi
-            PROJECT_ID=$(jq -r '.project_info.project_id // empty' app/google-services.json)
-          fi
-          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
-            printf '%s\\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
-          elif [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
-            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '[:space:]' | base64 -d > app/google-services.json
-          fi
-          if [ -z "$PROJECT_ID" ]; then
             echo "::error::FIREBASE_SERVICE_ACCOUNT does not contain project_id."
             exit 1
+          fi
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+          elif [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '[:space:]' | base64 -d > app/google-services.json
           fi
           WEB_PROJECT_ID=$(printf '%s' "$FIREBASE_WEB_CONFIG" | jq -r '.projectId // empty')
           if [ -n "$WEB_PROJECT_ID" ] && [ "$PROJECT_ID" != "$WEB_PROJECT_ID" ]; then
@@ -204,7 +196,6 @@ jobs:
           echo "Deploying Firestore rules to Firebase project $PROJECT_ID using firebase.json database configuration."
           export GOOGLE_APPLICATION_CREDENTIALS="$SA_FILE"
           npx --yes firebase-tools deploy --only firestore:rules --project "$PROJECT_ID" --non-interactive
-
   deploy-web:
     name: Prepare & Deploy Web App (Cloudflare / Firebase / Artifact)
     runs-on: ubuntu-latest
