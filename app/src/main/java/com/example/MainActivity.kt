@@ -419,8 +419,9 @@ private fun AppContent() {
             },
         )
     }
+}
 
-}private class GChatAndroidBridge(
+private class GChatAndroidBridge(
     private val signInAction: () -> Unit,
     private val signOutAction: () -> Unit,
 ) {
