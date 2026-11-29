@@ -1787,7 +1787,10 @@ function renderGamesList() {
     ["CHESS", "Chess"],
     ["CARROM", "Carrom Board"],
     ["POOL", "8-Ball Pool"],
-    ["BAGH_CHAL", "Bagh-Chal (Tiger & Goats)"],\n    ["TIC_TAC_TOE", "Tic-Tac-Toe"],\n    ["CONNECT_FOUR", "Connect Four"],\n    ["RPS_DUEL", "Rock Paper Scissors"]
+    ["BAGH_CHAL", "Bagh-Chal (Tiger & Goats)"],
+    ["TIC_TAC_TOE", "Tic-Tac-Toe"],
+    ["CONNECT_FOUR", "Connect Four"],
+    ["RPS_DUEL", "Rock Paper Scissors"]
   ];
   if (game.gameStatus === "CHALLENGE") {
     box.appendChild(el("div", { class: "card" }, [
