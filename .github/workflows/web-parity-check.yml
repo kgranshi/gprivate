@@ -55,3 +55,46 @@ jobs:
           grep -q 'GCHAT_GAME_READY' public/games/connect_four.html
           grep -q 'submitRpsChoice' public/games/rps_duel.html
           grep -q 'web-game-frame' public/index.html
+
+  deploy-preview:
+    name: Deploy Web Preview (Cloudflare Pages only)
+    needs: web-check
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/web-apk-parity' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure Firebase Web settings for preview
+        env:
+          FIREBASE_WEB_CONFIG: ${{ secrets.FIREBASE_WEB_CONFIG }}
+          GITHUB_REPO: ${{ github.repository }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            let code = fs.readFileSync("public/config.js", "utf8");
+            const apkUrl = `https://github.com/${process.env.GITHUB_REPO}/releases/download/latest-apk/G-Private-Room.apk`;
+            code = code.replace(
+              /\/\/ __APK_URL_START__[\s\S]*?\/\/ __APK_URL_END__/,
+              `// __APK_URL_START__\n  apkDownloadUrl: ${JSON.stringify(apkUrl)},\n  // __APK_URL_END__`
+            );
+            if (process.env.FIREBASE_WEB_CONFIG && process.env.FIREBASE_WEB_CONFIG.trim()) {
+              const fb = JSON.parse(process.env.FIREBASE_WEB_CONFIG);
+              code = code.replace(
+                /\/\/ __FIREBASE_WEB_CONFIG_START__[\s\S]*?\/\/ __FIREBASE_WEB_CONFIG_END__/,
+                `// __FIREBASE_WEB_CONFIG_START__\n  firebaseConfig: ${JSON.stringify(fb, null, 2)},\n  // __FIREBASE_WEB_CONFIG_END__`
+              );
+            }
+            fs.writeFileSync("public/config.js", code);
+          '
+      - name: Check Cloudflare preview credentials
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          test -n "$CLOUDFLARE_API_TOKEN"
+          test -n "$CLOUDFLARE_ACCOUNT_ID"
+      - name: Deploy preview branch only (not production)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_PROJECT: ${{ secrets.CLOUDFLARE_PAGES_PROJECT || 'gchat' }}
+        run: npx --yes wrangler@latest pages deploy public --project-name="$CLOUDFLARE_PROJECT" --branch=web-apk-parity
