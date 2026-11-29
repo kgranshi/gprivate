@@ -8,7 +8,7 @@ for (const target of [
   path.join(root, "app/src/main/assets/games"),
 ]) {
   await mkdir(target, { recursive: true });
-  for (const name of ["ludo.html", "chess.html", "carrom.html", "pool.html"]) {
+  for (const name of ["ludo.html", "chess.html", "carrom.html", "pool.html", "bagh_chal.html"]) {
     await cp(path.join(source, name), path.join(target, name));
   }
 }
