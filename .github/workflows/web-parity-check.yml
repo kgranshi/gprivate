@@ -24,7 +24,7 @@ jobs:
       - name: Verify generated shared contracts and design tokens
         run: |
           node scripts/generate-shared-contract.mjs
-          git diff --exit-code -- public/shared-contract.js public/design-tokens.css public/room-themes.js app/src/main/java/com/example/shared/GChatContract.kt app/src/main/java/com/example/shared/GChatDesignTokens.kt app/src/main/java/com/example/shared/GChatRoomThemeTokens.kt
+          git diff --exit-code -- public/shared-contract.js public/design-tokens.css public/room-themes.js app/src/main/java/com/example/shared/GChatContract.kt app/src/main/java/com/example/shared/GChatDesignTokens.kt app/src/main/java/com/example/shared/GChatRoomThemeTokens.kt app/src/main/java/com/example/shared/GChatLayoutTokens.kt
       - name: Verify single-source Android/Web game assets
         run: |
           node scripts/sync-shared-games.mjs

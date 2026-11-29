@@ -155,5 +155,19 @@ export const GCHAT_CONTRACT = Object.freeze({
       "partner": "#FFFFFF",
       "partnerText": "#141824"
     }
+  },
+  "layoutTokens": {
+    "shapeSmallDp": 12,
+    "shapeMediumDp": 18,
+    "shapeLargeDp": 24,
+    "shapeExtraLargeDp": 28,
+    "spacingXSmallDp": 4,
+    "spacingSmallDp": 8,
+    "spacingMediumDp": 12,
+    "spacingLargeDp": 16,
+    "spacingExtraLargeDp": 24,
+    "controlHeightDp": 48,
+    "inputHeightDp": 52,
+    "iconButtonSizeDp": 44
   }
 });
