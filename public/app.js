@@ -284,7 +284,11 @@ window.GChatNativeAuth = Object.freeze({
 
 async function signOutEverywhere() {
   if (auth) await signOut(auth);
-  if (window.GChatAndroid?.signOutNative) window.GChatAndroid.signOutNative(window.__GCHAT_NATIVE_BRIDGE_NONCE);
+  if (window.GChatAndroid?.signOutNative) {
+    const nativeSignOut = () => window.GChatAndroid.signOutNative(window.__GCHAT_NATIVE_BRIDGE_NONCE);
+    if (window.__GCHAT_NATIVE_BRIDGE_NONCE) nativeSignOut();
+    else window.addEventListener("gchat-native-bridge-ready", nativeSignOut, { once: true });
+  }
 }
 
  // -------------------- App State --------------------
@@ -367,7 +371,10 @@ function syncNativeVaultCredentials(profile = state.myProfile) {
     );
   }
 }
-window.GChatNativeBridgeReady = () => syncNativeVaultCredentials();
+window.GChatNativeBridgeReady = () => {
+  syncNativeVaultCredentials();
+  window.dispatchEvent(new Event("gchat-native-bridge-ready"));
+};
 
 
 function cleanupAllListeners() {
