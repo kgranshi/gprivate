@@ -2148,7 +2148,7 @@ function renderPrivateRoomCallUi() {
     $("inline-expand-btn").classList.toggle("hidden",!(video&&call.callStatus==="ACTIVE"));
     $("inline-expand-btn").onclick=()=>{state.privateRoomCallMinimized=false;renderPrivateRoomCallUi()};
     $("inline-end-btn").onclick=()=>endPrivateRoomCall();
-    $("inline-mute-btn").onclick=()=>{state.micMuted=!state.micMuted;state.localStream?.getAudioTracks().forEach(t=>t.enabled=!state.micMuted);$("inline-mute-btn").textContent=state.micMuted?"Unmute":"Mute"};
+    $("inline-mute-btn").onclick=async()=>{state.micMuted=!state.micMuted;state.localStream?.getAudioTracks().forEach(t=>t.enabled=!state.micMuted);$("inline-mute-btn").textContent=state.micMuted?"Unmute":"Mute";await updateDoc(doc(db,"rooms",room.roomCode),{[call.callerUid===state.user.uid?"call.callerMuted":"call.calleeMuted"]:state.micMuted,updatedAt:serverTimestamp()}).catch(()=>{});};
   }
 }
 
@@ -2446,16 +2446,20 @@ function teardownWebRtc() {
   clearTimeout(state.ringTimer);
 }
 
-$("fs-mute-btn").addEventListener("click", () => {
+$("fs-mute-btn").addEventListener("click", async () => {
   state.micMuted = !state.micMuted;
   state.localStream?.getAudioTracks().forEach((t) => { t.enabled = !state.micMuted; });
   $("fs-mute-btn").textContent = state.micMuted ? "🔇" : "🎤";
+  const room=state.activeMode==="private"?state.privateRoom:null;
+  if(room?.call?.callStatus==="ACTIVE") await updateDoc(doc(db,"rooms",room.roomCode),{[room.call.callerUid===state.user.uid?"call.callerMuted":"call.calleeMuted"]:state.micMuted,updatedAt:serverTimestamp()}).catch(()=>{});
 });
 
-$("fs-cam-btn").addEventListener("click", () => {
+$("fs-cam-btn").addEventListener("click", async () => {
   state.camOff = !state.camOff;
   state.localStream?.getVideoTracks().forEach((t) => { t.enabled = !state.camOff; });
   $("fs-cam-btn").textContent = state.camOff ? "🚫" : "📹";
+  const room=state.activeMode==="private"?state.privateRoom:null;
+  if(room?.call?.callStatus==="ACTIVE") await updateDoc(doc(db,"rooms",room.roomCode),{"call.cameraOn":!state.camOff,"call.callType":"VIDEO","call.videoPausedForGame":false,updatedAt:serverTimestamp()}).catch(()=>{});
 });
 
 $("fs-flip-cam-btn").addEventListener("click", async () => {
