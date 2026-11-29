@@ -87,10 +87,26 @@ jobs:
             "$SDKMANAGER" "platforms;android-36" || true
             "$SDKMANAGER" "build-tools;36.0.0" || true
           fi
-      - name: Prepare debug keystore
+      - name: Prepare Android Firebase config and matching debug keystore
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
+          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > debug.keystore || rm -f debug.keystore
+          fi
           if [ ! -s debug.keystore ]; then
+            echo "::warning::DEBUG_KEYSTORE_BASE64 is not configured; generating a temporary validation key."
             keytool -genkeypair -noprompt -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s\\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+          elif [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '[:space:]' | base64 -d > app/google-services.json
+          else
+            echo "::error::GOOGLE_SERVICES_JSON or GOOGLE_SERVICES_JSON_BASE64 is required for the native Google token handoff."
+            exit 1
           fi
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
