@@ -281,6 +281,11 @@ const state = {
   processedPrivateSignals: new Set(),
   pendingPrivateIce: [],
   privateRoomCallMinimized: false,
+  privateRingInterval: null,
+  privateRingContext: null,
+  privateRingTimeout: null,
+  privateRingSession: "",
+  privateNotifiedSession: "",
   typingEnabled: localStorage.getItem("gchat_typing_enabled") !== "false",
   moodSharingEnabled: localStorage.getItem("gchat_mood_sharing") !== "false",
   myMood: localStorage.getItem("gchat_my_mood") || "",
@@ -2210,7 +2215,36 @@ async function processPrivateRoomSignals(snap, roomId) {
   }
 }
 
-function renderPrivateRoomCallUi() {
+function stopPrivateRoomRingtone(){
+ if(state.privateRingInterval)clearInterval(state.privateRingInterval);state.privateRingInterval=null;
+ try{state.privateRingContext?.close?.()}catch{}state.privateRingContext=null;
+}
+function startPrivateRoomRingtone(){
+ if(state.privateRingInterval)return;
+ const Ctx=window.AudioContext||window.webkitAudioContext;if(!Ctx)return;
+ try{
+  const ctx=new Ctx();state.privateRingContext=ctx;
+  const beep=()=>{if(ctx.state==="closed")return;const osc=ctx.createOscillator(),gain=ctx.createGain();osc.type="sine";osc.frequency.value=880;gain.gain.setValueAtTime(.0001,ctx.currentTime);gain.gain.exponentialRampToValueAtTime(.08,ctx.currentTime+.03);gain.gain.exponentialRampToValueAtTime(.0001,ctx.currentTime+.28);osc.connect(gain);gain.connect(ctx.destination);osc.start();osc.stop(ctx.currentTime+.3);};
+  beep();state.privateRingInterval=setInterval(beep,1400);
+ }catch(e){console.warn("Browser ringtone unavailable",e);}
+}
+function armPrivateRoomRingTimeout(room,call){
+ const key=room.roomCode+":"+(call.startedEpochMillis||0);if(state.privateRingSession===key)return;
+ if(state.privateRingTimeout)clearTimeout(state.privateRingTimeout);
+ state.privateRingSession=key;
+ const deadline=(call.startedEpochMillis||Date.now())+28000;
+ state.privateRingTimeout=setTimeout(async()=>{
+  const latest=state.privateRoom?.call;
+  if(latest?.callStatus==="RINGING"&&latest.startedEpochMillis===call.startedEpochMillis){
+   stopPrivateRoomRingtone();teardownPrivateRoomRtc();
+   await updateDoc(doc(db,"rooms",room.roomCode),{call:{callStatus:"IDLE",callType:"VOICE",callerUid:"",callerName:"",callerMuted:false,calleeMuted:false,cameraOn:false,videoPausedForGame:false,wasVideoBeforeGame:false,startedEpochMillis:0},updatedAt:serverTimestamp()}).catch(()=>{});
+  }
+ },Math.max(500,deadline-Date.now()));
+ if(document.hidden&&state.privateNotifiedSession!==key&&"Notification"in window&&Notification.permission==="granted"){
+  state.privateNotifiedSession=key;try{const n=new Notification("G Chat — Incoming call",{body:(call.callerName||"Partner")+" is calling your Private Room"});n.onclick=()=>window.focus();}catch{}
+ }
+}
+\nfunction renderPrivateRoomCallUi() {
   const room=state.privateRoom, call=room?.call;
   if(!room || !call || call.callStatus==="IDLE") {
     $("incoming-call-banner").classList.add("hidden");
@@ -2221,6 +2255,7 @@ function renderPrivateRoomCallUi() {
   const isCaller=call.callerUid===state.user.uid;
   const video=call.callType==="VIDEO" && !call.videoPausedForGame && call.cameraOn!==false;
   state.localStream?.getVideoTracks().forEach(track=>{track.enabled=video;});
+  if(call.callStatus==="RINGING") { armPrivateRoomRingTimeout(room,call);startPrivateRoomRingtone(); } else { stopPrivateRoomRingtone();if(state.privateRingTimeout)clearTimeout(state.privateRingTimeout);state.privateRingTimeout=null;state.privateRingSession=""; }
   if(call.callStatus==="RINGING" && !isCaller) {
     $("incoming-call-title").textContent=(call.callerName||"Partner")+" • "+(video?"Video Call":"Voice Call");
     $("incoming-call-subtitle").textContent="Incoming private room call";
@@ -2250,6 +2285,7 @@ function renderPrivateRoomCallUi() {
 async function endPrivateRoomCall() {
   const room=state.privateRoom;if(!room)return;
   try{await sendPrivateRoomSignal("HANGUP",{session:room.call?.startedEpochMillis||0})}catch{}
+  stopPrivateRoomRingtone();if(state.privateRingTimeout)clearTimeout(state.privateRingTimeout);state.privateRingTimeout=null;state.privateRingSession="";
   teardownPrivateRoomRtc();
   state.privateRoomCallMinimized=false;
   await updateDoc(doc(db,"rooms",room.roomCode),{call:{callStatus:"IDLE",callType:"VOICE",callerUid:"",callerName:"",callerMuted:false,calleeMuted:false,cameraOn:false,videoPausedForGame:false,wasVideoBeforeGame:false,startedEpochMillis:0},updatedAt:serverTimestamp()});
@@ -2257,6 +2293,7 @@ async function endPrivateRoomCall() {
 }
 
 function teardownPrivateRoomRtc() {
+  stopPrivateRoomRingtone();
   if(state.privateRoomPc){try{state.privateRoomPc.close()}catch{}state.privateRoomPc=null}
   if(state.localStream){state.localStream.getTracks().forEach(t=>t.stop());state.localStream=null}
   $("local-video").srcObject=null;$("remote-video").srcObject=null;
