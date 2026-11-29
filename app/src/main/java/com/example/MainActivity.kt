@@ -3,6 +3,7 @@ package com.example
 import android.content.Context
 import android.content.ContextWrapper
 import android.Manifest
+import android.media.AudioManager
 import android.content.pm.PackageManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
@@ -443,6 +444,7 @@ private fun AppContent() {
 }
 
 private class GChatAndroidBridge(
+    context: Context,
     private val bridgeNonce: String,
     private val signInAction: () -> Unit,
     private val signOutAction: () -> Unit,
@@ -451,6 +453,10 @@ private class GChatAndroidBridge(
     private val setScreenShieldAction: (Boolean) -> Unit,
     private val setAutoLockTimeoutAction: (Int) -> Unit,
 ) {
+    private val audioManager = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private var originalAudioMode: Int? = null
+    private var originalSpeakerphoneOn: Boolean? = null
+
     @JavascriptInterface
     fun requestGoogleSignIn(nonce: String) {
         if (nonce != bridgeNonce) return
@@ -486,6 +492,32 @@ private class GChatAndroidBridge(
         if (nonce != bridgeNonce || minutes !in -1..60) return
         Handler(Looper.getMainLooper()).post { setAutoLockTimeoutAction(minutes) }
     }
+
+    @JavascriptInterface
+    fun setSpeakerphoneEnabled(nonce: String, enabled: Boolean) {
+        if (nonce != bridgeNonce) return
+        Handler(Looper.getMainLooper()).post {
+            if (originalAudioMode == null) {
+                originalAudioMode = audioManager.mode
+                originalSpeakerphoneOn = audioManager.isSpeakerphoneOn
+            }
+            audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+            audioManager.isSpeakerphoneOn = enabled
+        }
+    }
+
+    @JavascriptInterface
+    fun resetCallAudioRoute(nonce: String) {
+        if (nonce != bridgeNonce) return
+        Handler(Looper.getMainLooper()).post {
+            val mode = originalAudioMode
+            val speaker = originalSpeakerphoneOn
+            if (mode != null) audioManager.mode = mode
+            if (speaker != null) audioManager.isSpeakerphoneOn = speaker
+            originalAudioMode = null
+            originalSpeakerphoneOn = null
+        }
+    }
 }
 
 @Composable
@@ -505,6 +537,7 @@ private fun GChatWebShell(
     val bridgeNonce = remember { UUID.randomUUID().toString() }
     val bridge = remember {
         GChatAndroidBridge(
+            context = context,
             bridgeNonce = bridgeNonce,
             signInAction = onNativeGoogleSignIn,
             signOutAction = onNativeSignOut,
