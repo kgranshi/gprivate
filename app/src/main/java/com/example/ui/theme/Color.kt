@@ -1,6 +1,7 @@
 package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
+import com.example.shared.GChatDesignTokens
 
 enum class RoomThemePreset(
     val id: String,
@@ -31,24 +32,24 @@ enum class RoomThemePreset(
         id = "MIDNIGHT_OBSIDIAN",
         displayName = "Midnight Obsidian",
         subtitle = "Champagne gold & rose on deep ink",
-        primary = Color(0xFFE5B97E),
+        primary = GChatDesignTokens.Primary,
         onPrimary = Color(0xFF281800),
-        primaryContainer = Color(0xFF422C0E),
-        onPrimaryContainer = Color(0xFFFFDDB2),
-        secondary = Color(0xFFE87A90),
+        primaryContainer = GChatDesignTokens.MyBubble,
+        onPrimaryContainer = GChatDesignTokens.MyText,
+        secondary = GChatDesignTokens.Secondary,
         onSecondary = Color(0xFF3E0014),
         secondaryContainer = Color(0xFF551728),
         onSecondaryContainer = Color(0xFFFFD9E0),
         tertiary = Color(0xFF7FD4C0),
-        background = Color(0xFF10121A),
-        surface = Color(0xFF151822),
-        surfaceContainer = Color(0xFF1D2130),
-        surfaceContainerHigh = Color(0xFF262B3D),
-        onBackground = Color(0xFFF3EFEA),
-        onSurface = Color(0xFFF3EFEA),
-        onSurfaceVariant = Color(0xFFB3B7C7),
+        background = GChatDesignTokens.Bg,
+        surface = GChatDesignTokens.Surface,
+        surfaceContainer = GChatDesignTokens.SurfaceElevated,
+        surfaceContainerHigh = GChatDesignTokens.PartnerBubble,
+        onBackground = GChatDesignTokens.Text,
+        onSurface = GChatDesignTokens.Text,
+        onSurfaceVariant = GChatDesignTokens.TextMuted,
         outline = Color(0xFF3A4056),
-        ambientGlowTop = Color(0xFF2A2136),
+        ambientGlowTop = GChatDesignTokens.BgGlow,
         ambientGlowBottom = Color(0xFF141B29),
     ),
     VELVET_ROSE(
