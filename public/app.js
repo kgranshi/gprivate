@@ -2732,6 +2732,31 @@ $("open-admin-btn").addEventListener("click", () => {
       bulkBtn,
     ]));
 
+    // 2b. Admin-curated shared room themes
+    const themeName=el("input",{class:"input",placeholder:"Theme name"});
+    const themeSubtitle=el("input",{class:"input",placeholder:"Theme subtitle"});
+    const themeSeason=el("input",{class:"input",placeholder:"Season tag (e.g. Festival)"});
+    const themeWallpaper=el("input",{class:"input",placeholder:"Optional HTTPS wallpaper URL"});
+    const themeScope=el("select",{class:"input"},[el("option",{value:"BOTH",text:"All rooms"}),el("option",{value:"PRIVATE_ADULT",text:"Private adult rooms only"}),el("option",{value:"FAMILY_ONLY",text:"Family rooms only"})]);
+    const themeAmbient=el("select",{class:"input"},["NONE","SPARKLES","FESTIVAL_LIGHTS","HEARTS","SNOW"].map(v=>el("option",{value:v,text:v.replaceAll("_"," ")})));
+    const themeColors={bgHex:"#10121A",bgGlowHex:"#2A2136",primaryHex:"#E5B97E",secondaryHex:"#E87A90",myBubbleHex:"#422C0E",myTextHex:"#FFDBB2",partnerBubbleHex:"#262B3D",partnerTextHex:"#F3EFEA",inputBarHex:"#151822"};
+    const colorInputs={};Object.entries(themeColors).forEach(([key,value])=>colorInputs[key]=el("input",{class:"input",value,placeholder:key+" #RRGGBB"}));
+    const themeDark=el("input",{type:"checkbox"});themeDark.checked=true;
+    const saveTheme=el("button",{class:"btn btn-primary btn-sm",text:"Publish Custom Theme",onclick:async()=>{
+      const name=themeName.value.trim();if(!name)return showToast("Enter a theme name.");
+      const wallpaper=themeWallpaper.value.trim();if(wallpaper&&!wallpaper.startsWith("https://"))return showToast("Wallpaper must use HTTPS.");
+      const colors={};for(const [k,input] of Object.entries(colorInputs)){const v=input.value.trim();if(!/^#[0-9a-fA-F]{6}$/.test(v))return showToast("Every theme color must be a #RRGGBB value.");colors[k]=v;}
+      const themeId=generateId("theme",8);
+      await setDoc(doc(db,"catalog_themes",themeId),{themeId,name:name.slice(0,60),subtitle:themeSubtitle.value.trim().slice(0,120),seasonTag:themeSeason.value.trim().slice(0,40)||"Custom",wallpaperUrl:wallpaper,ambientEffect:themeAmbient.value,audienceScope:themeScope.value,isDark:themeDark.checked,...colors,active:true,addedByUid:state.user.uid,createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
+      themeName.value="";themeSubtitle.value="";themeWallpaper.value="";showToast("Custom room theme published.");
+    }});
+    card.appendChild(el("div",{class:"card"},[
+      el("strong",{text:"Create Shared Room Theme"}),
+      themeName,themeSubtitle,themeSeason,themeWallpaper,themeScope,themeAmbient,
+      ...Object.entries(colorInputs).map(([k,input])=>el("label",{class:"field-label"},[el("span",{class:"muted",text:k}),input])),
+      el("label",{class:"card-row"},[el("span",{text:"Dark theme"}),themeDark]),saveTheme
+    ]));
+
     // 3. Admin-curated games shared with Android and Web
     const gameTitleInput=el("input",{class:"input",placeholder:"Game title"});
     const gameDescInput=el("input",{class:"input",placeholder:"Short description"});
