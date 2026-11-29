@@ -288,6 +288,7 @@ const state = {
 };
 
 function cleanupAllListeners() {
+  if(state.privateRoomSignalUnsub){try{state.privateRoomSignalUnsub()}catch{}state.privateRoomSignalUnsub=null;}
   state.unsubs.forEach((u) => { try { u(); } catch {} });
   state.unsubs = [];
   cleanupConvListeners();
@@ -948,6 +949,34 @@ async function openSupportChatInSettings() {
   openFriendChat(pairId);
 }
 
+function openPrivateRoomSettings() {
+  const room=state.privateRoom;if(!room)return;
+  showModal((card,close)=>{
+    card.appendChild(el("h3",{text:"Private Room Settings"}));
+    const name=el("input",{class:"input",maxlength:"50",value:room.roomName||"Our Private Room",placeholder:"Room name"});
+    const wallpaper=el("input",{class:"input",maxlength:"500",value:room.customWallpaperUrl||"",placeholder:"https:// wallpaper image URL"});
+    const theme=el("select",{class:"input"});
+    [["MIDNIGHT_OBSIDIAN","Midnight Obsidian"],["VELVET_ROSE","Velvet Rose"],["EMERALD_SANCTUARY","Emerald Sanctuary"],["SUNSET_EMBER","Sunset Ember"],["ARCTIC_SLATE","Arctic Slate"]].forEach(([v,t])=>theme.appendChild(el("option",{value:v,text:t})));
+    theme.value=room.themeId||"MIDNIGHT_OBSIDIAN";
+    const preview=el("input",{type:"checkbox"});preview.checked=room.notificationPreviewsEnabled===true;
+    card.appendChild(el("label",{class:"field-label"},[el("span",{class:"muted",text:"Room name"}),name]));
+    card.appendChild(el("label",{class:"field-label"},[el("span",{class:"muted",text:"Shared theme"}),theme]));
+    card.appendChild(el("label",{class:"field-label"},[el("span",{class:"muted",text:"Custom wallpaper HTTPS URL"}),wallpaper]));
+    card.appendChild(el("label",{class:"card-row"},[el("span",{text:"Show notification previews"}),preview]));
+    card.appendChild(el("div",{class:"card-row"},[
+      el("button",{class:"btn btn-secondary",text:"Cancel",onclick:close}),
+      el("button",{class:"btn btn-primary",text:"Save Room Settings",onclick:async()=>{
+        const cleanWallpaper=wallpaper.value.trim();
+        if(cleanWallpaper && !cleanWallpaper.startsWith("https://"))return showToast("Wallpaper must start with https://");
+        try{
+          await updateDoc(doc(db,"rooms",room.roomCode),{roomName:name.value.trim().slice(0,50)||"Our Private Room",themeId:theme.value,customWallpaperUrl:cleanWallpaper,notificationPreviewsEnabled:preview.checked,updatedAt:serverTimestamp()});
+          close();showToast("Private Room settings saved.");
+        }catch(e){showToast(e.message||"Could not save room settings.");}
+      }})
+    ]));
+  });
+}
+
 // -------------------- Open Conversations --------------------
 $("mobile-back-btn").addEventListener("click", () => {
   $("workspace").classList.remove("chat-open");
@@ -1028,7 +1057,8 @@ function renderActiveHeader() {
     $("room-subtabs").classList.remove("hidden");
     if (r) actBox.append(
       el("button", { class: "btn btn-secondary btn-sm", text: "Audio", onclick: () => startPrivateRoomCall("VOICE").catch(e=>showToast(e.message)) }),
-      el("button", { class: "btn btn-primary btn-sm", text: "Video", onclick: () => startPrivateRoomCall("VIDEO").catch(e=>showToast(e.message)) })
+      el("button", { class: "btn btn-primary btn-sm", text: "Video", onclick: () => startPrivateRoomCall("VIDEO").catch(e=>showToast(e.message)) }),
+      el("button", { class: "btn btn-secondary btn-sm", text: "Room Settings", onclick: openPrivateRoomSettings })
     );
   }
 }
@@ -2181,7 +2211,8 @@ $("fs-flip-cam-btn").addEventListener("click", async () => {
   try {
     const nextStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: state.facingMode }, audio: false });
     const newTrack = nextStream.getVideoTracks()[0];
-    const sender = state.pc.getSenders().find((s) => s.track?.kind === "video");
+    const activePc = state.pc || state.privateRoomPc;
+   const sender = activePc?.getSenders().find((s) => s.track?.kind === "video");
     if (sender && newTrack) await sender.replaceTrack(newTrack);
     state.localStream.getVideoTracks().forEach((t) => t.stop());
     state.localStream.addTrack(newTrack);
