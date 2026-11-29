@@ -1748,7 +1748,7 @@ function currentPrivateGame() {
 }
 
 function webGameName(type) {
-  return ({ LUDO: "Nepali Ludo", CHESS: "Chess", CARROM: "Carrom", POOL: "8-Ball Pool", BAGH_CHAL: "Bagh-Chal" })[type] || type;
+  return ({ LUDO: "Nepali Ludo", CHESS: "Chess", CARROM: "Carrom", POOL: "8-Ball Pool", BAGH_CHAL: "Bagh-Chal", TIC_TAC_TOE: "Tic-Tac-Toe", CONNECT_FOUR: "Connect Four", RPS_DUEL: "Rock Paper Scissors", TRUTH_OR_DARE: "Truth or Dare", COUPLE_QUIZ: "Couple Quiz", WORD_SCRAMBLE: "Word Scramble" })[type] || type;
 }
 
 async function proposeWebCustomGame(cg) {
@@ -1986,7 +1986,7 @@ function renderGamesList() {
   clear(box);
   const game = currentPrivateGame();
   const options = [
-    ["LUDO", "3D Nepali Ludo (Web board)"],
+    ["LUDO", "Nepali Ludo (Web board)"],
     ["CHESS", "Chess"],
     ["CARROM", "Carrom Board"],
     ["POOL", "8-Ball Pool"],
