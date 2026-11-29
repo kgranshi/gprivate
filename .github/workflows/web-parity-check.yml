@@ -44,6 +44,8 @@ jobs:
           grep -q "window.GChatNativeAuth" public/app.js
           grep -q "signInWithGoogleIdToken" public/app.js
           grep -q "GChatWebShell" app/src/main/java/com/example/MainActivity.kt
+          grep -q "requestGoogleSignIn" app/src/main/java/com/example/MainActivity.kt
+          grep -q "window.GChatAndroid?.requestGoogleSignIn" public/app.js
           grep -q "requestGoogleIdTokenForWeb" app/src/main/java/com/example/ui/auth/AuthScreen.kt
           grep -q "onShowFileChooser" app/src/main/java/com/example/MainActivity.kt
           grep -q "onPermissionRequest" app/src/main/java/com/example/MainActivity.kt

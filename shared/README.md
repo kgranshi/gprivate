@@ -21,8 +21,12 @@
 
 ## Platform-specific adapters
 
-The Firebase SDK, native Android lifecycle, biometric lock, screen shield, camera/microphone permissions, Android audio routing and Web browser permissions are platform adapters. They must implement the same contract; platform-specific code must not silently change shared field names or game state formats.
+The Firebase SDK, native Android lifecycle, Credential Manager Google sign-in handoff, biometric/app lock, screen shield, file chooser, camera/microphone permissions, Android audio routing and Web browser permissions are platform adapters. They must implement the same contract; platform-specific code must not silently change shared field names or game state formats.
 
 ## Current parity boundary
 
-Shared contracts, design tokens and four board-game engines are generated from one source. The Web application and Android application still have separate top-level screen implementations (HTML/CSS/JavaScript vs Jetpack Compose/Kotlin). Shared theme colors and shape tokens reduce visual drift, but a new screen or full layout feature is not yet a one-file change for both platforms. A unified Android WebView shell and native bridge is a separate migration that must preserve Google sign-in, secure screen, biometric lock, background call notifications and all existing Android functionality before it can replace the Compose screens.
+The authenticated Android app and browser now use the same hosted Web UI. Android retains its native Google Credential Manager sign-in bridge, biometric/app lock, screen shield, media picker and camera/microphone permission handling, then opens the same Web app URL as the browser. The Web login button can invoke the native Google sign-in flow when running inside the Android shell.
+
+This means shared screen/layout/game behavior is changed in the Web UI once and is then used by both surfaces. Shared Firestore contracts, theme/layout tokens and four canonical game boards keep the data and board sources aligned. The legacy Compose screens remain in the project as a fallback while the WebView migration is validated.
+
+End-to-end browser↔APK validation is still required for Google token handoff, same-account/same-room chat and encrypted media, all games, voice/video calls, upload permissions, app lifecycle and background incoming-call/ringing behavior. The current WebView shell does not yet replace a dedicated native background-call notification/foreground-service path; do not claim that background call reliability is complete until it is implemented and tested.
