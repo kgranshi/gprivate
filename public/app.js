@@ -1503,7 +1503,8 @@ function partnerIsTyping(){
  const p=state.presenceMap.get(privateRoomPartnerUid());
  return !!(p?.typingToId===state.privateRoom.roomCode&&Date.now()-(p.typingAtMs||0)<7000);
 }
-\nfunction renderMessages() {
+
+function renderMessages() {
   const box = $("chat-messages");
   clear(box);
   const uid = state.user.uid;
@@ -1542,7 +1543,8 @@ function partnerIsTyping(){
   box.scrollTop = box.scrollHeight;
 }
 
-$("chat-text-input").addEventListener("input",()=>{if(state.activeMode==="private"&&state.typingEnabled)updatePrivatePresenceTyping(!!$("chat-text-input").value.trim());});\n$("chat-composer").addEventListener("submit", async (e) => {
+$("chat-text-input").addEventListener("input",()=>{if(state.activeMode==="private"&&state.typingEnabled)updatePrivatePresenceTyping(!!$("chat-text-input").value.trim());});
+$("chat-composer").addEventListener("submit", async (e) => {
   e.preventDefault();
   const input = $("chat-text-input");
   const text = input.value.trim();
