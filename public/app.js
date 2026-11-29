@@ -376,6 +376,16 @@ window.GChatNativeBridgeReady = () => {
   window.dispatchEvent(new Event("gchat-native-bridge-ready"));
 };
 
+if (window.GChatAndroid?.requestGoogleSignIn) {
+  const nativeSignInButton = $("google-signin-btn");
+  nativeSignInButton.disabled = true;
+  nativeSignInButton.textContent = "Preparing secure sign-in…";
+  window.addEventListener("gchat-native-bridge-ready", () => {
+    nativeSignInButton.disabled = false;
+    nativeSignInButton.textContent = "Continue with Google";
+  }, { once: true });
+}
+
 
 function cleanupAllListeners() {
   if(state.privateRoomSignalUnsub){try{state.privateRoomSignalUnsub()}catch{}state.privateRoomSignalUnsub=null;}
