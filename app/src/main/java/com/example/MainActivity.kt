@@ -990,7 +990,7 @@ private fun GChatWebShell(
                     override fun onShowFileChooser(
                         webView: WebView,
                         filePathCallback: ValueCallback<Array<Uri>>,
-                        fileChooserParams: FileChooserParams,
+                        fileChooserParams: WebChromeClient.FileChooserParams,
                     ): Boolean {
                         val chooserIntent = runCatching { fileChooserParams.createIntent() }.getOrNull()
                             ?: return false
@@ -998,7 +998,7 @@ private fun GChatWebShell(
                     }
 
                     override fun onPermissionRequest(request: PermissionRequest) {
-                        val host = runCatching { Uri.parse(url).host }.getOrNull()
+                        val host = request.origin.host
                         if (host !in setOf("web-apk-parity.gchat-eli.pages.dev", "gchat-eli.pages.dev")) {
                             request.deny()
                             return
