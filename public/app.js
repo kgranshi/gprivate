@@ -2066,7 +2066,8 @@ window.GPrivateRoomBridge = {
   },
   async reportWin(result) {
     const room = state.privateRoom;
-    if (!room) return;
+    const game = currentPrivateGame();
+    if (!room || game.gameStatus !== "ACTIVE") return;
     const oneUid = room.memberOneUid || room.ownerUid || room.createdByUid || "";
     const winnerUid = result === "DRAW" ? "DRAW" : result === "P1" ? oneUid : result === "P2" ? (room.memberTwoUid || "BOT_AI") : result === "ME" ? state.user.uid : result === "PARTNER" ? (state.user.uid === oneUid ? room.memberTwoUid : oneUid) : (result === "BOT_AI" ? "BOT_AI" : state.user.uid);
     const updates = {
