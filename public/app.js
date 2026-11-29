@@ -694,6 +694,9 @@ function startGlobalListeners(user) {
   state.unsubs.push(
     onSnapshot(doc(db, "app_config", "webrtc_ice"), (snap) => {
       state.iceConfig = snap.exists() ? snap.data() : null;
+      if(state.isAdmin && !state.iceConfig?.meteredApiUrl) {
+        setDoc(doc(db,"app_config","webrtc_ice"),{meteredApiUrl:"https://gchat-turn.kgranshi.workers.dev/turn-credentials",updatedAt:serverTimestamp()},{merge:true}).catch(e=>console.warn("Could not save default TURN endpoint",e));
+      }
     })
   );
   state.unsubs.push(
