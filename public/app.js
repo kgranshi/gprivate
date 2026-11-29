@@ -257,6 +257,7 @@ const state = {
   activeId: null,
   activeSubtab: "chat",
   messages: [],
+  replyTo: null,
   familyPeers: [],
   privateRoom: null,
   privateSecret: null,
@@ -1406,6 +1407,7 @@ async function openPrivateRoom(roomId, secret) {
           .sort((a, b) => (a.createdAt?.toMillis?.() || 0) - (b.createdAt?.toMillis?.() || 0));
         for (const m of state.messages) {
           if(state.activeMode==="private" && ["IMAGE","VOICE","VIDEO"].includes(m.messageType)) hydratePrivateMedia(m);
+          if(state.activeMode==="private" && m.replyCiphertext && m.replyIv && !state.decryptedTexts.has("reply:"+m.id)) { try { state.decryptedTexts.set("reply:"+m.id,await decryptRoomText(m.replyCiphertext,m.replyIv,state.privateKey,roomId,m.epoch||1)); } catch {} }
           if (m.ciphertext && m.iv && m.messageType === "TEXT" && !state.decryptedTexts.has(m.id)) {
             try {
               const txt = await decryptRoomText(m.ciphertext, m.iv, state.privateKey, roomId, m.epoch || 1);
@@ -1504,7 +1506,16 @@ function partnerIsTyping(){
  return !!(p?.typingToId===state.privateRoom.roomCode&&Date.now()-(p.typingAtMs||0)<7000);
 }
 
-function renderMessages() {
+function setReplyToMessage(message){
+ const preview=state.activeMode==="private"?(state.decryptedTexts.get(message.id)||message.messageType==="TEXT"?"[Private message]":`[${message.messageType}]`):(message.text||`[${message.messageType||"Message"}]`);
+ state.replyTo={id:message.id,preview:String(preview).slice(0,160)};
+ $("reply-preview-text").textContent="Replying to: "+state.replyTo.preview;
+ $("reply-preview-box").classList.remove("hidden");
+ $("chat-text-input").focus();
+}
+function clearReplyTarget(){state.replyTo=null;$("reply-preview-box").classList.add("hidden");$("reply-preview-text").textContent="";}
+$("reply-cancel-btn").addEventListener("click",clearReplyTarget);
+\nfunction renderMessages() {
   const box = $("chat-messages");
   clear(box);
   const uid = state.user.uid;
@@ -1522,6 +1533,8 @@ function renderMessages() {
         : m.text || `[${m.messageType || "Media"}]`;
 
     const bubble = el("div", { class: "msg-bubble" });
+    const replyText=state.activeMode==="private"?(state.decryptedTexts.get("reply:"+m.id)||""):(m.replyPreview||"");
+    if(m.replyToId&&replyText)bubble.appendChild(el("div",{class:"muted",style:"font-size:12px;border-left:2px solid currentColor;padding-left:7px;margin-bottom:6px;",text:"↪ "+replyText}));
     if(state.activeMode==="private" && ["IMAGE","VOICE","VIDEO"].includes(m.messageType)){
       const url=state.privateMediaUrls.get(m.id);
       if(!url) bubble.appendChild(el("div",{class:"muted",text:"Decrypting private "+m.messageType.toLowerCase()+"…"}));
@@ -1530,8 +1543,9 @@ function renderMessages() {
       else bubble.appendChild(el("video",{src:url,controls:"controls",playsinline:"",preload:"metadata",style:"max-width:min(70vw,340px);max-height:420px;border-radius:12px;"}));
     } else bubble.appendChild(el("div", { text: bodyText }));
     const row=el("div",{class:`msg-row ${mine ? "mine" : "theirs"}`},[el("div",{class:"msg-sender",text:senderLabel}),bubble]);
-    if(state.activeMode==="private"){
+    {
       const actions=el("div",{class:"msg-actions"});
+      actions.appendChild(el("button",{class:"reaction-btn",text:"Reply",onclick:()=>setReplyToMessage(m)}));
       ["❤️","😂","👍","🔥"].forEach(emoji=>actions.appendChild(el("button",{class:"reaction-btn",text:emoji,onclick:()=>togglePrivateReaction(m,emoji).catch(e=>showToast(e.message))})));
       if(mine)actions.appendChild(el("button",{class:"reaction-btn",text:"Delete",onclick:()=>deletePrivateMessage(m).catch(e=>showToast(e.message))}));
       row.appendChild(actions);
@@ -1550,6 +1564,7 @@ $("chat-composer").addEventListener("submit", async (e) => {
   const text = input.value.trim();
   if (!text || !state.user || !state.activeId) return;
   input.value = "";
+  const replyTarget=state.replyTo;
   if(state.activeMode==="private") updatePrivatePresenceTyping(false);
   const uid = state.user.uid;
   const myName = state.isAdmin ? "G Chat" : state.myProfile?.displayName || "Member";
@@ -1565,8 +1580,8 @@ $("chat-composer").addEventListener("submit", async (e) => {
         memberUids: f.memberUids,
         text: text.slice(0, 4000),
         messageType: "TEXT",
-        replyToId: "",
-        replyPreview: "",
+        replyToId: state.replyTo?.id || "",
+        replyPreview: state.replyTo?.preview || "",
         reactions: {},
         mediaId: "",
         chunkCount: 0,
@@ -1608,9 +1623,8 @@ $("chat-composer").addEventListener("submit", async (e) => {
         messageType: "TEXT",
         ciphertext: enc.ciphertext,
         iv: enc.iv,
-        replyToId: "",
-        replyCiphertext: "",
-        replyIv: "",
+        replyToId: replyTarget?.id || "",
+        ...(replyTarget?.preview ? (()=>{return {replyCiphertext:"",replyIv:""}})() : {replyCiphertext:"",replyIv:""}),
         reactions: {},
         mediaId: "",
         chunkCount: 0,
