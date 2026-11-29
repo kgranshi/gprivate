@@ -1641,18 +1641,20 @@ async function acceptWebGame() {
   if (!game.gameType || game.gameStatus !== "CHALLENGE") return;
   const initialBoard = game.gameType === "LUDO" || game.gameType === "CHESS" ||
     game.gameType === "CARROM" || game.gameType === "POOL" ? "{}" : game.board || "{}";
-  await updateDoc(doc(db, "rooms", state.activeId), {
-    game: { ...game, gameStatus: "ACTIVE", turnUid: game.proposedByUid || state.user.uid, board: initialBoard, winnerUid: "" },
-    updatedAt: serverTimestamp()
-  });
+  const updates = { game: { ...game, gameStatus: "ACTIVE", turnUid: game.proposedByUid || state.user.uid, board: initialBoard, winnerUid: "" }, updatedAt: serverTimestamp() };
+  if (state.privateRoom?.call?.callStatus === "ACTIVE" && (state.privateRoom.call.callType === "VIDEO" || state.privateRoom.call.cameraOn)) {
+    updates.call = { ...state.privateRoom.call, cameraOn: false, videoPausedForGame: true, wasVideoBeforeGame: true };
+  }
+  await updateDoc(doc(db, "rooms", state.activeId), updates);
 }
 
 async function closeWebGame() {
   if (!state.activeId || state.activeMode !== "private") return;
-  await updateDoc(doc(db, "rooms", state.activeId), {
-    game: { gameType: "NONE", gameStatus: "IDLE", proposedByUid: "", proposedByName: "", turnUid: "", board: "", winnerUid: "", playerOneScore: 0, playerTwoScore: 0 },
-    updatedAt: serverTimestamp()
-  });
+  const updates = { game: { gameType: "NONE", gameStatus: "IDLE", proposedByUid: "", proposedByName: "", turnUid: "", board: "", winnerUid: "", playerOneScore: 0, playerTwoScore: 0 }, updatedAt: serverTimestamp() };
+  if (state.privateRoom?.call?.callStatus === "ACTIVE" && state.privateRoom.call.videoPausedForGame && state.privateRoom.call.wasVideoBeforeGame) {
+    updates.call = { ...state.privateRoom.call, cameraOn: true, videoPausedForGame: false, wasVideoBeforeGame: false };
+  }
+  await updateDoc(doc(db, "rooms", state.activeId), updates);
   state.activeWebGame = null;
 }
 
@@ -1879,7 +1881,8 @@ function renderPrivateRoomCallUi() {
     return;
   }
   const isCaller=call.callerUid===state.user.uid;
-  const video=call.callType==="VIDEO" && !call.videoPausedForGame;
+  const video=call.callType==="VIDEO" && !call.videoPausedForGame && call.cameraOn!==false;
+  state.localStream?.getVideoTracks().forEach(track=>{track.enabled=video;});
   if(call.callStatus==="RINGING" && !isCaller) {
     $("incoming-call-title").textContent=(call.callerName||"Partner")+" • "+(video?"Video Call":"Voice Call");
     $("incoming-call-subtitle").textContent="Incoming private room call";
