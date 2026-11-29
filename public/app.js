@@ -140,6 +140,28 @@ async function deriveEpochKey(roomId, passcode, epoch) {
   );
 }
 
+
+async function hashAppPassword(password, saltHex) {
+  const salt = new TextEncoder().encode(`GChatVault|${saltHex}`);
+  const material = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(password),
+    "PBKDF2",
+    false,
+    ["deriveBits"],
+  );
+  const bits = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", salt, iterations: 24000, hash: "SHA-256" },
+    material,
+    256,
+  );
+  return Array.from(new Uint8Array(bits), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function generateVaultSaltHex() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 async function encryptRoomText(plaintext, key, roomId, epoch) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const aad = new TextEncoder().encode(`${roomId}|epoch:${epoch}`);
@@ -492,6 +514,10 @@ async function bootstrapDirectory(user) {
     ? "G Chat"
     : (existing?.displayName && existing.displayName.trim()) || user.displayName || "Member";
 
+  if (existing?.passwordSalt && existing?.passwordHash && window.GChatAndroid?.saveLocalVaultCredentials) {
+    window.GChatAndroid.saveLocalVaultCredentials(existing.username || "", existing.passwordSalt, existing.passwordHash);
+  }
+
   const batch = writeBatch(db);
   if (!existingSnap.exists()) {
     batch.set(userRef, {
@@ -566,6 +592,12 @@ $("ob-submit-btn").addEventListener("click", async () => {
       throw new Error("Username must be 3-24 lowercase letters, numbers, dots, or underscores.");
     }
     if (!$("ob-age-confirm").checked) throw new Error("Please accept the terms to continue.");
+    const appPassword = $("ob-password").value;
+    const confirmPassword = $("ob-confirm-password").value;
+    if (appPassword.length < 4) throw new Error("App Password must be at least 4 characters.");
+    if (appPassword !== confirmPassword) throw new Error("App Passwords do not match.");
+    const passwordSalt = generateVaultSaltHex();
+    const passwordHash = await hashAppPassword(appPassword, passwordSalt);
 
     const uRef = doc(db, CONTRACT.collections.usernames, cleanUsername);
     const fcRef = doc(db, CONTRACT.collections.friendCodes, cleanUsername);
@@ -615,9 +647,14 @@ $("ob-submit-btn").addEventListener("click", async () => {
         acceptedTerms: true,
         onboardingCompleted: true,
         ageVerified18Plus: true,
+        passwordSalt,
+        passwordHash,
         updatedAt: serverTimestamp(),
       });
     });
+    if (window.GChatAndroid?.saveLocalVaultCredentials) {
+      window.GChatAndroid.saveLocalVaultCredentials(cleanUsername, passwordSalt, passwordHash);
+    }
     showToast("Welcome to G Chat!");
   } catch (e) {
     err.textContent = e?.message || "Could not complete setup.";
