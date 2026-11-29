@@ -2713,6 +2713,47 @@ $("open-settings-btn").addEventListener("click", () => {
 
     card.appendChild(el("label", {}, [el("span", { class: "muted", text: "Display Name (shown instead of Gmail)" }), nameInput]));
     card.appendChild(el("div", { class: "muted", text: `Friend Code: ${p.friendCode || ""}` }));
+    const newAppPassword = el("input", { class: "input", type: "password", minlength: "4", autocomplete: "new-password", placeholder: "New App Password (min 4 chars)" });
+    const confirmAppPassword = el("input", { class: "input", type: "password", minlength: "4", autocomplete: "new-password", placeholder: "Confirm new App Password" });
+    const changeAppPasswordBtn = el("button", {
+      class: "btn btn-secondary btn-sm",
+      text: "Change App Password",
+      onclick: async () => {
+        const password = newAppPassword.value;
+        if (password.length < 4) return showToast("App Password must be at least 4 characters.");
+        if (password !== confirmAppPassword.value) return showToast("App Passwords do not match.");
+        try {
+          const salt = generateVaultSaltHex();
+          const hash = await hashAppPassword(password, salt);
+          await updateDoc(doc(db, CONTRACT.collections.users, state.user.uid), {
+            passwordSalt: salt,
+            passwordHash: hash,
+            updatedAt: serverTimestamp(),
+          });
+          if (window.GChatAndroid?.saveLocalVaultCredentials && window.__GCHAT_NATIVE_BRIDGE_NONCE) {
+            window.GChatAndroid.saveLocalVaultCredentials(
+              window.__GCHAT_NATIVE_BRIDGE_NONCE,
+              p.username || "",
+              salt,
+              hash,
+            );
+          }
+          newAppPassword.value = "";
+          confirmAppPassword.value = "";
+          showToast("App Password updated.");
+        } catch (error) {
+          showToast(error?.message || "Could not update App Password.");
+        }
+      },
+    });
+    card.appendChild(el("div", { class: "card", style: "margin-top:12px;" }, [
+      el("strong", { text: "App Password" }),
+      el("div", { class: "muted", text: "Used with your G Code to unlock the Android app when you do not use fingerprint or device PIN." }),
+      newAppPassword,
+      confirmAppPassword,
+      changeAppPasswordBtn,
+    ]));
+
     if (window.GChatAndroid?.getDeviceSecuritySettings && window.__GCHAT_NATIVE_BRIDGE_NONCE) {
       let deviceSecurity = {};
       try {
