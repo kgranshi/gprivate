@@ -255,8 +255,7 @@ window.GChatNativeAuth = Object.freeze({
     return signInWithCredential(auth, credential);
   },
   async signOut() {
-    if (auth) await signOut(auth);
-    if (window.GChatAndroid?.signOutNative) window.GChatAndroid.signOutNative();
+    return signOutEverywhere();
   }
 });
 
@@ -274,7 +273,12 @@ if (auth && window.GChatAndroid?.getGoogleIdToken) {
   }
 }
 
-// -------------------- App State --------------------
+async function signOutEverywhere() {
+  if (auth) await signOut(auth);
+  if (window.GChatAndroid?.signOutNative) window.GChatAndroid.signOutNative();
+}
+
+ // -------------------- App State --------------------
 const state = {
   user: null,
   isAdmin: false,
@@ -436,7 +440,7 @@ $("google-signin-btn").addEventListener("click", async () => {
   }
 });
 
-$("ob-signout-btn").addEventListener("click", () => auth && signOut(auth));
+$("ob-signout-btn").addEventListener("click", () => window.GChatNativeAuth.signOut());
 
 // -------------------- Auth Lifecycle & Admin Auto-Recognition --------------------
 if (auth) {
@@ -642,7 +646,7 @@ function startGlobalListeners(user) {
       if (p?.banned) {
         $("login-error").textContent = p.banReason || "This account is suspended.";
         $("login-error").classList.remove("hidden");
-        signOut(auth);
+        signOutEverywhere();
         return;
       }
 
@@ -1059,7 +1063,7 @@ async function exitAndClearPrivateRoom({signOutAfter=false}={}) {
       if(f){pairId=f.id;if(f.privateRoomId===room.roomCode)await updateDoc(doc(db, CONTRACT.collections.friendships,f.id),{privateInviteStatus:"NONE",privateInviteByUid:"",privateInviteByName:"",privateRoomId:"",privateAutoKey:"",updatedAt:serverTimestamp()});}
     }
     teardownPrivateRoomRtc();clearPrivateMediaUrls();try{state.youtubePlayer?.stopVideo?.();}catch{}state.lastWatchSyncKey="";updatePrivatePresenceTyping(false);state.privateRoom=null;state.privateKey=null;state.privateSecret=null;state.messages=[];state.decryptedTexts.clear();
-    if(signOutAfter){await signOut(auth);return;}
+    if(signOutAfter){await signOutEverywhere();return;}
     if(pairId)openFriendChat(pairId);else{$("active-conversation-pane").classList.add("hidden");$("empty-pane-placeholder").classList.remove("hidden");$("workspace").classList.remove("chat-open");state.activeMode=null;state.activeId=null;}
     showToast("Private Room and its shared data were cleared on both devices.");
   }catch(e){showToast(e.message||"Could not clear Private Room.");}
@@ -2701,7 +2705,7 @@ $("open-settings-btn").addEventListener("click", () => {
       onclick: async () => {
         close();
         if(state.activeMode==="private" && state.privateRoom) await exitAndClearPrivateRoom({signOutAfter:true});
-        else await signOut(auth);
+        else await signOutEverywhere();
       },
     });
 
