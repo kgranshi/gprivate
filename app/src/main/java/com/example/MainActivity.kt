@@ -592,6 +592,7 @@ private fun GChatWebShell(
                     )
                     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                         val uri = request.url
+                        if (!request.isForMainFrame) return false
                         if (uri.scheme == "https" && uri.host in trustedHosts) return false
                         return true
                     }
