@@ -1001,7 +1001,7 @@ async function exitAndClearPrivateRoom({signOutAfter=false}={}) {
       const f=state.friendships.find(x=>(x.memberUids||[]).length===2&&room.memberUids.every(uid=>x.memberUids.includes(uid)));
       if(f){pairId=f.id;if(f.privateRoomId===room.roomCode)await updateDoc(doc(db,"friendships",f.id),{privateInviteStatus:"NONE",privateInviteByUid:"",privateInviteByName:"",privateRoomId:"",privateAutoKey:"",updatedAt:serverTimestamp()});}
     }
-    teardownPrivateRoomRtc();clearPrivateMediaUrls();state.privateRoom=null;state.privateKey=null;state.privateSecret=null;state.messages=[];state.decryptedTexts.clear();
+    teardownPrivateRoomRtc();clearPrivateMediaUrls();try{state.youtubePlayer?.stopVideo?.();}catch{}state.lastWatchSyncKey="";state.privateRoom=null;state.privateKey=null;state.privateSecret=null;state.messages=[];state.decryptedTexts.clear();
     if(signOutAfter){await signOut(auth);return;}
     if(pairId)openFriendChat(pairId);else{$("active-conversation-pane").classList.add("hidden");$("empty-pane-placeholder").classList.remove("hidden");$("workspace").classList.remove("chat-open");state.activeMode=null;state.activeId=null;}
     showToast("Private Room and its shared data were cleared on both devices.");
@@ -1363,7 +1363,7 @@ async function openPrivateRoom(roomId, secret) {
     onSnapshot(doc(db, "rooms", roomId), async (snap) => {
       if (!snap.exists()) {
         const deletedRoom=state.privateRoom;
-        if(deletedRoom){teardownPrivateRoomRtc();clearPrivateMediaUrls();const f=state.friendships.find(x=>(x.memberUids||[]).length===2&&deletedRoom.memberUids?.every(uid=>x.memberUids.includes(uid)));state.privateRoom=null;state.privateKey=null;state.privateSecret=null;if(f)openFriendChat(f.id);else{$("active-conversation-pane").classList.add("hidden");$("empty-pane-placeholder").classList.remove("hidden");$("workspace").classList.remove("chat-open");state.activeMode=null;state.activeId=null;}}
+        if(deletedRoom){teardownPrivateRoomRtc();clearPrivateMediaUrls();try{state.youtubePlayer?.stopVideo?.();}catch{}state.lastWatchSyncKey="";const f=state.friendships.find(x=>(x.memberUids||[]).length===2&&deletedRoom.memberUids?.every(uid=>x.memberUids.includes(uid)));state.privateRoom=null;state.privateKey=null;state.privateSecret=null;if(f)openFriendChat(f.id);else{$("active-conversation-pane").classList.add("hidden");$("empty-pane-placeholder").classList.remove("hidden");$("workspace").classList.remove("chat-open");state.activeMode=null;state.activeId=null;}}
         return;
       }
       state.privateRoom = { id: snap.id, ...snap.data() };
@@ -1712,6 +1712,7 @@ function renderRoomMusicState() {
   const room = state.activeMode === "family" ? state.familyRooms.find((r) => r.id === state.activeId) : state.privateRoom;
   if (!room || !room.music) return;
   const watching=!!room.watch?.videoId;
+  if(!watching){try{state.youtubePlayer?.stopVideo?.();}catch{}state.lastWatchSyncKey="";}
   $("watch-start-row").classList.toggle("hidden",watching);
   $("watch-active-box").classList.toggle("hidden",!watching);
   $("shared-music-box").classList.toggle("hidden",watching);
