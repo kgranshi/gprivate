@@ -77,7 +77,9 @@
     "inputBar": "#151822",
     "radiusLg": "18px",
     "radiusMd": "12px",
-    "radiusPill": "999px"
+    "radiusPill": "999px",
+    "radiusXl": "24px",
+    "radius2xl": "28px"
   },
   "roomThemes": {
     "MIDNIGHT_OBSIDIAN": {
