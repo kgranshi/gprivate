@@ -1020,6 +1020,10 @@ function renderActiveHeader() {
     badge.textContent = "E2E Encrypted";
     badge.classList.remove("hidden");
     $("room-subtabs").classList.remove("hidden");
+    if (r) actBox.append(
+      el("button", { class: "btn btn-secondary btn-sm", text: "Audio", onclick: () => startPrivateRoomCall("VOICE").catch(e=>showToast(e.message)) }),
+      el("button", { class: "btn btn-primary btn-sm", text: "Video", onclick: () => startPrivateRoomCall("VIDEO").catch(e=>showToast(e.message)) })
+    );
   }
 }
 
@@ -1235,6 +1239,7 @@ async function startOrJoinPrivateRoom(friendship) {
 
 async function openPrivateRoom(roomId, secret) {
   cleanupConvListeners();
+  if (state.privateRoomSignalUnsub) { state.privateRoomSignalUnsub(); state.privateRoomSignalUnsub = null; }
   state.activeMode = "private";
   state.activeId = roomId;
   state.privateSecret = secret;
@@ -1259,7 +1264,14 @@ async function openPrivateRoom(roomId, secret) {
       renderRoomMusicState();
       renderGamesList();
       syncWebGameFrame();
+      renderPrivateRoomCallUi();
     })
+  );
+
+  if (state.privateRoomSignalUnsub) state.privateRoomSignalUnsub();
+  state.privateRoomSignalUnsub = onSnapshot(
+    query(collection(db, "rooms", roomId, "call_signals"), where("memberUids", "array-contains", state.user.uid)),
+    (snap) => processPrivateRoomSignals(snap, roomId)
   );
 
   state.convUnsubs.push(
@@ -1682,6 +1694,9 @@ async function beginPrivateRoomRtc(room, callType, isCaller, session) {
     const offer=await pc.createOffer();
     await pc.setLocalDescription(offer);
     await sendPrivateRoomSignal("OFFER",{session,sdp:offer.sdp});
+  } else {
+    const existing = await getDocs(query(collection(db, "rooms", room.roomCode, "call_signals"), where("memberUids", "array-contains", state.user.uid)));
+    await processPrivateRoomSignals(existing, room.roomCode);
   }
 }
 
