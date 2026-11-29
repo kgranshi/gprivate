@@ -16,6 +16,7 @@ import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import android.os.Handler
 import android.os.Looper
+import org.json.JSONObject
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -94,7 +95,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
@@ -935,12 +935,8 @@ private fun AppContent() {
 
 
 private class GChatAndroidBridge(
-    private val tokenProvider: () -> String,
     private val signOutAction: () -> Unit,
 ) {
-    @JavascriptInterface
-    fun getGoogleIdToken(): String = tokenProvider()
-
     @JavascriptInterface
     fun signOutNative() {
         Handler(Looper.getMainLooper()).post { signOutAction() }
@@ -956,7 +952,6 @@ private fun GChatWebShell(
     val activity = context.findFragmentActivity()
     val bridge = remember {
         GChatAndroidBridge(
-            tokenProvider = { googleIdToken },
             signOutAction = onNativeSignOut,
         )
     }
@@ -975,6 +970,7 @@ private fun GChatWebShell(
                 settings.setSupportMultipleWindows(false)
                 if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) settings.safeBrowsingEnabled = true
                 addJavascriptInterface(bridge, "GChatAndroid")
+                var nativeTokenInjected = false
                 webViewClient = object : WebViewClient() {
                     private val trustedHosts = setOf(
                         "web-apk-parity.gchat-eli.pages.dev",
@@ -984,6 +980,18 @@ private fun GChatWebShell(
                         val uri = request.url
                         if (uri.scheme == "https" && uri.host in trustedHosts) return false
                         return true
+                    }
+
+                    override fun onPageFinished(view: WebView, pageUrl: String) {
+                        super.onPageFinished(view, pageUrl)
+                        if (!nativeTokenInjected && Uri.parse(pageUrl).host in trustedHosts) {
+                            nativeTokenInjected = true
+                            val tokenLiteral = JSONObject.quote(googleIdToken)
+                            view.evaluateJavascript(
+                                "window.GChatNativeAuth && window.GChatNativeAuth.signInWithGoogleIdToken($tokenLiteral).catch(function(e){console.error('Native Google sign-in handoff failed.',e);});",
+                                null,
+                            )
+                        }
                     }
                 }
                 webChromeClient = object : WebChromeClient() {
